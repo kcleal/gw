@@ -2293,7 +2293,7 @@ namespace Manager {
         ctx.selectedBasePos = selectedBasePos;
         ctx.show_translation = opts.show_translation;
         ctx.translation_frame = opts.translation_frame;
-        ctx.translation_strand = opts.translation_strand;
+        ctx.forward_strand = opts.forward_strand;
         ctx.translation_row_locked = translation_row_locked;
         ctx.translationTrackHeight = opts.show_translation ? (fonts.overlayHeight * 4.0f + gap * 2.0f) : 0.0f;
         ctx.translationButtonPanelWidth = 0.0f;

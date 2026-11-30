@@ -642,6 +642,20 @@ Sort reads by strand, haplotype (defined by HP tag in bam file), or pos. Sorting
 
 <br>
 
+- ## strand
+
+Toggle or set the strand shown, for the reference and the translation track. Clicking the triangle
+by the reference does the same. On the - strand each reference base is drawn as its complement in
+the same column (read 3' to 5'), and the translation track translates the - strand. Read
+right-to-left the reference gives the reverse complement, e.g. to match soft-clipped bases from an
+inverted or opposite-strand partner. Display only.
+
+    strand          # toggle
+    strand -        # minus strand
+    strand +
+
+<br>
+
 - ## tab-track-height
 
 Set the track pane height as a fraction of the window (0.0–1.0).
@@ -721,7 +735,7 @@ frame, strand and genetic code.
 
     translate on
     translate frame 2        # reading frame 1-3
-    translate strand -       # + or -
+    translate strand -       # + or -, the same as 'strand -'
     translate code 1         # NCBI genetic code table
     translate_frame 3        # alias form
     translate_strand +

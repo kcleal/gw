@@ -83,7 +83,7 @@ namespace Drawing {
         float translationButtonPanelWidth{0};
         bool show_translation{false};
         int translation_frame{0};
-        bool translation_strand{true};
+        bool forward_strand{true};
         bool translation_row_locked{false};
         bool drawLine{false};
         float mouseX{0};

@@ -1525,7 +1525,7 @@ namespace Drawing {
         const double mmPosOffset = refSpace - fonts.overlayHeight - (gap*0.25) - refBaselineShift;
         const float yp = refSpace - (gap*0.25) - refBaselineShift;
         const float boxHeight = fonts.overlayHeight;
-        const bool complement = !opts.translation_strand;  // the - strand is shown
+        const bool complement = !opts.forward_strand;  // the - strand is shown
         for (auto &rgn: regions) {
 
             const int size = rgn.end - rgn.start;
@@ -1646,7 +1646,7 @@ namespace Drawing {
             SkRect arrowBg;
             arrowBg.setXYWH(arrowX - 1, arrowY - 1, arrowSize + 2, arrowSize + 2);
             canvas->drawRect(arrowBg, theme.bgPaint);
-            drawStrandArrowIcon(canvas, arrowX, arrowY, arrowSize, ctx.translation_strand, theme.lcJoins);
+            drawStrandArrowIcon(canvas, arrowX, arrowY, arrowSize, ctx.forward_strand, theme.lcJoins);
         }
     }
 
@@ -1758,7 +1758,7 @@ namespace Drawing {
             int frame = mod3(rgn.start - 1);
             for (int g = rgn.start; g + 2 < rgn.end && g - rgn.start + 2 < rgn.refSeqLen; ++g, frame = (frame == 2) ? 0 : frame + 1) {
                 int idx0 = g - rgn.start;
-                if (opts.translation_strand) {
+                if (opts.forward_strand) {
                     Parse::fillTriplet(rgn.refSeq, idx0, idx0 + 1, idx0 + 2, triplet);
                 } else {
                     Parse::fillTripletRevComp(rgn.refSeq, idx0, idx0 + 1, idx0 + 2, triplet);
@@ -1798,7 +1798,7 @@ namespace Drawing {
                 // Step through the active frame's codons only
                 for (int g = rgn.start + mod3(activeFrame + 1 - rgn.start); g + 2 < rgn.end && g - rgn.start + 2 < rgn.refSeqLen; g += 3) {
                     int idx0 = g - rgn.start;
-                    if (opts.translation_strand) {
+                    if (opts.forward_strand) {
                         Parse::fillTriplet(rgn.refSeq, idx0, idx0 + 1, idx0 + 2, triplet);
                     } else {
                         Parse::fillTripletRevComp(rgn.refSeq, idx0, idx0 + 1, idx0 + 2, triplet);

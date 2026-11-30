@@ -1237,7 +1237,7 @@ namespace Manager {
                 // Translation track shortcuts (only when track is visible)
                 if (opts.show_translation && key == GLFW_KEY_F) {
                     if (shiftPress) {
-                        opts.translation_strand = !opts.translation_strand;
+                        opts.forward_strand = !opts.forward_strand;
                     } else {
                         opts.translation_frame = (opts.translation_frame + 1) % 3;
                     }
@@ -1887,7 +1887,7 @@ namespace Manager {
             const float arrowX = (gap - arrowSize) * 0.5f;
             const float arrowY = refSpace - boxHeight - gap * 0.25f - ctx.translationTrackHeight + (boxHeight - arrowSize) * 0.5f;
             if (xW >= arrowX && xW < arrowX + arrowSize && yW >= arrowY && yW < arrowY + arrowSize) {
-                opts.translation_strand = !opts.translation_strand;
+                opts.forward_strand = !opts.forward_strand;
                 setScaling();
                 setDrawContext(ctx);
                 redraw = true;
@@ -2255,8 +2255,8 @@ namespace Manager {
 
         std::ostringstream uiOut;
         uiOut << termcolor::colorize;
-        int displayFrame = opts.translation_strand ? (opts.translation_frame + 1) : -(opts.translation_frame + 1);
-        uiOut << "\n\n>frame " << displayFrame << " (" << (opts.translation_strand ? "forward" : "reverse")
+        int displayFrame = opts.forward_strand ? (opts.translation_frame + 1) : -(opts.translation_frame + 1);
+        uiOut << "\n\n>frame " << displayFrame << " (" << (opts.forward_strand ? "forward" : "reverse")
               << ") code " << opts.translation_code << "\n";
 
         for (int g = region->start; g + 2 < region->end && g - region->start + 2 < region->refSeqLen; ++g) {
@@ -2266,7 +2266,7 @@ namespace Manager {
 
             int idx0 = g - region->start;
             char triplet[4];
-            if (opts.translation_strand) {
+            if (opts.forward_strand) {
                 Parse::fillTriplet(region->refSeq, idx0, idx0 + 1, idx0 + 2, triplet);
             } else {
                 Parse::fillTripletRevComp(region->refSeq, idx0, idx0 + 1, idx0 + 2, triplet);
@@ -2292,7 +2292,7 @@ namespace Manager {
         ap.uid = nextPopupUid++;
         ap.kind = SeqPopup::AminoAcid;
         ap.aaFrame = opts.translation_frame;
-        ap.aaStrand = opts.translation_strand;
+        ap.aaStrand = opts.forward_strand;
         ap.aaCode = opts.translation_code;
         seqPopups.push_back(std::move(ap));
     }
