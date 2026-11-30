@@ -370,7 +370,11 @@ namespace Term {
                    "        sort strand\n"
                    "        sort 6400234       # Sorting based on genomic position\n"
                    "        sort strand 120000 # By strand and then position\n"
-                   "        sort hap 120000    # Haplotype then position\n";
+                   "        sort hap 120000    # Haplotype then position\n"
+				   "    Notes:\n"
+                   "        Sorting by position puts reads soft-clipped at that position on top, grouped by\n"
+                   "        their clipped sequence read outward from the alignment, so reads with the same\n"
+                   "        clip sit together.\n";
         } else if (s == "strand") {
             out << "    Toggle or set the strand shown, for the reference and the translation track.\n"
                    "        Clicking the triangle by the reference does the same. On the - strand each reference\n"
