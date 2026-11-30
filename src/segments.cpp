@@ -866,10 +866,40 @@ namespace Segs {
         }
     }
 
-    constexpr int POS_MASK = 0b0000111;
+    constexpr int POS_MASK = 0b0111111;  // the group (category) of a read; the base code starts at bit 6
+
+    // Sorting by position puts reads soft-clipped at the position above every other kind,
+    // grouped by their clipped sequence: a band of codes above insertions (1e7 + length).
+    constexpr int SOFT_CLIP_SORT_BAND = 20000000;
+    constexpr int CLIP_SORT_BASES = 8;  // 6^8 keys, so (band + key) << 6 still fits an int
+
+    // A base-6 key for up to CLIP_SORT_BASES clipped bases, from query index `start` stepping
+    // by `step` (outward from the alignment) while `remaining` clipped bases are left. The
+    // first base is the most significant digit, so equal clips get equal keys and clips
+    // sharing a prefix sort next to each other; 0 marks the end of a short clip.
+    static int clipSortKey(const uint8_t *seq, int start, int step, int remaining) {
+        int key = 0;
+        int idx = start;
+        for (int i = 0; i < CLIP_SORT_BASES; ++i) {
+            int digit = 0;
+            if (remaining > 0) {
+                switch (seq_nt16_str[bam_seqi(seq, idx)]) {
+                    case 'A': digit = 5; break;
+                    case 'C': digit = 4; break;
+                    case 'G': digit = 3; break;
+                    case 'T': digit = 2; break;
+                    default: digit = 1; break;
+                }
+                idx += step;
+                --remaining;
+            }
+            key = key * 6 + digit;
+        }
+        return key;
+    }
 
     void setAlignSortCode(Align &a, Utils::SortType sort_state, int target_pos, char ref_base) {
-        // strand and hap codes are stored in 2nd and 3rd bit
+        // The group of the read (strand, haplotype, ...) is stored in the first 6 bits (POS_MASK)
         // If the base is non-reference, then its number encoding is added after 6th bit
         // Makes it possible to sort using this bit field
         bam1_t* b = a.delegate;
@@ -877,28 +907,79 @@ namespace Segs {
         if (b->core.l_qseq == 0) {
             return;
         }
-        if (sort_state == Utils::SortType::HP) {
-            uint8_t *HP_tag = bam_aux_get(b, "HP");
-            a.sort_tag = (HP_tag != nullptr) ? (int) bam_aux2i(HP_tag) : 0;
-            return;
-        } else if (sort_state == Utils::SortType::STRAND) {
-            a.sort_tag = (int) (b->core.flag & BAM_FREVERSE) ? 1 : 0;
-            return;
-        } else if (sort_state == Utils::SortType::HP_AND_POS) {
-            uint8_t *HP_tag = bam_aux_get(b, "HP");
-            a.sort_tag = (HP_tag != nullptr) ? (int) bam_aux2i(HP_tag) : 0;
-        } else if (sort_state == Utils::SortType::STRAND_AND_POS)  {
-            a.sort_tag = (int) (b->core.flag & BAM_FREVERSE) ? 1 : 0;
+        const uint16_t flag = b->core.flag;
+        switch (Utils::sortGroup(sort_state)) {
+            case Utils::SortType::HP: {
+                uint8_t *HP_tag = bam_aux_get(b, "HP");
+                int hp = (HP_tag != nullptr) ? (int) bam_aux2i(HP_tag) : 0;
+                a.sort_tag = std::min(std::max(hp, 0), POS_MASK);
+                break;
+            }
+            case Utils::SortType::STRAND:
+                a.sort_tag = (flag & BAM_FREVERSE) ? 1 : 0;
+                break;
+            case Utils::SortType::ORIENTATION:
+                a.sort_tag = a.orient_pattern & POS_MASK;
+                break;
+            case Utils::SortType::FIRST_STRAND:
+                // The mate's strand for the second read of a pair, otherwise the read's own strand
+                if ((flag & BAM_FPAIRED) && (flag & BAM_FREAD2)) {
+                    a.sort_tag = (flag & BAM_FMREVERSE) ? 1 : 0;
+                } else {
+                    a.sort_tag = (flag & BAM_FREVERSE) ? 1 : 0;
+                }
+                break;
+            case Utils::SortType::READ_ORDER:
+                a.sort_tag = !(flag & BAM_FPAIRED) ? 2 : (flag & BAM_FREAD2) ? 1 : 0;
+                break;
+            case Utils::SortType::SUPPLEMENTARY:
+                a.sort_tag = (flag & BAM_FSUPPLEMENTARY) ? 1 : 0;
+                break;
+            case Utils::SortType::DUP_FLAG:
+                a.sort_tag = (flag & BAM_FDUP) ? 1 : 0;
+                break;
+            case Utils::SortType::SPLIT:
+                a.sort_tag = (a.has_SA || (flag & BAM_FSUPPLEMENTARY)) ? 1 : 0;
+                break;
+            default:
+                break;
         }
-        if (((sort_state & Utils::SortType::POS) == 0) ||  b->core.pos > target_pos || target_pos < 0 || ref_base == '\0') {
+        if (((sort_state & Utils::SortType::POS) == 0) || target_pos < 0 || ref_base == '\0') {
             return;
         }
 
         uint32_t *cigar = bam_get_cigar(b);
-        if (!cigar) {
+        const int n_cigar = (int) b->core.n_cigar;
+        if (!cigar || n_cigar == 0) {
             return;
         }
         uint8_t *seq = bam_get_seq(b);
+
+        // Soft clips at either end (hard clips may sit outside them)
+        int first = 0, last = n_cigar - 1;
+        while (first < n_cigar && bam_cigar_op(cigar[first]) == BAM_CHARD_CLIP) ++first;
+        while (last > first && bam_cigar_op(cigar[last]) == BAM_CHARD_CLIP) --last;
+        const int left_clip = (first < n_cigar && bam_cigar_op(cigar[first]) == BAM_CSOFT_CLIP) ? (int) bam_cigar_oplen(cigar[first]) : 0;
+        const int right_clip = (last > first && bam_cigar_op(cigar[last]) == BAM_CSOFT_CLIP) ? (int) bam_cigar_oplen(cigar[last]) : 0;
+
+        const int t0 = target_pos - 1;  // 0-based column
+        if ((int) b->core.pos - left_clip > t0) {
+            return;
+        }
+        if (left_clip > 0 && t0 < (int) b->core.pos) {  // in the left clip: read leftwards
+            const int idx = t0 - ((int) b->core.pos - left_clip);
+            a.sort_tag |= (SOFT_CLIP_SORT_BAND + clipSortKey(seq, idx, -1, idx + 1)) << 6;
+            return;
+        }
+        if (right_clip > 0) {
+            const int end = (int) bam_endpos(b);
+            if (t0 >= end && t0 < end + right_clip) {  // in the right clip: read rightwards
+                const int off = t0 - end;
+                a.sort_tag |= (SOFT_CLIP_SORT_BAND + clipSortKey(seq, b->core.l_qseq - right_clip + off, 1, right_clip - off)) << 6;
+                return;
+            }
+        }
+
         int pos = b->core.pos;
         int seq_index = 0;
         for (uint32_t k = 0; k < b->core.n_cigar; ++k) {
@@ -1108,6 +1189,9 @@ namespace Segs {
             q_ptr = &rQ.back();
         }
         int i;
+        LevelIndex index;  // row search for deep stacks, see LevelIndex
+        if ((int)ls.size() >= LevelIndex::minRows) index.build(joinLeft ? ls : le, !joinLeft);
+        const bool indexed = index.active();
         assert (q_ptr->y < 0);
         while (si != stopCondition) {
             si += move;
@@ -1137,15 +1221,20 @@ namespace Segs {
             int start_i = group * ylim / n_cats + group * vScroll;
             int vScroll_level = start_i + vScroll;
             int end_i = (group + 1) * ylim / n_cats + (group + 1) * vScroll;
-            // Leave a row between haplotypes when the viewport has room.
-            const bool haplotypes = (rc.region->sortOption & Utils::SortType::HP) != 0;
-            if ((!haplotypes || group + 1 < n_cats) && end_i - vScroll_level >= 3) --end_i;
+            // Leave a row between groups when the viewport has room.
+            if (group + 1 < n_cats && end_i - vScroll_level >= 3) --end_i;
 
             if (!joinLeft) {
 
-                for (i=start_i; i < end_i; ++i) {
+                i = start_i;
+                if (indexed) {
+                    i = index.first(start_i, end_i, q_ptr->cov_start);
+                    if (i < 0) i = end_i;
+                }
+                for (; i < end_i; ++i) {
                     if (q_ptr->cov_start > le[i]) {
                         le[i] = q_ptr->cov_end;
+                        if (indexed) index.set(i, le[i]);
                         if (q_ptr->cov_start < ls[i]) {
                             ls[i] = q_ptr->cov_start;
                         }
@@ -1164,9 +1253,15 @@ namespace Segs {
                 q_ptr += move;
 
             } else {
-                for (i=start_i; i < end_i; ++i) {
+                i = start_i;
+                if (indexed) {
+                    i = index.first(start_i, end_i, q_ptr->cov_end);
+                    if (i < 0) i = end_i;
+                }
+                for (; i < end_i; ++i) {
                     if (q_ptr->cov_end < ls[i]) {
                         ls[i] = q_ptr->cov_start;
+                        if (indexed) index.set(i, ls[i]);
                         if (q_ptr->cov_end > le[i]) {
                             le[i] = q_ptr->cov_end;
                         }
@@ -1187,8 +1282,54 @@ namespace Segs {
         }
     }
 
-    void alignFindYForward(Align &a, std::vector<int> &ls, std::vector<int> &le, int vScroll) {
+    void LevelIndex::build(const std::vector<int> &values, bool wantBelow) {
+        below = wantBelow;
+        leaves = 1;
+        while (leaves < (int)values.size()) leaves <<= 1;
+        // Padding never matches a query
+        tree.assign((size_t)leaves * 2, below ? std::numeric_limits<int>::max() : std::numeric_limits<int>::min());
+        std::copy(values.begin(), values.end(), tree.begin() + leaves);
+        for (int i = leaves - 1; i >= 1; --i) {
+            tree[i] = below ? std::min(tree[2 * i], tree[2 * i + 1]) : std::max(tree[2 * i], tree[2 * i + 1]);
+        }
+    }
+
+    void LevelIndex::set(int i, int value) {
+        i += leaves;
+        tree[i] = value;
+        for (i >>= 1; i >= 1; i >>= 1) {
+            tree[i] = below ? std::min(tree[2 * i], tree[2 * i + 1]) : std::max(tree[2 * i], tree[2 * i + 1]);
+        }
+    }
+
+    int LevelIndex::find(int node, int nodeLo, int nodeHi, int lo, int hi, int x) const {
+        if (nodeHi <= lo || nodeLo >= hi) return -1;
+        if (below ? tree[node] >= x : tree[node] <= x) return -1;  // nothing fits under this node
+        if (nodeHi - nodeLo == 1) return nodeLo;
+        const int mid = (nodeLo + nodeHi) / 2;
+        const int left = find(2 * node, nodeLo, mid, lo, hi, x);
+        return left >= 0 ? left : find(2 * node + 1, mid, nodeHi, lo, hi, x);
+    }
+
+    int LevelIndex::first(int lo, int hi, int x) const {
+        return lo < hi ? find(1, 0, leaves, lo, hi, x) : -1;
+    }
+
+    void alignFindYForward(Align &a, std::vector<int> &ls, std::vector<int> &le, int vScroll, LevelIndex *index) {
         if (a.y == -2) {
+            return;
+        }
+        if (index != nullptr && index->active()) {
+            const int i = index->first(0, (int)le.size(), a.cov_start);
+            if (i < 0) return;
+            le[i] = a.cov_end;
+            index->set(i, a.cov_end);
+            if (a.cov_start < ls[i]) {
+                ls[i] = a.cov_start;
+            }
+            if (i >= vScroll) {
+                a.y = i - vScroll;
+            }
             return;
         }
         for (int i=0; i < (int)le.size(); ++i) {
@@ -1206,8 +1347,10 @@ namespace Segs {
     }
 
     void findYNoSortForward(std::vector<Align> &rQ, std::vector<int> &ls, std::vector<int> &le, int vScroll) {
+        LevelIndex index;
+        if ((int)le.size() >= LevelIndex::minRows && rQ.size() > 8) index.build(le, true);
         for (auto &a : rQ) {
-            alignFindYForward(a, ls, le, vScroll);
+            alignFindYForward(a, ls, le, vScroll, &index);
         }
     }
 
@@ -1232,6 +1375,9 @@ namespace Segs {
             q_ptr = &rQ.back();
         }
         int i;
+        LevelIndex index;  // row search for deep stacks, see LevelIndex
+        if (memLen >= LevelIndex::minRows) index.build(joinLeft ? ls : le, !joinLeft);
+        const bool indexed = index.active();
         while (si != stopCondition) {
             si += move;
             if (q_ptr->y == -2) {
@@ -1254,9 +1400,15 @@ namespace Segs {
                 }
             }
             if (!joinLeft) {
-                for (i=0; i < memLen; ++i) {
+                i = 0;
+                if (indexed) {
+                    i = index.first(0, memLen, q_ptr->cov_start);
+                    if (i < 0) i = memLen;
+                }
+                for (; i < memLen; ++i) {
                     if (q_ptr->cov_start > le[i]) {
                         le[i] = q_ptr->cov_end;
+                        if (indexed) index.set(i, le[i]);
                         if (q_ptr->cov_start < ls[i]) {
                             ls[i] = q_ptr->cov_start;
                         }
@@ -1275,9 +1427,15 @@ namespace Segs {
                 q_ptr += move;
 
             } else {
-                for (i=0; i < memLen; ++i) {
+                i = 0;
+                if (indexed) {
+                    i = index.first(0, memLen, q_ptr->cov_end);
+                    if (i < 0) i = memLen;
+                }
+                for (; i < memLen; ++i) {
                     if (q_ptr->cov_end < ls[i]) {
                         ls[i] = q_ptr->cov_start;
+                        if (indexed) index.set(i, ls[i]);
                         if (q_ptr->cov_end > le[i]) {
                             le[i] = q_ptr->cov_end;
                         }
@@ -1388,7 +1546,7 @@ namespace Segs {
                 le.resize(sz, EMPTY_LEVEL_END);
             }
             findYNoSort(rQ, ls, le, joinLeft, vScroll, lm, linkedSeen, linkType);
-        } else if (sortReadsBy >= Utils::SortType::POS) {
+        } else if (sortReadsBy & Utils::SortType::POS) {
             // sorting by position maintains all reads in the same plot region
             // Use the encoded positional information to find new sort order
             std::stable_sort(rQ.begin(), rQ.end(), [](const Align &a, const Align &b) {
@@ -1488,7 +1646,7 @@ namespace Segs {
             }
             int begin = group * visibleRows / categories;
             int end = (group + 1) * visibleRows / categories;
-            if ((sortReadsBy & Utils::SortType::HP) && group + 1 < categories && end - begin >= 3) --end;
+            if (group + 1 < categories && end - begin >= 3) --end;
             for (int row = 0; row < visibleRows; ++row) {
                 // Keep categorical rows together without moving existing anchors
                 // when a category appears or disappears at the edge of the view.

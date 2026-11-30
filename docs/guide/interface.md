@@ -3,78 +3,159 @@ title: The interface
 layout: default
 parent: User guide
 nav_order: 1
-description: The GW version 2 ImGui interface
+description: A tour of the GW version 2 window
 ---
 
 # The interface
 {: .no_toc }
 
-GW v2's overlay UI is built with [Dear ImGui](https://github.com/ocornut/imgui): menus, settings
-dialogs, read popups, the command box, label tables and file browsers, all rendered on top of the
-plot window.
+Everything in GW can be done with the mouse: menus, panels and popups sit on top of the plot.
+The command bar and the command line are optional shortcuts to the same actions.
 
-<div style="border: 2px dashed #5c5c5c; border-radius: 8px; padding: 3rem 1rem; text-align: center; color: #8a8a8a; margin: 1.5rem 0;">
-  <strong>Screenshot placeholder</strong> — GW v2 window with labelled UI regions<br>
-  <code>docs/assets/images/v2/interface_overview.png</code>
-</div>
+![GW window with numbered interface regions]({{ site.baseurl }}/assets/images/v2/interface_overview.png)
 
-## The plot window
+| | Part | What it does |
+|---|------|--------------|
+| **1** | [Main menu](#main-menu) | Open and close files, the Tracks and Tools panels, Settings and Help |
+| **2** | [Quick display options](#quick-display-options) | Switch plot elements on or off; sort, hide and link reads |
+| **3** | Region box | Shows the locus in view. Click it, type a locus or feature name and press `Enter` to go there |
+| **4** | Region buttons | `+` adds a copy of the region as a new column; `x` closes the region |
+| **5** | Scale bar and reference | Drag along the scale bar to zoom to a selection. Bases are drawn when zoomed in |
+| **6** | Coverage | Read depth; the number on the left is the maximum. Click for per-base counts |
+| **7** | Alignments | One row of reads per level. Click a read for its details |
+| **8** | Scrollbar | Scroll through the read rows when they do not all fit |
+| **9** | Tracks | Annotation tracks. Click a feature for its details; drag the line above to resize |
+| **10** | Ideogram | Position on the chromosome. Click the chromosome name to pick another |
+| **11** | [Command bar](#command-bar) | Shows the position under the pointer; press `/` to type a command |
 
-The plot area responds to the mouse directly:
+File-name labels (for example `demo1.bam`) can be clicked to rename them.
 
-- **Left-click** a read to select it; **right-click** for the read popup
-- **Drag** to zoom; scroll to zoom in/out at the cursor
-- **Drag** pane boundaries to resize them (e.g. the track pane)
+## Moving around
 
-The view can be split into multiple regions (side-by-side) and multiple BAMs stacked vertically —
-see [Commands]({{ site.baseurl }}/guide/commands.html).
+- **Drag** left or right to pan; **scroll** to zoom at the pointer
+- **Drag on the scale bar** (5) to zoom to the selected interval
+- Type a locus (`chr1:1-20000`) or a feature name in the region box (3)
+- Arrow keys pan and zoom — see [Hotkeys]({{ site.baseurl }}/guide/hotkeys.html)
 
-## Top menu
+Add regions with the `+` button (4) to view several loci side-by-side. Several alignment files
+stack vertically.
 
-The hamburger button (top-left) opens the main menu: open files, settings, save images/sessions,
-browse online genomes and files, open the label table. The view dropdown next to it controls
-layout options (grid lines, coverage scale, track expansion and more).
+![Two regions side by side]({{ site.baseurl }}/assets/images/v2/regions.png)
 
-<div style="border: 2px dashed #5c5c5c; border-radius: 8px; padding: 2rem 1rem; text-align: center; color: #8a8a8a; margin: 1rem 0;">
-  <strong>Screenshot placeholder</strong> — the top menu, opened<br>
-  <code>docs/assets/images/v2/top_menu.png</code>
-</div>
+## Main menu
 
-## Command box
+The button at the top-left (1).
 
-Press `:` or `/` to open the command box. Type `help` for a summary or `man COMMAND` for details.
+![The main menu]({{ site.baseurl }}/assets/images/v2/top_menu.png){: width="288" }
 
-- `↑` / `↓` cycles through command history
-- Unrecognised text is echoed to the terminal (useful for notes)
-- Commands can also be applied at startup with `-c 'sort strand'`
+| Item | Purpose |
+|------|---------|
+| **Open file** | **Local file** opens a file browser; **Online file** browses online genomes, data catalogues and UCSC tables |
+| **Close file** | Choose loaded files to close |
+| **Tracks** | The [track manager](#tracks-panel): reorder, resize and close alignments and tracks |
+| **Variants** | The Variants panel — shown once a variant file is open for review |
+| **Tools** | The [Tools panel](#tools-panel): count, filter, find, markers, save and sort |
+| **Command bar** | Show or hide the command bar |
+| **Output** | Text output from tools and commands |
+| **Settings** | The [settings dialog]({{ site.baseurl }}/guide/settings.html) |
+| **Help** | Help and the hotkey list |
 
-## Read popups
+Files can also be dropped onto the window.
 
-Clicking a read selects it and opens a popup with read details (SAM fields, tags, mate info) and
-read-specific actions such as `mate add`, `find`, `sam` and `tags`. Each popup keeps its own read
-context, so popups stay valid after you click elsewhere.
+### The file browser
 
-<div style="border: 2px dashed #5c5c5c; border-radius: 8px; padding: 2rem 1rem; text-align: center; color: #8a8a8a; margin: 1rem 0;">
-  <strong>Screenshot placeholder</strong> — a read popup<br>
-  <code>docs/assets/images/v2/read_popup.png</code>
-</div>
+**Open file → Local file** opens GW's file browser.
 
-## Settings dialogs
+- **Shortcuts** along the top jump to Home, Desktop, Documents and the folder GW downloads to.
+  The path buttons below them go to any parent folder; `#` lets you type a path
+- Folders are marked with a folder icon. Double-click a folder to enter it, or a file to open it.
+  `Ctrl`-click and `Shift`-click select several files
+- Only the file types GW recognises are listed, including two-part extensions such as `.vcf.gz`
+  and `.bed.gz`. Tick **All files** to list everything, or pick a single type from the list
+  beside it
+- Files and folders whose name starts with a dot are hidden; tick **Hidden files** to show them
+- A path or URL can be typed in the box at the bottom
 
-The settings editors (General, Genomes, Interaction, Labelling, Navigation, Tracks, Thresholds,
-Keymap) are ImGui dialogs with live preview. Changes apply immediately and save to `.gw.ini`. See
-[Settings]({{ site.baseurl }}/guide/settings.html).
+If you open a file whose name GW does not recognise, it asks what kind of file it is —
+alignments, VCF, BCF, BED, GFF3, GTF, bigWig, bigBed, PAF or a reference FASTA — and reads it as
+that type for the rest of the session.
 
-## Label table and online files
+## Quick display options
 
-When labelling variants, the label table dialog shows progress through the variant list. The
-online files dialog browses remote genomes and data catalogues, searches
-[UCSC tables]({{ site.baseurl }}/guide/remote.html#ucsc-tables), and downloads files into a
-session. See [Labelling]({{ site.baseurl }}/guide/labelling.html) and
-[Remote access]({{ site.baseurl }}/guide/remote.html).
+The second button (2) holds switches for what is drawn.
 
-## Startup genome picker
+![The display options menu]({{ site.baseurl }}/assets/images/v2/view_menu.png){: width="289" }
 
-When GW starts without a reference genome, a terminal (ncurses) picker lists the available online
-genomes — type a number or a genome tag (e.g. `hg38`). The same genomes can be selected from the
-ImGui menus (Settings → Genomes, or the online files dialog).
+- **Tick boxes** — alignments, coverage, insertions, mismatches, edges, soft-clips, base
+  modifications, the cursor line, template-length y-axis, expanded tracks, log2 coverage and
+  amino-acid translation
+- **Sort** — group reads by strand, haplotype, pair orientation, first-in-pair strand, read order,
+  or the supplementary, duplicate or split-read status
+- **Hide** — duplicates, secondary or supplementary reads, MAPQ 0 reads; **Clear filters** removes
+  them
+- **Link** — draw lines between reads of a structural variant, or all read pairs
+- **Refresh** — reset the view, including filters
+
+## Tools panel
+
+**Main menu → Tools**. Each section opens to a small form. The `D` button docks the panel to the
+side of the window.
+
+![The Tools panel]({{ site.baseurl }}/assets/images/v2/tools.png){: width="272" }
+
+| Section | Purpose |
+|---------|---------|
+| **Count** | Count reads in view, optionally matching an expression; copy the table as TSV |
+| **Filter** | Build and apply read filters |
+| **Find read** | Highlight reads by name |
+| **Introns** | Toggle the splice-junction track |
+| **Markers & ROI** | Add, visit and clear markers and regions of interest |
+| **Save** | Save a PNG, SVG or PDF image, the visible alignments (BAM/SAM), or the session |
+| **Sort** | Group reads (strand, haplotype, pair orientation and more) and sort by the base at a position |
+
+## Tracks panel
+
+**Main menu → Tracks** lists every loaded file. Move files up or down, set panel heights, show a
+BAM header, switch on the intron track, or close a file.
+
+![The track manager]({{ site.baseurl }}/assets/images/v2/track_manager.png)
+
+## Popups
+
+Click a read to open its popup: SAM fields, tags, and the sequence around the clicked base. The
+buttons in the title bar go to the mate, add the mate as a new region, find the read's other
+alignments, or copy the record as SAM. Popups can be moved and stay open while you browse.
+
+![Read popup with the sequence around the clicked base]({{ site.baseurl }}/assets/images/v2/read_popup.png)
+
+Click the coverage for per-base counts, or a track feature for its fields.
+
+![Coverage popup]({{ site.baseurl }}/assets/images/v2/coverage_popup.png){: width="489" }
+
+## Command bar
+
+The command bar (11) runs along the bottom of the window. Press `/` or click it to type; a list of
+every command appears and narrows as you type (ticks mark switches that are on). Hide the bar from
+**Main menu → Command bar**; output appears in **Main menu → Output**.
+
+![The command bar with its command list]({{ site.baseurl }}/assets/images/v2/command_bar.png){: width="560" }
+
+`↑` / `↓` step through command history. See
+[Commands]({{ site.baseurl }}/guide/commands.html) for the full list.
+
+## Choosing a reference genome
+
+When GW starts without a reference, a **Reference genome** chooser opens: pick a configured or
+online genome, filter the list, or open a local FASTA.
+
+If you have used GW before, a **Previous session...** button sits next to Online genomes. It
+shows the genome, files and region of your last session, and **Open** reopens them. GW saves the session
+when it closes, unless nothing was open, so closing the chooser without choosing keeps the
+previous session for next time. A session restores the view you left: the tiled page or the
+variant open in the alignment view, the selected variant file, and track heights you set by
+dragging or with `track-height`.
+
+![The reference genome chooser]({{ site.baseurl }}/assets/images/v2/genome_chooser.png){: width="540" }
+
+Starting with `gw --wait` opens an empty window with no chooser, for when GW is driven by another
+program.

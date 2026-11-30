@@ -209,6 +209,9 @@ namespace Manager {
 
         std::unordered_map< int, sk_sp<SkImage>> imageCache;  // Cace of tiled images
         std::deque< std::pair<long, sk_sp<SkImage> > > imageCacheQueue;  // cache of previously draw main screen images
+        // Sorting applied to every variant tile (tiles get their regions from the variant file)
+        Utils::SortType tileSortOption{Utils::SortType::NONE};
+        int tileSortPos{-1};
 
         // keys are variantFilename and variantId
         ankerl::unordered_dense::map< std::string, ankerl::unordered_dense::map< std::string, Utils::Label>> inputLabels;
@@ -279,9 +282,12 @@ namespace Manager {
             bool isVcf{false};   // true for VCF/BCF tracks (changes copy-all behaviour)
             // Where the click was, so the feature data can mark the clicked line and
             // pan the view to a line's feature.
-            enum class DataFormat { Other, Bed, Gff, BigBed } format{DataFormat::Other};
-            // bigBed column names/descriptions from the file's autoSql (empty = plain BED names)
+            enum class DataFormat { Other, Bed, Gff, BigBed, Vcf } format{DataFormat::Other};
+            // bigBed column names/descriptions from the file's autoSql (empty = plain BED names).
+            // For VCF/BCF: "INFO/<id>" and "FORMAT/<id>" with the header's descriptions.
             std::vector<std::string> fieldNames, fieldDescs;
+            std::vector<std::string> sampleNames;  // VCF/BCF sample columns, in file order
+            int sampleIdx{0};    // sample whose FORMAT values are shown
             std::string chrom;
             int clickPos{-1};    // 0-based genomic position of the click
             int regionIdx{0};    // region (split view panel) that was clicked
@@ -342,7 +348,31 @@ namespace Manager {
         void reloadPathBackedTracks();
         bool selectVariantFile(int index);
         bool toggleCurrentVariantTiledView();
+        // With a 1 x 1 grid the "tile" is the live alignment view: there is no static tile view
+        // to switch to. Image sets have nothing live to draw, so they always stay as tiles
+        // tileViewPinned: the tile view was asked for by name (the Variants window toggle), so it is
+        // shown at any grid size
+        bool tileViewPinned{false};
+        bool singleTileIsLive() const {
+            return !tileViewPinned && opts.number.x * opts.number.y <= 1 && !variantTracks.empty() &&
+                   variantFileSelection >= 0 && variantFileSelection < (int)variantTracks.size() &&
+                   variantTracks[variantFileSelection].type != HGW::TrackType::IMAGES;
+        }
         bool openVariantInAlignmentView(int index);  // as right-clicking that variant's tile
+        // Variant shown in the alignment view, as an index into the current variant file; -1 when
+        // the alignment view was not opened from a variant
+        int liveVariantIndex{-1};
+        bool stepVariant(int delta);          // next / previous variant in the alignment view, or page of tiles
+        // Show the current variant file's first variant (its blockStart) in the alignment view;
+        // false for image sets and files with no usable variant, which stay as tiles
+        bool showVariantFileInAlignmentView();
+        bool setLiveVariantLabel(int choice); // label the variant shown in the alignment view
+        // Overlays that change with time (fades) ask for a frame at this ImGui time; 0 = none
+        // Framebuffer pixels kept free between the tracks and the ideogram for the variant label
+        // chip; part of sliderSpace, and 0 unless a variant is open in the alignment view
+        float variantChipSpace{0};
+        double uiWakeAt{0};
+        void requestUiWake(double atTime) { if (uiWakeAt <= 0 || atTime < uiWakeAt) uiWakeAt = atTime; }
         void addIdeogram(const std::string &path);
         bool loadIdeogramTag();
 
@@ -432,7 +462,7 @@ namespace Manager {
         void prepareImGui(bool& pending_settings_close, void (*background)() = nullptr, void (*input)() = nullptr);
         // Existing overlay, reusable above a locally or remotely rendered frame.
         void overlayImGui(bool& pending_settings_close, void (*background)() = nullptr, void (*input)() = nullptr);
-        // Genome shortcuts and the "drag-and-drop"/"open the command box" messages of an empty
+        // Genome shortcuts and the "drag-and-drop" message of an empty
         // view. Off when GW is embedded or driven by another program and should just wait (--wait).
         bool startupHints = true;
         // Optional UI-only transport. Never consulted by drawing/read-packing loops.
@@ -454,6 +484,10 @@ namespace Manager {
         std::pair<const uint8_t*, size_t> encodeToPng(int compression_level=6);
         std::pair<const uint8_t*, size_t> encodeToJpeg(int quality=80);
         void saveLabels();
+        void reopenVariantTracks();
+        void applyLabelChoices();  // opts.labels changed
+        void applyParseLabel();  // opts.parse_label changed
+        void loadLabels(const std::string &path);  // read a label file and re-apply it to the open variant files
 
         // Get properties
         size_t sizeOfBams();

@@ -24,10 +24,10 @@ description: Keyboard shortcuts in GW
 | previous region view | `[` |
 | cycle link mode | `L` |
 | find matching alignments | `F` |
-| repeat last command | `ENTER` |
 | resize window | `SHIFT` + `ARROW_KEY` |
-| switch viewing mode | `TAB` |
-| repeat last command | `R` |
-| switch variant file | `COMMAND` / `CTRL` + `ARROW_KEY` |
+| switch between variant tiles and the alignment view | `TAB` |
+| repeat last command | `CTRL` + `R` |
+| next / previous variant, or page of tiles | `COMMAND` / `CTRL` + `LEFT` / `RIGHT` |
+| label the variant in the alignment view | `1` - `9` |
 
 Hotkeys can be customised in Settings → Keymap.

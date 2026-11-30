@@ -159,8 +159,21 @@ namespace Utils {
     }
 
     std::unique_ptr<std::vector<std::string>> split_keep_empty(const std::string &s, const char delim) {
+        // Empty fields are kept: a label file row has an empty labelled_date for a variant that
+        // was not labelled by hand, and dropping it shifts the columns after it
         std::unique_ptr<std::vector<std::string>> elems = std::make_unique<std::vector<std::string>>();
-        split(s, delim, std::back_inserter(*elems));
+        size_t start = 0;
+        while (true) {
+            const size_t end = s.find(delim, start);
+            if (end == std::string::npos) {
+                elems->push_back(s.substr(start));
+                break;
+            }
+            elems->push_back(s.substr(start, end - start));
+            start = end + 1;
+        }
+        // a trailing '\r' from a Windows line ending is not part of the last field
+        if (!elems->empty() && !elems->back().empty() && elems->back().back() == '\r') elems->back().pop_back();
         return elems;
     }
 
@@ -186,8 +199,17 @@ namespace Utils {
         std::regex pattern2("(.*),([0-9]+),([0-9]+)");                          // chr1,1,20000
         std::regex pattern3("(.*)[: \t]([0-9][0-9,]*)");                        // chr1:10000
         std::regex pattern4("(.*)[, \t]([0-9][0-9,]*)");                        // chr1,10000
+        // chr1:1000-2000:1500:1501, as written by Region::toString when the region has a marker
+        // (e.g. the variant open in a saved session). Without this the greedy chrom group below
+        // would read "chr1:1000-2000" as the chromosome name.
+        static const std::regex patternMarker("(.+):([0-9][0-9,]*)-([0-9][0-9,]*):([0-9]+)[:-]([0-9]+)");
         std::smatch match;
-        if (std::regex_match(s, match, pattern1) || std::regex_match(s, match, pattern2)) {
+        if (std::regex_match(s, match, patternMarker)) {
+            reg.chrom = match[1].str();
+            reg.start = atoi_wo_comma(match[2].str());
+            reg.end = atoi_wo_comma(match[3].str());
+            reg.markers.emplace_back(std::stoi(match[4].str()), std::stoi(match[5].str()));
+        } else if (std::regex_match(s, match, pattern1) || std::regex_match(s, match, pattern2)) {
             reg.chrom = match[1].str();
             reg.start = atoi_wo_comma(match[2].str());
             reg.end = atoi_wo_comma(match[3].str());
@@ -214,7 +236,7 @@ namespace Utils {
     }
 
     SortType Region::getSortOption() {
-        if (sortOption < POS) {
+        if ((sortOption & POS) == 0) {
             return sortOption;
         }
         if (sortPos >= start && sortPos < end) {
@@ -223,12 +245,39 @@ namespace Utils {
                 return sortOption;
             }
         }
-        if (sortOption == STRAND_AND_POS) {
-            return STRAND;
-        } else if (sortOption == HP_AND_POS) {
-            return HP;
+        return sortGroup(sortOption);  // position out of view, keep the grouping only
+    }
+
+    const std::vector<SortGroupInfo>& sortGroups() {
+        static const std::vector<SortGroupInfo> groups = {
+            {STRAND, "strand", "Strand"},
+            {HP, "hap", "Haplotype"},
+            {ORIENTATION, "orientation", "Pair orientation"},
+            {FIRST_STRAND, "first-strand", "First-in-pair strand"},
+            {READ_ORDER, "read-order", "Read order"},
+            {SUPPLEMENTARY, "supplementary", "Supplementary"},
+            {DUP_FLAG, "duplicate", "Duplicate"},
+            {SPLIT, "split", "Split read"},
+        };
+        return groups;
+    }
+
+    std::string sortGroupLabel(SortType group, int category) {
+        switch (sortGroup(group)) {
+            case STRAND: return category == 0 ? "Forward" : "Reverse";
+            case HP: return category == 0 ? "Unassigned" : "HP:" + std::to_string(category);
+            case ORIENTATION: {
+                static const char* names[] = {"Normal", "Deletion", "Inversion-F", "Inversion-R",
+                                              "Duplication", "Translocation"};
+                return (category >= 0 && category < 6) ? names[category] : "Other";
+            }
+            case FIRST_STRAND: return category == 0 ? "First forward" : "First reverse";
+            case READ_ORDER: return category == 0 ? "First" : category == 1 ? "Second" : "Unpaired";
+            case SUPPLEMENTARY: return category == 0 ? "Not supplementary" : "Supplementary";
+            case DUP_FLAG: return category == 0 ? "Not duplicate" : "Duplicate";
+            case SPLIT: return category == 0 ? "Not split" : "Split";
+            default: return "";
         }
-        return NONE;
     }
 
     std::string Region::toString() {
@@ -563,6 +612,7 @@ namespace Utils {
                     comment = v->at(7);
                 }
                 Label l = makeLabel(v->at(0), pos, v->at(3), inputLabels, v->at(2), v->at(4), savedDate, clicked, false, comment);
+                l.visited = true;  // it was saved by an earlier session, so keep it
 
                 std::string key;
                 key = v->at(2);

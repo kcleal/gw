@@ -9,7 +9,11 @@ description: GW version 2 command reference
 # Commands
 {: .no_toc }
 
-Open the command box with `:` or `/`. Type `help` for a summary, or `man COMMAND` for details.
+Commands are an optional, faster route to actions that are also in the menus and the
+[Tools panel]({{ site.baseurl }}/guide/interface.html#tools-panel).
+
+Open the command bar with `/` (or click it at the bottom of the window). A list of every command
+appears and narrows as you type. Type `help` for a summary, or `man COMMAND` for details.
 Unrecognised text is echoed to the terminal — useful for notes. `↑` / `↓` cycles through command
 history.
 
@@ -104,11 +108,6 @@ tcIns          - text-colour of insertions
 tcLabels       - text-colour of labels
 tcBackground   - text-colour of background
 ```
-<br>
-
-- ## config
-
-Open the GW config file (`.gw.ini`) for editing.
 <br>
 
 - ## count
@@ -541,6 +540,20 @@ To remove a bam or track add a 'bam' or 'track' prefix.
 
 <br>
 
+- ## remove-filter
+
+Remove one active filter, leaving other filters and the view in place.
+
+    remove-filter mapq > 0
+
+<br>
+
+- ## remove-roi, clear-roi
+
+`remove-roi chr1:1-20000` removes one region of interest; `clear-roi` removes them all.
+
+<br>
+
 - ## roi
 
 Add a region of interest. If no arguments are added, the visible region will be added to the roi track.
@@ -632,10 +645,24 @@ Soft-clipped bases or hard-clips are turned on or off.
 
 - ## sort
 
-Sort reads by strand, haplotype (defined by HP tag in bam file), or pos. Sorting by position also has a hotkey - pressing `S` will sort based on cursor position.
+Sort reads into groups, by the base at a position, or both. Sorting by position also has a hotkey - pressing `S` will sort based on cursor position.
+
+| Group | Reads are separated by |
+|-------|------------------------|
+| `strand` | Forward or reverse strand |
+| `hap` | Haplotype (the `HP` tag) |
+| `orientation` | Pair orientation: normal, deletion, inversion, duplication or translocation |
+| `first-strand` | Strand of the first read in the pair |
+| `read-order` | First or second in pair |
+| `supplementary` | Supplementary flag |
+| `duplicate` | Duplicate flag |
+| `split` | Reads that have a supplementary alignment |
+
+Each group is labelled at the right-hand edge of the plot. `sort none` resets the view.
 
     sort hap
     sort strand
+    sort orientation
     sort 6400234       # Sorting based on genomic position
     sort strand 120000 # By strand and then position
     sort hap 120000    # Haplotype then position
@@ -698,8 +725,9 @@ theme custom:dark
 
 - ## tiles
 
-Switch between tiled variant images (from `load tiled FILE`) and the normal view;
-`tiles on` / `tiles off` choose one.
+Switch between tiled variant images (from `load tiled FILE`) and the alignment view;
+`tiles on` / `tiles off` choose one. A variant file opens in the alignment view, so use
+`tiles on` to see the tiles. This is the same as the tile view button in the Variants panel.
 
     load tiled variants.vcf.gz
     tiles off
@@ -725,6 +753,19 @@ You can set a maximum y-limit on the template-length by adding a number argument
 Set the track pane height in pixels.
 
     track-height 120
+
+<br>
+
+- ## track-labels
+
+Choose the fields shown as feature labels on a VCF/BCF, GFF3, GTF or bigBed track. Takes a track
+index or name, then a comma-separated list of fields; `auto` restores the default label. See
+[Feature labels]({{ site.baseurl }}/guide/tracks.html#feature-labels).
+
+    track-labels
+    track-labels 0 INFO:SVTYPE,INFO:SVLEN
+    track-labels genes gene_name,gene_biotype
+    track-labels 0 auto
 
 <br>
 

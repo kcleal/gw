@@ -146,6 +146,8 @@ namespace Commands {
                 rgn.sortOption = Utils::SortType::NONE, rgn.sortPos = -1;
                 rgn.refBaseAtPos = '\0';
             }
+            p->tileSortOption = Utils::SortType::NONE;
+            p->tileSortPos = -1;
             p->tracksLayoutDirty = true;  // re-derive track heights on refresh
         }
         return Err::NONE;
@@ -1716,23 +1718,7 @@ namespace Commands {
                 if (!maybe_online && !std::filesystem::exists(filename)) {
                     return Err::INVALID_PATH;
                 }
-                p->seenLabels.clear();
-                std::string img;
-                std::vector<std::string> labels = Utils::split_keep_empty_str(p->opts.labels, ',');
-                Utils::openLabels(parts.back(), img, p->inputLabels, labels, p->seenLabels);
-                std::vector<std::string> current;
-                std::vector<int> idx;
-                for (auto &v : p->variantTracks) {
-                    current.push_back(v.path);
-                    idx.push_back(v.blockStart);
-                }
-                p->variantTracks.clear();
-
-                int i = 0;
-                for (auto &v : current) {
-                    p->addVariantTrack(v, idx[i], false, false);  // dont cache, dont use full path as filename
-                    i += 1;
-                }
+                p->loadLabels(parts.back());
                 refreshGw(p);
                 return Err::NONE;
             } else if (parts[1] == "session") {
@@ -2377,7 +2363,11 @@ namespace Commands {
         }
         const bool tiled = p->mode == Manager::Show::TILED;
         if (parts.size() == 2 && (parts[1] == "on") == tiled) return Err::NONE;
+        // Asked for by name, as with the Variants window's tile view button: tiles are shown at
+        // any grid size, including 1x1
+        p->tileViewPinned = !tiled;
         if (!p->toggleCurrentVariantTiledView()) {
+            p->tileViewPinned = false;
             out << termcolor::red << "Error:" << termcolor::reset << " the tiled file has no variants to show\n";
             return Err::SILENT;
         }
@@ -2432,6 +2422,74 @@ namespace Commands {
         }
         p->redraw = true;
         p->processed = false;
+        return Err::NONE;
+    }
+
+    // track-labels                      list the label fields of each track
+    // track-labels <index|name>         list the fields the track offers
+    // track-labels <index|name> <fields|auto>   e.g. track-labels 0 INFO:SVTYPE,INFO:SVLEN
+    Err set_track_labels(Plot* p, const std::vector<std::string>& parts, std::ostream& out) {
+        if (parts.size() < 2) {
+            if (p->tracks.empty()) out << "No tracks loaded\n";
+            for (size_t i = 0; i < p->tracks.size(); ++i) {
+                HGW::GwTrack& trk = p->tracks[i];
+                out << "track" << i << "  " << trackLabel(trk) << "  ";
+                if (!trk.supportsLabelFields()) out << "-\n";
+                else out << (trk.resolveLabelFields() ? trk.labelFields : std::string("auto")) << "\n";
+            }
+            return Err::NONE;
+        }
+        const std::string& target = parts[1];
+        int idx = -1;
+        if (!target.empty() && std::all_of(target.begin(), target.end(), [](unsigned char c) { return std::isdigit(c); })) {
+            try { idx = std::stoi(target); } catch (...) { idx = -1; }
+            if (idx >= (int)p->tracks.size()) idx = -1;
+        } else {
+            std::string lower = target;
+            std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return std::tolower(c); });
+            int hits = 0;
+            for (size_t i = 0; i < p->tracks.size(); ++i) {
+                std::string label = trackLabel(p->tracks[i]);
+                if (label == target) { idx = (int)i; hits = 1; break; }
+                std::transform(label.begin(), label.end(), label.begin(), [](unsigned char c) { return std::tolower(c); });
+                if (label.find(lower) != std::string::npos) { idx = (int)i; ++hits; }
+            }
+            if (hits > 1) {
+                out << termcolor::red << "Error:" << termcolor::reset << " '" << target << "' matches " << hits << " tracks\n";
+                return Err::NONE;
+            }
+        }
+        if (idx < 0) {
+            out << termcolor::red << "Error:" << termcolor::reset << " no track matching '" << target << "'\n";
+            return Err::NONE;
+        }
+        HGW::GwTrack& trk = p->tracks[idx];
+        if (!trk.supportsLabelFields()) {
+            out << termcolor::red << "Error:" << termcolor::reset << " label fields can be set for VCF/BCF, GFF3, GTF and bigBed tracks\n";
+            return Err::NONE;
+        }
+        if (parts.size() == 2) {
+            out << trackLabel(trk) << "  " << (trk.resolveLabelFields() ? trk.labelFields : std::string("auto")) << "\n";
+            for (auto& f : trk.availableLabelFields()) {
+                out << "    " << f.first;
+                if (!f.second.empty()) out << "  " << f.second;
+                out << "\n";
+            }
+            return Err::NONE;
+        }
+        std::string spec;  // fields may be separated by spaces as well as commas
+        for (size_t i = 2; i < parts.size(); ++i) {
+            if (!spec.empty()) spec += ',';
+            spec += parts[i];
+        }
+        trk.setLabelFields(spec);
+        p->redraw = true;
+        p->processed = false;
+        p->imageCache.clear();
+        p->imageCacheQueue.clear();
+        for (auto& cl : p->collections) {
+            cl.resetDrawState();
+        }
         return Err::NONE;
     }
 
@@ -2606,36 +2664,43 @@ namespace Commands {
         } catch (...) {
             pos = -1;
         }
-        if (parts[1] != "hap" && parts[1] != "strand" && pos == -1) {
+        // A grouping key (strand, hap, orientation ...), optionally followed by a position
+        Utils::SortType group = Utils::SortType::NONE;
+        for (const auto& g : Utils::sortGroups()) {
+            if (parts[1] == g.command) {
+                group = g.type;
+                break;
+            }
+        }
+        if (group == Utils::SortType::NONE && (pos == -1 || parts.size() == 3)) {
             return Err::OPTION_NOT_SUPPORTED;
         }
-        if (pos != -1) {
-            p->regions[p->regionSelection].sortPos = pos;
-            p->regions[p->regionSelection].setRefBaseAtPos();
-        }
-        if (parts[1] == "strand") {
-            if (pos == -1) {
-                p->regions[p->regionSelection].sortOption = Utils::SortType::STRAND;
-            } else {
-                p->regions[p->regionSelection].sortOption = Utils::SortType::STRAND_AND_POS;
+        if (p->mode == Manager::Show::TILED) {
+            // Tiles take their regions from the variant file, so the sort is kept on the
+            // plot and applied to each tile as it is drawn (the tile cache is cleared below)
+            if (pos != -1) {
+                p->tileSortPos = pos;
             }
-        } else if (parts[1] == "hap") {
-            if (pos == -1) {
-                p->regions[p->regionSelection].sortOption = Utils::SortType::HP;
+            if (group == Utils::SortType::NONE) {
+                p->tileSortOption = Utils::sortWithPos(p->tileSortOption);
             } else {
-                p->regions[p->regionSelection].sortOption = Utils::SortType::HP_AND_POS;
+                p->tileSortOption = (pos == -1) ? group : Utils::sortWithPos(group);
             }
         } else {
-            switch (p->regions[p->regionSelection].sortOption) {
-                case (Utils::SortType::HP):
-                    p->regions[p->regionSelection].sortOption = Utils::SortType::HP_AND_POS;
-                    break;
-                case (Utils::SortType::STRAND):
-                    p->regions[p->regionSelection].sortOption = Utils::SortType::STRAND_AND_POS;
-                    break;
-                default:
-                    p->regions[p->regionSelection].sortOption = Utils::SortType::POS;
-                    break;
+            if (p->regions.empty() || p->regionSelection < 0 || p->regionSelection >= (int)p->regions.size()) {
+                return Err::SILENT;
+            }
+            Utils::Region& rgn = p->regions[p->regionSelection];
+            if (pos != -1) {
+                rgn.sortPos = pos;
+                rgn.refBaseAtPos = '\0';
+                rgn.setRefBaseAtPos();
+            }
+            if (group == Utils::SortType::NONE) {
+                // Position only: keep the current grouping
+                rgn.sortOption = Utils::sortWithPos(rgn.sortOption);
+            } else {
+                rgn.sortOption = (pos == -1) ? group : Utils::sortWithPos(group);
             }
         }
         p->redraw = true;
@@ -2750,10 +2815,12 @@ namespace Commands {
     void run_command_map(Plot* p, std::string& command, std::ostream& out) {
         if (Utils::startsWith(command, "'") || Utils::startsWith(command, "\"")) {
             command.erase(command.begin(), command.begin() + 1);
-            out << command << std::endl;
+            // The comment goes on the variant in the alignment view, or the tile under the pointer.
+            // Nothing is printed: the comment shows in the Variants panel
             if (!p->variantTracks.empty() && p->currentVarTrack != nullptr) {
-                int i = p->mouseOverTileIndex + p->currentVarTrack->blockStart;
-                if (i < (int)p->currentVarTrack->multiLabels.size()) {
+                int i = (p->mode == Manager::Show::SINGLE && p->liveVariantIndex >= 0)
+                        ? p->liveVariantIndex : p->mouseOverTileIndex + p->currentVarTrack->blockStart;
+                if (i >= 0 && i < (int)p->currentVarTrack->multiLabels.size()) {
                     p->currentVarTrack->multiLabels[i].comment = command;
                     p->redraw = true;
                     p->processed = false;
@@ -2818,6 +2885,7 @@ namespace Commands {
                 {"move-track", PARAMS { return move_track(p, parts, out); }},
                 {"introns",  PARAMS { return add_introns(p, command, parts, out); }},
                 {"track-height", PARAMS { return set_track_height(p, command, parts, out); }},
+                {"track-labels", PARAMS { return set_track_labels(p, parts, out); }},
                 {"sort",     PARAMS { return sort_command(p, command, parts, out); }},
                 {"header",   PARAMS { return header_command(p, command, parts, out); }},
 

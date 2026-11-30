@@ -11,44 +11,41 @@ description: Static images, variant tiles and screenshots
 
 ## Variant image tiles
 
-Load a variant file (VCF/BCF/BED/GW_LABEL) and each variant is drawn as a static image tile.
-Scroll with the mouse or arrow keys.
+Open a variant file (VCF/BCF/BED/GW_LABEL) by drag-and-drop or **Main menu → Open file**, and
+choose **Variant file as tiled images**. GW opens the first variant in the interactive alignment
+view, with the Variants panel alongside. To see the variants as static image tiles, choose a grid
+with the grid button in the Variants panel title bar, or turn on the tile view with the picture
+button beside it.
 
-Load by drag-and-drop, the `load` command, or `--var/-v`. Dragged VCF/BCF files become tiles or a
-track depending on `vcf_as_tracks` (Settings → Interaction).
+![Variant image tiles with the Variants panel]({{ site.baseurl }}/assets/images/v2/tiles.png)
 
-<div style="border: 2px dashed #5c5c5c; border-radius: 8px; padding: 3rem 1rem; text-align: center; color: #8a8a8a; margin: 1rem 0;">
-  <strong>Screenshot placeholder</strong> — tiled variant images<br>
-  <code>docs/assets/images/v2/tiles.png</code>
-</div>
+- **Scroll**, use `←`/`→`, or click the arrows at the edges of the plot to page through the tiles
+- The grid button sets how many tiles are shown; a 1 x 1 grid returns to the alignment view
+- **Click** a tile to cycle its label
+- The triangle on a row of the Variant list opens that variant in the alignment view; click it
+  again, or press `Tab`, to return to the tiles
+- With several variant files open, switch between them from **Main menu → Variant files**
 
-- **Right-click** a tile to switch to the interactive alignment view; right-click again to return
-- **Left-click** a tile to cycle its label
-- Multiple variant files: the rectangles at top-left show the current file — click another to
-  switch (or `COMMAND`/`CTRL` + `→`)
+[Labelling]({{ site.baseurl }}/guide/labelling.html#reviewing-variants) describes reviewing
+variants in both views.
 
-```shell
-gw hg19 -b HG002.bwa.bam -v variants1.vcf -v variants2.vcf
-```
+## Saving an image
 
-VCF files can be streamed through bcftools:
+**Main menu → Tools → Save** writes the current view as a PNG, SVG or PDF. Leave the file name
+blank for an automatic name.
 
-```shell
-bcftools view -r chr1:1-1000000 your.bcf | gw hg38 -b your.bam -v -
-```
-
-## Static images from the command line
+## From the command line
 
 ```shell
 gw hg38 -b your.bam -r chr1:1-20000 -n > out.png                 # png to stdout
 gw hg38 -b your.bam -r chr1:1-20000 -n --fmt pdf -f out.pdf       # pdf
 gw t2t -t 24 -b your.bam -n --outdir chrom_plots                  # every chromosome, parallel
 gw hg38.fa -b your.bam -v variants.vcf --outdir all_images --no-show -t 16
+gw hg19 -b HG002.bwa.bam -v variants1.vcf -v variants2.vcf        # tiles from two files
+bcftools view -r chr1:1-1000000 your.bcf | gw hg38 -b your.bam -v -
 ```
 
-Output options: `--dims`, `--theme` (`igv`, `dark`, `slate`, `tide`, `frost`), `--font-size`, `--ylim`, `--cov`,
-`--ideogram`, `--fmt`, `-f`/`--outdir`.
+Output options: `--dims`, `--theme` (`igv`, `dark`, `slate`, `tide`, `frost`), `--font-size`,
+`--ylim`, `--cov`, `--ideogram`, `--fmt`, `-f`/`--outdir`.
 
-## Screenshots
-
-`snapshot` (alias `s`) saves a PNG of the current view.
+The `snapshot` command (alias `s`) saves a PNG of the current view.

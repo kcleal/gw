@@ -17,6 +17,7 @@
 #include <vector>
 #include <htslib/sam.h>
 #include <htslib/hts.h>
+#include <htslib/vcf.h>
 #include <GLFW/glfw3.h>
 #define SK_GL
 #include "hts_funcs.h"
@@ -264,6 +265,9 @@ namespace Manager {
                 return key;
             }
 
+            if (mode == Manager::SINGLE && singleTileIsLive()) {
+                return GLFW_KEY_UNKNOWN;  // a 1 x 1 grid is the alignment view, there are no tiles to show
+            }
             if (mode == Manager::SINGLE && !regions.empty() && (!currentVarTrack->multiRegions.empty() || currentVarTrack->type == HGW::TrackType::IMAGES) ) {
                 mode = Manager::TILED;
                 redraw = true;
@@ -283,6 +287,7 @@ namespace Manager {
                         return key; // check for "" no chrom set
                     } else {
                         regions = currentVarTrack->multiRegions[currentVarTrack->blockStart];
+                        liveVariantIndex = currentVarTrack->blockStart;
                         redraw = true;
                         processed = false;
                         fetchRefSeqs();
@@ -301,19 +306,10 @@ namespace Manager {
                 if (!commandHistory.empty()) {
                     inputText = commandHistory.back();
                 }
-            } else if (mode == TILED && ctrlPress && variantTracks.size() > 1) {
-                int before = variantFileSelection;
-                if (key == GLFW_KEY_LEFT) {
-                    variantFileSelection = (variantFileSelection > 0) ? variantFileSelection - 1 : 0;
-                } else if (key == GLFW_KEY_RIGHT) {
-                    variantFileSelection = (variantFileSelection < (int)variantTracks.size() - 1) ? variantFileSelection + 1 : variantFileSelection;
-                }
-                if (variantFileSelection != before) {
-                    out << termcolor::magenta << "\nFile    " << termcolor::reset << variantTracks[variantFileSelection].path << "\n";
-                    redraw = true;
-                    processed = false;
-                    imageCache.clear();
-                }
+            } else if (ctrlPress && (key == GLFW_KEY_LEFT || key == GLFW_KEY_RIGHT) && !variantTracks.empty() &&
+                       (mode == TILED || (mode == SINGLE && liveVariantIndex >= 0))) {
+                // Ctrl / Cmd + arrow: next or previous variant (alignment view) or page of tiles
+                stepVariant(key == GLFW_KEY_RIGHT ? 1 : -1);
                 return GLFW_KEY_UNKNOWN;
             } else if ((key == GLFW_KEY_RIGHT || key == GLFW_KEY_LEFT || key == GLFW_KEY_UP || key == GLFW_KEY_DOWN) && shiftPress) {
 #ifndef __EMSCRIPTEN__
@@ -675,10 +671,14 @@ namespace Manager {
                 continue;
             }
             std::string path = trk.path;
+            const bool keepLabels = trk.labelFieldsUserSet;  // label fields chosen for this track survive a reload
+            const std::string labelSpec = trk.labelFields;
             trk.close();
             trk.clear();
             trk.track_label_parser_rules = opts.track_label_parser_rules;
             trk.open(path, true);
+            trk.labelFieldsReady = false;
+            if (keepLabels) trk.setLabelFields(labelSpec);
             trk.variant_distance = &opts.variant_distance;
             trk.setPaint((trk.kind == HGW::FType::BIGWIG) ? opts.theme.fcBigWig : opts.theme.fcTrack);
             reloaded = true;
@@ -696,6 +696,7 @@ namespace Manager {
             return false;
         }
         variantFileSelection = index;
+        liveVariantIndex = -1;
         currentVarTrack = &variantTracks[variantFileSelection];
         if (mode == Show::TILED) {
             imageCache.clear();
@@ -739,6 +740,75 @@ namespace Manager {
         mouseOverTileIndex = index - vt.blockStart;
         regionSelection = 0;
         switchToSingleMode();
+        liveVariantIndex = index;
+        if (index < (int)vt.multiLabels.size()) {
+            vt.multiLabels[index].visited = true;  // shown in the alignment view
+        }
+        return true;
+    }
+
+    bool GwPlot::showVariantFileInAlignmentView() {
+        if (variantTracks.empty()) {
+            return false;
+        }
+        if (variantFileSelection < 0 || variantFileSelection >= (int)variantTracks.size()) {
+            variantFileSelection = 0;
+        }
+        auto& vt = variantTracks[variantFileSelection];
+        if (vt.type == HGW::TrackType::IMAGES) {
+            return false;
+        }
+        const int index = std::max(0, vt.blockStart);
+        vt.iterateToIndex(index + 1);  // the file is read lazily
+        return openVariantInAlignmentView(index);
+    }
+
+    bool GwPlot::stepVariant(int delta) {
+        if (variantTracks.empty() || delta == 0) {
+            return false;
+        }
+        if (variantFileSelection < 0 || variantFileSelection >= (int)variantTracks.size()) {
+            variantFileSelection = 0;
+        }
+        currentVarTrack = &variantTracks[variantFileSelection];
+        auto& vt = *currentVarTrack;
+        if (mode == Show::TILED) {
+            // Paging is the tiled view's own left / right; ctrl is cleared so the key is not
+            // taken for this shortcut again
+            const bool ctrl = ctrlPress;
+            ctrlPress = false;
+            keyPress(delta > 0 ? opts.scroll_right : opts.scroll_left, 0, GLFW_PRESS, 0);
+            ctrlPress = ctrl;
+            return true;
+        }
+        if (mode != Show::SINGLE) {
+            return false;
+        }
+        int target = liveVariantIndex >= 0 ? liveVariantIndex + delta : vt.blockStart + std::max(0, mouseOverTileIndex);
+        if (target < 0) {
+            return false;
+        }
+        if (vt.type != HGW::TrackType::IMAGES) {
+            vt.iterateToIndex(target + 1);  // the file is read lazily
+        }
+        return openVariantInAlignmentView(target);
+    }
+
+    bool GwPlot::setLiveVariantLabel(int choice) {
+        if (mode != Show::SINGLE || variantTracks.empty() || liveVariantIndex < 0 ||
+            variantFileSelection < 0 || variantFileSelection >= (int)variantTracks.size()) {
+            return false;
+        }
+        auto& vt = variantTracks[variantFileSelection];
+        if (liveVariantIndex >= (int)vt.multiLabels.size()) {
+            return false;
+        }
+        Utils::Label& lbl = vt.multiLabels[liveVariantIndex];
+        if (choice < 0 || choice >= (int)lbl.labels.size()) {
+            return false;
+        }
+        lbl.clicked = true;
+        lbl.i = choice;
         return true;
     }
 
@@ -762,6 +832,7 @@ namespace Manager {
                 !vt.multiRegions[vt.blockStart].empty() &&
                 !vt.multiRegions[vt.blockStart][0].chrom.empty()) {
                 regions = vt.multiRegions[vt.blockStart];
+                liveVariantIndex = vt.blockStart;
                 fetchRefSeqs();
             }
             redraw = true;
@@ -773,6 +844,9 @@ namespace Manager {
         auto& vt = *currentVarTrack;
         if (vt.multiRegions.empty() && vt.type != HGW::TrackType::IMAGES) {
             return false;
+        }
+        if (singleTileIsLive()) {
+            return false;  // a 1 x 1 grid is the alignment view
         }
         mode = Manager::Show::TILED;
         imageCache.clear();
@@ -1496,12 +1570,7 @@ namespace Manager {
                             if (pos >= 0) {
                                 regions[regionSelection].sortPos = pos;
                                 regions[regionSelection].setRefBaseAtPos();
-                                switch (regions[regionSelection].sortOption) {
-                                    case (Utils::SortType::STRAND) : regions[regionSelection].sortOption = Utils::SortType::STRAND_AND_POS; break;
-                                    case (Utils::SortType::HP) : regions[regionSelection].sortOption = Utils::SortType::HP_AND_POS; break;
-                                    case (Utils::SortType::NONE) : regions[regionSelection].sortOption = Utils::SortType::POS; break;
-                                    default: break;
-                                }
+                                regions[regionSelection].sortOption = Utils::sortWithPos(regions[regionSelection].sortOption);
                             }
                             processed = false;
                             redraw = true;
@@ -1547,6 +1616,15 @@ namespace Manager {
             }
         }
 
+        // Number keys label the variant shown in the alignment view, as they label a tile
+        if (mode == Show::SINGLE && liveVariantIndex >= 0 && action == GLFW_PRESS && !ctrlPress &&
+            key >= GLFW_KEY_1 && key <= GLFW_KEY_9) {
+            if (setLiveVariantLabel(key - (int)GLFW_KEY_1)) {
+                glfwPostEmptyEvent();
+            }
+            return;
+        }
+
         if (key == opts.cycle_link_mode && action == GLFW_PRESS) {
             if (opts.link_op == 2) {
                 opts.link_op = 0;
@@ -1567,13 +1645,13 @@ namespace Manager {
     bool GwPlot::addTrack(std::string &path, bool print_message=true, bool vcf_as_track=false, bool bed_as_track=true) {
         std::ostream& out = (terminalOutput) ? std::cout : outStr;
         bool good = false;
-        if (Utils::endsWith(Online::resourceName(path), ".bam") || Utils::endsWith(Online::resourceName(path), ".cram")) {
+        if (Utils::endsWith(Online::typedName(path), ".bam") || Utils::endsWith(Online::typedName(path), ".cram")) {
             good = addBam(path);
             if (good && print_message)
                 out << termcolor::magenta << "\nAlignments  " << termcolor::reset << path << "\n";
         } else if (
-                (!vcf_as_track && (Utils::endsWith(Online::resourceName(path), ".vcf.gz") || Utils::endsWith(Online::resourceName(path), ".vcf") || Utils::endsWith(Online::resourceName(path), ".bcf")))
-             || (!bed_as_track && (Utils::endsWith(Online::resourceName(path), ".bed") || Utils::endsWith(Online::resourceName(path), ".bed.gz")))) {
+                (!vcf_as_track && (Utils::endsWith(Online::typedName(path), ".vcf.gz") || Utils::endsWith(Online::typedName(path), ".vcf") || Utils::endsWith(Online::typedName(path), ".bcf")))
+             || (!bed_as_track && (Utils::endsWith(Online::typedName(path), ".bed") || Utils::endsWith(Online::typedName(path), ".bed.gz")))) {
 #ifdef __EMSCRIPTEN__
             // Tiled VCF/BED from a URL: stream it like other remote files (a .gz needs
             // its .tbi/.csi; plain text up to 16 MiB is read whole)
@@ -1604,13 +1682,16 @@ namespace Manager {
             variantFileSelection = (int) variantTracks.size() - 1;
             currentVarTrack = &variantTracks[variantFileSelection];
             currentVarTrack->blockStart = 0;
-            mode = Manager::Show::TILED;
+            // Variant files open on their first variant in the alignment view; Tab shows the tiles
+            if (!showVariantFileInAlignmentView()) {
+                mode = Manager::Show::TILED;
+            }
 
             if (print_message) {
                 out << termcolor::magenta << "\nFile        " << termcolor::reset
                     << variantTracks[variantFileSelection].path << "\n";
             }
-        } else if (Utils::endsWith(Online::resourceName(path), ".ini")) {  // Assume session file
+        } else if (Utils::endsWith(Online::typedName(path), ".ini")) {  // Assume session file
             opts.session_file = path;
             mINI::INIFile file(opts.session_file);
             file.read(opts.seshIni);
@@ -2108,7 +2189,7 @@ namespace Manager {
             if (action == GLFW_PRESS && beginScaleBarSelection(xW, yW)) return;
         }
 
-        if (yW >= (fb_height - sliderSpace + (gap*0.5))) {
+        if (yW >= (fb_height - sliderSpace + variantChipSpace + (gap*0.5))) {
             if (action == GLFW_PRESS) {
                 updateSlider(xW);
             }
@@ -2317,6 +2398,22 @@ namespace Manager {
             HGW::GwTrack &targetTrack = tracks[trackIdx];
             // Same row layout as drawTracks(), so the click resolves to the row drawn here
             int featureLevel = trackLevelAt(trackIdx, tIdx, yW);
+            // A click in the genotype rows below the variants picks the variant at that
+            // position, whichever row of the track it was drawn on
+            if (targetTrack.genotypePx > 0 && trackIdx < (int)regions[tIdx].featuresInView.size()
+                    && yW >= trackTopOf(trackIdx) + targetTrack.px_height - targetTrack.genotypePx) {
+                const Utils::Region &gr = regions[tIdx];
+                const int gTarget = (int)((float)(gr.end - gr.start) * relX) + gr.start;
+                int best = (int)((gr.end - gr.start) * 0.025) + 1;
+                for (const auto &b : gr.featuresInView[trackIdx]) {
+                    if (b.genotypes.empty() || !b.anyToDraw) continue;
+                    const int dist = (gTarget < b.start) ? b.start - gTarget : (gTarget > b.end) ? gTarget - b.end : 0;
+                    if (dist < best) {
+                        best = dist;
+                        featureLevel = b.level;
+                    }
+                }
+            }
             // Save state that printTrack mutates (same-name/same-pos detection)
             std::string saved_qname = target_qname;
             int saved_pos = target_pos;
@@ -2550,6 +2647,25 @@ namespace Manager {
                         tp.detailsOpen = true;  // the fields are the useful part of a bigBed popup
                         tp.fieldNames = targetTrack.bbFieldNames;
                         tp.fieldDescs = targetTrack.bbFieldDescs;
+                        break;
+                    case HGW::FType::VCF_IDX: case HGW::FType::VCF_NOI: case HGW::FType::BCF_IDX:
+                        tp.format = TrackPopup::DataFormat::Vcf;
+                        if (targetTrack.hdr != nullptr) {
+                            bcf_hdr_t *hdr = targetTrack.hdr;
+                            const int nSamples = bcf_hdr_nsamples(hdr);
+                            if (nSamples > 0) tp.sampleNames.assign(hdr->samples, hdr->samples + nSamples);
+                            for (int i = 0; i < hdr->nhrec; ++i) {
+                                const bcf_hrec_t *rec = hdr->hrec[i];
+                                if (rec->type != BCF_HL_INFO && rec->type != BCF_HL_FMT) continue;
+                                const int idKey = bcf_hrec_find_key(const_cast<bcf_hrec_t*>(rec), "ID");
+                                const int descKey = bcf_hrec_find_key(const_cast<bcf_hrec_t*>(rec), "Description");
+                                if (idKey < 0 || descKey < 0 || rec->vals[idKey] == nullptr || rec->vals[descKey] == nullptr) continue;
+                                std::string desc = rec->vals[descKey];
+                                if (desc.size() >= 2 && desc.front() == '"' && desc.back() == '"') desc = desc.substr(1, desc.size() - 2);
+                                tp.fieldNames.push_back(std::string(rec->type == BCF_HL_INFO ? "INFO/" : "FORMAT/") + rec->vals[idKey]);
+                                tp.fieldDescs.push_back(std::move(desc));
+                            }
+                        }
                         break;
                     default: break;
                 }
@@ -2874,7 +2990,8 @@ namespace Manager {
             return;
         }
         currentVarTrack = &variantTracks[variantFileSelection];
-        if (currentVarTrack != nullptr && (!currentVarTrack->multiRegions.empty() || currentVarTrack->type == HGW::TrackType::IMAGES)) {
+        if (currentVarTrack != nullptr && !singleTileIsLive() &&
+            (!currentVarTrack->multiRegions.empty() || currentVarTrack->type == HGW::TrackType::IMAGES)) {
             switchToTiledMode();
         }
     }
@@ -2934,6 +3051,7 @@ namespace Manager {
             } else {
                 regions = currentVarTrack->multiRegions[currentVarTrack->blockStart + boxIdx];
                 switchToSingleMode();
+                liveVariantIndex = currentVarTrack->blockStart + boxIdx;
             }
         }
     }
@@ -2954,6 +3072,7 @@ namespace Manager {
             regions.clear();
             regions = rt;
             switchToSingleMode();
+            liveVariantIndex = currentVarTrack->blockStart + boxIdx;
         }
     }
 
@@ -3207,7 +3326,7 @@ namespace Manager {
                     return;
                 }
 
-                if (yPos_fb >= (fb_height - sliderSpace + (gap*0.5)) && yPosOri_fb >= (fb_height - sliderSpace + (gap*0.5))) {
+                if (yPos_fb >= (fb_height - sliderSpace + variantChipSpace + (gap*0.5)) && yPosOri_fb >= (fb_height - sliderSpace + variantChipSpace + (gap*0.5))) {
                     updateSlider((float) xPos_fb);
                     yDrag = DRAG_UNSET;
                     xDrag = DRAG_UNSET;

@@ -556,6 +556,16 @@ namespace Manager {
         auto func_key = [](GLFWwindow *w, int k, int s, int a, int m) {
             auto* plot = static_cast<GwPlot *>(glfwGetWindowUserPointer(w));
             if (k == GLFW_KEY_ESCAPE && plot->showUIOverlay && Menu::hasImGuiEscapeTarget()) return;
+            // A modifier released while a text box has the keyboard must still be seen,
+            // otherwise ctrlPress / shiftPress stay set and change wheel-zoom and clicks
+            if (a == GLFW_RELEASE) {
+                if (k == GLFW_KEY_LEFT_CONTROL || k == GLFW_KEY_RIGHT_CONTROL ||
+                    k == GLFW_KEY_LEFT_SUPER || k == GLFW_KEY_RIGHT_SUPER) {
+                    plot->ctrlPress = false;
+                } else if (k == GLFW_KEY_LEFT_SHIFT || k == GLFW_KEY_RIGHT_SHIFT) {
+                    plot->shiftPress = false;
+                }
+            }
             if (ImGui::GetIO().WantCaptureKeyboard) return;
 #ifdef __EMSCRIPTEN__
             queueWasmInput({plot,0,k,s,a,m});
@@ -603,6 +613,9 @@ namespace Manager {
             queueWasmInput({plot,2,b,a,m,0,x,y});
 #else
             if (ImGui::GetIO().WantCaptureMouse) return;
+            // Take the modifiers from the event, the tracked key state can be stale
+            plot->ctrlPress = (m & (GLFW_MOD_CONTROL | GLFW_MOD_SUPER)) != 0;
+            plot->shiftPress = (m & GLFW_MOD_SHIFT) != 0;
             plot->mouseButton(b,a,m);
 #endif
         };
@@ -625,10 +638,20 @@ namespace Manager {
 #ifdef __EMSCRIPTEN__
             queueWasmInput({plot,4,0,0,0,0,x,y});
 #else
+            // Scroll events carry no modifiers, so read the keys (ctrl + wheel zooms by 1 bp)
+            plot->ctrlPress = glfwGetKey(w, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS || glfwGetKey(w, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS ||
+                              glfwGetKey(w, GLFW_KEY_LEFT_SUPER) == GLFW_PRESS || glfwGetKey(w, GLFW_KEY_RIGHT_SUPER) == GLFW_PRESS;
             plot->scrollGesture(x,y);
 #endif
         };
         glfwSetScrollCallback(window, func_scroll);
+
+        // Keys released while another window has focus are never reported
+        auto func_focus = [](GLFWwindow *w, int focused) {
+            auto* plot=static_cast<GwPlot *>(glfwGetWindowUserPointer(w));
+            if (!focused) { plot->ctrlPress = false; plot->shiftPress = false; }
+        };
+        glfwSetWindowFocusCallback(window, func_focus);
 
         auto func_resize = [](GLFWwindow *w, int x, int y) {
             static_cast<GwPlot *>(glfwGetWindowUserPointer(w))->windowResize(x, y);
@@ -857,6 +880,95 @@ namespace Manager {
         outLabelFile = path;
     }
 
+    void GwPlot::loadLabels(const std::string &path) {
+        seenLabels.clear();
+        std::string img;
+        std::vector<std::string> labels = Utils::split_keep_empty_str(opts.labels, ',');
+        Utils::openLabels(path, img, inputLabels, labels, seenLabels);
+        reopenVariantTracks();
+    }
+
+    // Label choices changed (Settings > Labelling > labels): rebuild the choice list of every label
+    // already made, keeping its current and original label.
+    void GwPlot::applyLabelChoices() {
+        std::vector<std::string> labels = Utils::split_keep_empty_str(opts.labels, ',');
+        setLabelChoices(labels);
+        auto rebuild = [&labels](Utils::Label &l) {
+            const std::string current = l.i >= 0 && l.i < (int)l.labels.size() ? l.labels[l.i] : std::string();
+            const std::string original = l.ori_i >= 0 && l.ori_i < (int)l.labels.size() ? l.labels[l.ori_i] : current;
+            l.labels = labels;
+            auto indexOf = [&l](const std::string &v) {
+                auto it = std::find(l.labels.begin(), l.labels.end(), v);
+                if (it == l.labels.end()) {
+                    l.labels.push_back(v);
+                    return (int)l.labels.size() - 1;
+                }
+                return (int)(it - l.labels.begin());
+            };
+            l.ori_i = indexOf(original);
+            l.i = indexOf(current);
+        };
+        for (auto &vt : variantTracks) {
+            vt.labelChoices = labels;
+            for (auto &l : vt.multiLabels) rebuild(l);
+            if (vt.inputLabels) {
+                for (auto &item : *vt.inputLabels) rebuild(item.second);
+            }
+        }
+        for (auto &file : inputLabels) {
+            for (auto &item : file.second) rebuild(item.second);
+        }
+        imageCache.clear();
+        imageCacheQueue.clear();
+        processed = false;
+        redraw = true;
+    }
+
+    // The field parsed as the label changed (Settings > Labelling > parse_label): read the variant
+    // files again. Labels set by hand are carried over; untouched ones take the newly parsed value.
+    void GwPlot::applyParseLabel() {
+        for (auto &vt : variantTracks) {
+            if (vt.type == HGW::TrackType::IMAGES) continue;
+            auto &kept = inputLabels[vt.fileName];
+            for (auto &l : vt.multiLabels) {
+                if (l.clicked) kept[l.variantId] = l;
+                else if (!l.savedDate.empty()) continue;  // labelled in an earlier session: already kept
+                else kept.erase(l.variantId);
+            }
+            if (vt.inputLabels) {  // loaded labels of variants not read yet
+                for (auto &item : *vt.inputLabels) {
+                    if (!kept.contains(item.first) && (item.second.clicked || !item.second.savedDate.empty()))
+                        kept[item.first] = item.second;
+                }
+            }
+        }
+        seenLabels.clear();
+        reopenVariantTracks();
+        if (currentVarTrack != nullptr && liveVariantIndex >= 0) {
+            currentVarTrack->iterateToIndex(liveVariantIndex + 1);
+        }
+        imageCache.clear();
+        imageCacheQueue.clear();
+        processed = false;
+        redraw = true;
+    }
+
+    void GwPlot::reopenVariantTracks() {
+        std::vector<std::string> current;
+        std::vector<int> idx;
+        for (auto &v : variantTracks) {
+            current.push_back(v.path);
+            idx.push_back(v.blockStart);
+        }
+        variantTracks.clear();
+        for (size_t i = 0; i < current.size(); ++i) {
+            addVariantTrack(current[i], idx[i], false, false);  // dont cache, dont use full path as filename
+        }
+        // the old tracks are gone: never leave the current-track pointer on one of them
+        currentVarTrack = variantTracks.empty() ? nullptr
+                        : &variantTracks[std::clamp(variantFileSelection, 0, (int)variantTracks.size() - 1)];
+    }
+
     void GwPlot::saveLabels() {
         if (outLabelFile.empty()) {
             return;
@@ -878,7 +990,15 @@ namespace Manager {
 #endif
             }
             int i = 0;
+            // Only variants the user has seen are written: ones shown as a tile or in the alignment
+            // view, labelled or commented, or already in the label file that was loaded
+            ankerl::unordered_dense::set<std::string> written;
             for (auto &l: vf.multiLabels) {
+                if (!(l.visited || l.clicked || !l.comment.empty())) {
+                    i += 1;
+                    continue;
+                }
+                written.insert(l.variantId);
                 if (vf.type == HGW::TrackType::IMAGES) {
                     std::filesystem::path fsp(vf.image_glob[i]);
 #if defined(_WIN32) || defined(_WIN64)
@@ -891,6 +1011,20 @@ namespace Manager {
                 }
                 Utils::saveLabels(l, f, dateStr, fileName);
                 i += 1;
+            }
+            // Labels from the loaded label file whose variants have not been read from the variant
+            // file yet (it is read lazily) are carried over, so earlier work is never dropped
+            if (vf.type != HGW::TrackType::IMAGES && vf.inputLabels) {
+                ankerl::unordered_dense::set<std::string> loaded;
+                for (const auto &l: vf.multiLabels) loaded.insert(l.variantId);
+                std::vector<Utils::Label*> pending;
+                for (auto &item: *vf.inputLabels) {
+                    if (!loaded.contains(item.first) && !written.contains(item.first)) pending.push_back(&item.second);
+                }
+                std::sort(pending.begin(), pending.end(), [](const Utils::Label* a, const Utils::Label* b) {
+                    return a->chrom != b->chrom ? a->chrom < b->chrom : a->pos != b->pos ? a->pos < b->pos : a->variantId < b->variantId;
+                });
+                for (auto* l: pending) Utils::saveLabels(*l, f, dateStr, fileName);
             }
         }
         f.close();
@@ -1132,6 +1266,7 @@ namespace Manager {
         headers.clear();
         indexes.clear();
         collections.clear();
+        std::vector<std::string> trackKeys;  // the [data] key each opened track came from
         for (const auto &item: opts.seshIni["data"]) {
             if (Utils::startsWith(item.first, "ideogram") || Utils::startsWith(item.first, "genome")) {
                 continue;
@@ -1149,6 +1284,7 @@ namespace Manager {
                 tracks.back().open(item.second, true);
                 tracks.back().setPaint((tracks.back().kind == HGW::FType::BIGWIG) ? opts.theme.fcBigWig : opts.theme.fcTrack);
                 tracks.back().variant_distance = &opts.variant_distance;
+                trackKeys.push_back(item.first);
             } else if (Utils::startsWith(item.first, "region")) {
                 std::string rgn = item.second;
                 regions.push_back(Utils::parseRegion(rgn));
@@ -1177,6 +1313,7 @@ namespace Manager {
         }
 
         fonts.setTypeface(opts.font_str, opts.font_size);
+        fonts.setOverlayHeight(monitorScale);  // setTypeface sets the unscaled size; HiDPI screens need it scaled
 
         auto sessionBams = bam_paths;
         bam_paths.clear();
@@ -1187,6 +1324,49 @@ namespace Manager {
                 commandProcessed();
             }
         }
+
+        auto& show = opts.seshIni["show"];
+        auto showInt = [&show](const char* key, int fallback) {
+            if (!show.has(key)) return fallback;
+            try { return std::stoi(show[key]); } catch (...) { return fallback; }
+        };
+        // Track heights, saved as track_heightN beside the trackN data key
+        for (size_t i = 0; i < tracks.size() && i < trackKeys.size(); ++i) {
+            const std::string key = "track_height" + trackKeys[i].substr(5);
+            if (!show.has(key)) continue;
+            try {
+                const double frac = std::stod(show[key]);
+                if (frac > 0.0 && frac < 1.0) tracks[i].height_fraction = frac;
+            } catch (...) {}
+        }
+
+        // The variant file and variant on show. The old pointer belonged to the tracks cleared above.
+        currentVarTrack = nullptr;
+        liveVariantIndex = -1;
+        mouseOverTileIndex = 0;
+        variantFileSelection = 0;
+        if (!variantTracks.empty()) {
+            variantFileSelection = std::clamp(showInt("selected_file", 0), 0, (int)variantTracks.size() - 1);
+            currentVarTrack = &variantTracks[variantFileSelection];
+            auto& vt = *currentVarTrack;
+            if (mode == Show::SINGLE && vt.type != HGW::TrackType::IMAGES) {
+                const int open = showInt("open_variant", -1);
+                if (open >= 0) {
+                    vt.iterateToIndex(open + 1);  // the file is read lazily
+                    if (regions.empty()) {
+                        openVariantInAlignmentView(open);
+                    } else if (open < (int)vt.multiLabels.size()) {
+                        liveVariantIndex = open;  // keep the saved regions, which may have been zoomed or moved
+                        vt.multiLabels[open].visited = true;
+                    }
+                } else if (regions.empty()) {
+                    showVariantFileInAlignmentView();
+                }
+            }
+        }
+        imageCache.clear();
+        imageCacheQueue.clear();
+        processed = false;
         if (opts.seshIni["general"].has("window_position")) {
             Utils::Dims pos = Utils::parseDimensions(opts.seshIni["general"]["window_position"]);
             glfwSetWindowPos(window, pos.x, pos.y);
@@ -1197,10 +1377,25 @@ namespace Manager {
     }
 
     void GwPlot::saveSession(const std::string &output_session = "") {
+        // Leaving GW with nothing open (e.g. the genome chooser was closed) keeps the previous
+        // session, so it can still be offered next time
+        if (output_session.empty() && reference.empty() && bam_paths.empty() && variantTracks.empty()) return;
         std::vector<std::string> track_paths;
+        std::vector<std::pair<std::string, std::string>> extraShow;
         for (const auto &item: tracks) {
             if (item.kind != HGW::FType::ROI) {
+                if (item.height_fraction > 0.0) {  // a height set by dragging or track-height
+                    extraShow.emplace_back("track_height" + std::to_string(track_paths.size()),
+                                           std::to_string(item.height_fraction));
+                }
                 track_paths.push_back(item.path);
+            }
+        }
+        const Show shownMode = (mode == Show::SETTINGS) ? last_mode : mode;
+        if (!variantTracks.empty() && variantFileSelection >= 0 && variantFileSelection < (int)variantTracks.size()) {
+            extraShow.emplace_back("selected_file", std::to_string(variantFileSelection));
+            if (shownMode == Show::SINGLE && liveVariantIndex >= 0) {
+                extraShow.emplace_back("open_variant", std::to_string(liveVariantIndex));
             }
         }
         std::vector<std::pair<std::string, int>> variant_paths_info;
@@ -1213,7 +1408,8 @@ namespace Manager {
         int windX, windY;
         glfwGetWindowSize(window, &windX, &windY);
         opts.saveCurrentSession(reference, ideogram_path, bam_paths, track_paths, regions, variant_paths_info,
-                                commandsApplied, output_session, mode, xpos, ypos, monitorScale, windX, windY, 0);  // todo sortReadBy
+                                commandsApplied, output_session, (int)shownMode, xpos, ypos, monitorScale, windX, windY, 0,  // todo sortReadBy
+                                extraShow);
     }
 
     int GwPlot::startUI(GrDirectContext *sContext, SkSurface *sSurface, int delay, std::vector<std::string> &extra_commands) {
@@ -1426,6 +1622,7 @@ namespace Manager {
 
             bool sceneRedraw = redraw;
             redraw = false;
+            uiWakeAt = 0;
             prepareImGui(pending_settings_close);
             sceneRedraw = sceneRedraw || redraw;
             const bool uiRedraw = redraw;
@@ -1460,7 +1657,11 @@ namespace Manager {
                 glfwPostEmptyEvent();
             }
 
-            glfwWaitEvents();
+            if (uiWakeAt > 0) {  // an overlay is fading: wake for its next frame
+                glfwWaitEventsTimeout(std::max(0.005, uiWakeAt - ImGui::GetTime()));
+            } else {
+                glfwWaitEvents();
+            }
 
             while (imageCacheQueue.size() > 100) {
                 imageCacheQueue.pop_front();
@@ -1827,7 +2028,9 @@ namespace Manager {
             return 0;
         }
         const int nLevels = std::max(regions[regionIdx].featureLevels[trackIdx], 1);
-        const Drawing::TrackRowLayout rows = Drawing::trackRowLayout(trackTopOf(trackIdx), tracks[trackIdx].px_height,
+        // Feature rows sit above any genotype bands
+        const Drawing::TrackRowLayout rows = Drawing::trackRowLayout(trackTopOf(trackIdx),
+                                                                     tracks[trackIdx].px_height - tracks[trackIdx].genotypePx,
                                                                      nLevels, fonts.overlayHeight, gap, monitorScale);
         return Drawing::trackRowAt(rows, y, nLevels);
     }
@@ -1894,7 +2097,12 @@ namespace Manager {
             refSpace += translationTrackHeight;
         }
         commandBarSpace = (showUIOverlay && commandBarVisible) ? topMenuSpace : 0;
-        sliderSpace = gap * 4 + commandBarSpace;
+        variantChipSpace = 0;
+        if (showUIOverlay && mode == Show::SINGLE && liveVariantIndex >= 0 && !variantTracks.empty() &&
+            ImGui::GetCurrentContext() != nullptr) {
+            variantChipSpace = (ImGui::GetFontSize() + 16.0f) * std::max(1.0f, monitorScale);
+        }
+        sliderSpace = gap * 4 + commandBarSpace + variantChipSpace;
 
         // Calculate available space
         float availableHeight = fb_height - refSpace - sliderSpace;
@@ -2043,6 +2251,11 @@ namespace Manager {
         // Preserve the alignment frame queue used for partial redraws, but retire
         // all generated variant images so the next tiled view uses current settings.
         if (!variantTracks.empty()) imageCache.clear();
+        // The variant open in the alignment view has been seen (see GwPlot::saveLabels)
+        if (liveVariantIndex >= 0 && variantFileSelection >= 0 && variantFileSelection < (int)variantTracks.size() &&
+            liveVariantIndex < (int)variantTracks[variantFileSelection].multiLabels.size()) {
+            variantTracks[variantFileSelection].multiLabels[liveVariantIndex].visited = true;
+        }
 //        std::chrono::high_resolution_clock::time_point initial = std::chrono::high_resolution_clock::now();
         SkCanvas *canvasR = rasterCanvas;
         canvasR->drawPaint(opts.theme.bgPaint);
@@ -2154,7 +2367,7 @@ namespace Manager {
 
     void GwPlot::drawCursorPosOnRefSlider(SkCanvas *canvas) {
         // determine if cursor is in the slider region
-        if (regions.empty() || xPos_fb <= 0 || yPos_fb <= 0 || yPos_fb < fb_height - sliderSpace + (gap*0.5) || regionSelection < 0) {
+        if (regions.empty() || xPos_fb <= 0 || yPos_fb <= 0 || yPos_fb < fb_height - sliderSpace + variantChipSpace + (gap*0.5) || regionSelection < 0) {
             return;
         }
         const float sliderBottom = fb_height - commandBarSpace;
@@ -2411,6 +2624,7 @@ namespace Manager {
         Menu::drawImGuiTrackPopup(this);
         Menu::drawImGuiSeqPopup(this);
         Menu::drawImGuiLabelTableDialog(this, redraw);
+        Menu::drawImGuiVariantNav(this, redraw);
         const float wantBarSpace = (showUIOverlay && commandBarVisible) ? topMenuSpace : 0;
         if (drawingWidth() != lastDrawingWidth || wantBarSpace != commandBarSpace) {
             lastDrawingWidth = drawingWidth();
@@ -2632,22 +2846,6 @@ namespace Manager {
             if (trackBoundary > (float)fb_height / 2) {
                 canvas->drawTextBlob(blob.get(), txt_start, (float)fb_height / 2, tcMenu);
             }
-        } else if (regions.empty() && !current_view_is_images && mode != SETTINGS && frameId < 10) {
-            std::string dd_msg = "Open the command box '/' and enter a chromosome name or location";
-            float msg_width = fonts.overlay.measureText(dd_msg.c_str(), dd_msg.size(), SkTextEncoding::kUTF8);
-            float txt_start = ((float)drawingWidth() / 2) - (msg_width / 2);
-            sk_sp<SkTextBlob> blob = SkTextBlob::MakeFromString(dd_msg.c_str(), fonts.overlay);
-            SkPaint tcMenu;
-            tcMenu.setARGB(255, 100, 100, 100);
-            tcMenu.setStyle(SkPaint::kStrokeAndFill_Style);
-            tcMenu.setAntiAlias(true);
-            canvas->drawTextBlob(blob.get(), txt_start, (float)fb_height / 2, tcMenu);
-
-            dd_msg = "Or type 'help' to see the help menu in the terminal";
-            msg_width = fonts.overlay.measureText(dd_msg.c_str(), dd_msg.size(), SkTextEncoding::kUTF8);
-            txt_start = ((float)drawingWidth() / 2) - (msg_width / 2);
-            sk_sp<SkTextBlob> blob2 = SkTextBlob::MakeFromString(dd_msg.c_str(), fonts.overlay);
-            canvas->drawTextBlob(blob2.get(), txt_start, (float)fb_height / 2 + (fonts.overlayHeight * 2), tcMenu);
         }
     }
 
@@ -2724,6 +2922,11 @@ namespace Manager {
         fb_height = height;
         showUIOverlay = false;
         regions = currentVarTrack->multiRegions[index];
+        for (auto& rgn : regions) {
+            rgn.sortOption = tileSortOption;
+            rgn.sortPos = tileSortPos;
+            rgn.refBaseAtPos = '\0';
+        }
         processed = false;
         runDrawOnCanvas(surface->getCanvas());
         auto image = surface->makeImageSnapshot();
@@ -2803,6 +3006,7 @@ namespace Manager {
     }
 
     void GwPlot::drawTiles() {
+        liveVariantIndex = -1;  // no variant is open in the alignment view
         currentVarTrack = &variantTracks[variantFileSelection];
         int bStart = currentVarTrack->blockStart;
 
@@ -2866,6 +3070,7 @@ namespace Manager {
                 if (i - bStart != mouseOverTileIndex) {
                     currentVarTrack->multiLabels[i].mouseOver = false;
                 }
+                currentVarTrack->multiLabels[i].visited = true;  // its tile is on screen
                 // A rendered tile ends with its chromosome name and ideogram, gap * 4 tall before scaling
                 const float ideogramHeight = currentVarTrack->type != HGW::TrackType::IMAGES
                                              ? gap * 4 / tileRenderScale(b, monitorScale) : 0;

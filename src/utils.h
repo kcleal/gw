@@ -50,6 +50,8 @@ namespace Utils {
     void split(const std::string &s, char delim, std::vector<std::string> &elems);  // appends non-empty fields to elems
 
     std::vector<std::string> split_keep_empty_str(const std::string &s, const char delim);
+    // Splits keeping empty fields, as needed for label file rows
+    std::unique_ptr<std::vector<std::string>> split_keep_empty(const std::string &s, const char delim);
 
     // https://stackoverflow.com/questions/1528298/get-path-of-executable
     std::string getExecutableDir();
@@ -70,7 +72,38 @@ namespace Utils {
         std::vector<int> s;  // block starts and block ends for bed12/GFF
         std::vector<int> e;
         std::vector<uint8_t> drawThickness;  // 0 no line, 1 is thin line, 2 fat line
+        std::string genotypes;  // per-sample GT of a VCF record, "0/1,./.,1|1"; empty when not kept
+        std::string label;  // text drawn beside the feature when the track has label fields set; empty = use name
+        std::string &displayName() { return label.empty() ? name : label; }
     };
+
+    // Genotype display shared by the variant list and VCF tracks: muted colours,
+    // apart from GW's base and label palette. Indexed by genotypeKind().
+    constexpr uint8_t GENOTYPE_RGBA[4][4] = {
+        {128, 128, 128, 170},  // missing: outline only
+        {122, 134, 152, 150},  // hom ref: slate
+        {84, 170, 160, 255},   // het: teal
+        {166, 228, 176, 255},  // hom alt: light green
+    };
+    constexpr uint8_t GENOTYPE_TRACK_ALPHA = 200;  // het / hom alt glyphs on a track
+
+    // 0 missing, 1 hom ref, 2 het, 3 hom alt, for one sample's GT text such as "0/1"
+    inline int genotypeKind(const char* gt, size_t length) {
+        int first = -1;
+        bool anyAlt = false, differ = false, anyMissing = false;
+        for (size_t i = 0; i < length;) {
+            if (gt[i] == '/' || gt[i] == '|') { ++i; continue; }
+            if (gt[i] < '0' || gt[i] > '9') { anyMissing = true; ++i; continue; }
+            int allele = 0;
+            while (i < length && gt[i] >= '0' && gt[i] <= '9') allele = allele * 10 + (gt[i++] - '0');
+            if (first < 0) first = allele;
+            else if (allele != first) differ = true;
+            if (allele > 0) anyAlt = true;
+        }
+        if (first < 0) return 0;
+        if (!anyAlt) return 1;
+        return (differ || anyMissing) ? 2 : 3;
+    }
 
     class EXPORT GFFTrackBlock {
     public:
@@ -80,14 +113,35 @@ namespace Utils {
         int strand;  // 0 is none, 1 forward, 2 reverse
     };
 
-    enum EXPORT SortType {  // Bit field
+    // One grouping key, optionally combined with POS (sort by the base at a position).
+    // Grouping keys never share a bit with POS, so `key | POS` is always valid.
+    enum EXPORT SortType {
         NONE = 0,
         STRAND = 2,
         HP = 4,
         POS = 8,
         STRAND_AND_POS = 10,
         HP_AND_POS = 12,
+        ORIENTATION = 16,    // pair orientation (Segs::Pattern)
+        FIRST_STRAND = 32,   // strand of the first read in the pair
+        READ_ORDER = 48,     // first / second in pair
+        SUPPLEMENTARY = 64,
+        DUP_FLAG = 80,       // not DUPLICATE: that is a macro in the Windows headers (nb30.h)
+        SPLIT = 96,          // has an SA tag or is supplementary
     };
+
+    inline SortType sortGroup(SortType s) { return static_cast<SortType>(s & ~POS); }
+    inline SortType sortWithPos(SortType s) { return static_cast<SortType>(s | POS); }
+
+    struct SortGroupInfo {
+        SortType type;
+        const char* command;  // word used by the sort command
+        const char* label;    // menu label
+    };
+    // The grouping keys offered by the sort command and the Sort menus
+    EXPORT const std::vector<SortGroupInfo>& sortGroups();
+    // Display name of one group (category) of a grouping key
+    EXPORT std::string sortGroupLabel(SortType group, int category);
 
     class EXPORT Region {
     public:
@@ -168,6 +222,9 @@ namespace Utils {
         bool clicked;
         bool mouseOver;
         bool contains_parsed_label;
+        // Shown to the user this session (as a tile on screen or in the alignment view), or read
+        // from a label file. Only visited labels are written when labels are saved
+        bool visited = false;
 
         void next();
         std::string& current();
