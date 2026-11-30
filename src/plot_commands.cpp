@@ -406,7 +406,8 @@ namespace Commands {
     }
 
     Err ref_complement(Plot* p) {
-        p->opts.ref_complement = !p->opts.ref_complement;
+        // One strand for the reference and the translation track, as the strand triangle
+        p->opts.translation_strand = !p->opts.translation_strand;
         p->redraw = true;
         return Err::NONE;
     }

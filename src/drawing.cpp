@@ -1490,6 +1490,19 @@ namespace Drawing {
         }
     }
 
+    bool strandArrowShown(const std::vector<Utils::Region> &regions, const drawContext& ctx) {
+        if (ctx.show_translation) {
+            return true;
+        }
+        for (const auto &rgn : regions) {  // drawRef draws the sequence below 20 kb
+            const int size = rgn.end - rgn.start;
+            if (rgn.refSeq != nullptr && size > 0 && size < 20000) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     void drawRef(const Themes::IniOptions &opts,
                  std::vector<Utils::Region> &regions,
                  SkCanvas *const canvas, const Themes::Fonts &fonts, const drawContext& ctx) {
@@ -1512,7 +1525,7 @@ namespace Drawing {
         const double mmPosOffset = refSpace - fonts.overlayHeight - (gap*0.25) - refBaselineShift;
         const float yp = refSpace - (gap*0.25) - refBaselineShift;
         const float boxHeight = fonts.overlayHeight;
-        const bool complement = opts.ref_complement;
+        const bool complement = !opts.translation_strand;  // the - strand is shown
         for (auto &rgn: regions) {
 
             const int size = rgn.end - rgn.start;
@@ -1623,9 +1636,9 @@ namespace Drawing {
             index += 1;
         }
 
-        // Small strand-direction arrow next to the reference track when translation is active,
-        // or (pointing reverse) when the reference is drawn complemented.
-        if (ctx.show_translation || complement) {
+        // Strand triangle next to the reference track: the strand shown, for the reference
+        // and the translation track. Clicking it switches strand (GwPlot::mouseButton).
+        if (strandArrowShown(regions, ctx)) {
             const float arrowSize = std::min(boxHeight, gap * 0.7f);
             const float arrowX = (gap - arrowSize) * 0.5f;
             const float arrowY = (float)mmPosOffset + (boxHeight - arrowSize) * 0.5f;
@@ -1633,8 +1646,7 @@ namespace Drawing {
             SkRect arrowBg;
             arrowBg.setXYWH(arrowX - 1, arrowY - 1, arrowSize + 2, arrowSize + 2);
             canvas->drawRect(arrowBg, theme.bgPaint);
-            const bool forward = ctx.show_translation ? ctx.translation_strand : false;
-            drawStrandArrowIcon(canvas, arrowX, arrowY, arrowSize, forward, theme.lcJoins);
+            drawStrandArrowIcon(canvas, arrowX, arrowY, arrowSize, ctx.translation_strand, theme.lcJoins);
         }
     }
 

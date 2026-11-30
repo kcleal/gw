@@ -1879,8 +1879,8 @@ namespace Manager {
             }
         }
 
-        // Strand-direction arrow next to the reference track
-        if (opts.show_translation && mode == Manager::SINGLE &&
+        // Strand triangle next to the reference track: switches the strand shown
+        if (mode == Manager::SINGLE && Drawing::strandArrowShown(regions, ctx) &&
             button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_RELEASE && !dragRelease) {
             const float boxHeight = fonts.overlayHeight;
             const float arrowSize = std::min(boxHeight, gap * 0.7f);

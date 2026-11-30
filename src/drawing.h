@@ -101,6 +101,10 @@ namespace Drawing {
                  std::vector<Utils::Region> &regions,
                  SkCanvas *const canvas, const Themes::Fonts &fonts, const drawContext& ctx);
 
+    // Whether the strand triangle by the reference row is drawn (and clickable): when the
+    // translation track is shown or a reference sequence is drawn.
+    bool strandArrowShown(const std::vector<Utils::Region> &regions, const drawContext& ctx);
+
     void drawTranslationTrack(const Themes::IniOptions &opts,
                               std::vector<Utils::Region> &regions,
                               SkCanvas *const canvas, const Themes::Fonts &fonts,
