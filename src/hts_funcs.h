@@ -216,7 +216,9 @@ namespace HGW {
         // Display options
         std::string name;  // editable label, defaults to filename
         SkPaint faceColour, shadedFaceColour;
-        double px_height{0};
+        double px_height{0};  // 0 when hidden
+        uint64_t undoId{0};  // identity of the track while the undo history is kept
+        bool hidden{false};  // still open but not drawn, see GwPlot::trackHidden()
         float genotypePx{0};  // part of px_height, at the bottom, showing per-sample genotypes (VCF/BCF); set when drawn
         std::vector<std::string> sampleNames;  // VCF/BCF samples whose genotypes are kept, empty if none or too many
         std::vector<std::string> genotypeLabels;  // label shown beside each sample's genotype row; empty = "GT: <sample>"

@@ -28,10 +28,11 @@ both.
 - **Click** a feature for a popup with its fields. VCF/BCF, GFF/GTF and bigBed records are shown
   as a table; a VCF record lists INFO fields and per-sample FORMAT values
 - **Drag** the line above the tracks to resize the track area
-- **Click** a track's name label to rename it
+- **Click** a track's name label to rename it. Point at the label for buttons to close (`x`) or hide
+  (eye) the track; show it again from **Hide** in the display options, or with `unhide`
 - Tick **Expand tracks** in the display options to draw overlapping features on separate rows
 
-**Main menu → Tracks** lists every track: set its height, move it up or down, or close it.
+**Main menu → Tracks** lists every track: set its height, move it up or down, hide it or close it.
 
 ![The track manager]({{ site.baseurl }}/assets/images/v2/track_manager.png)
 
@@ -82,7 +83,7 @@ Click a bar to highlight its variant.
 gw hg19 -r chr1 -b HG002.bwa.bam --track test.gff3.gz
 ```
 
-The `load track`, `track-height` and `expand-tracks` commands do the same from the command bar.
+The `load track`, `hide`, `track-height` and `expand-tracks` commands do the same from the command bar.
 
 ## Ideograms
 

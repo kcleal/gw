@@ -185,6 +185,7 @@ namespace Segs {
         ~ReadCollection() = default;
         std::string name;
         int bamIdx{0}, regionIdx{0}, vScroll{0};
+        int slot{0};  // row the file is drawn in: its bamIdx, less any hidden files above it
         int maxCoverage{0}, regionLen{0};
         // Half-open reference interval represented by the buffered queue, even if empty.
         int bufferedStart{-1}, bufferedEnd{-1}, bufferedTid{-1};

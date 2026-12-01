@@ -2194,6 +2194,7 @@ namespace Commands {
         // Toggle: if an intron track for this bam already exists, remove it.
         for (auto it = p->tracks.begin(); it != p->tracks.end(); ++it) {
             if (it->kind == HGW::FType::INTRON && it->bamIndex == bamIdx) {
+                if (p->undo) p->undo->keepTrack(*it);
                 p->tracks.erase(it);
                 refreshView(p);
                 return Err::NONE;
@@ -2294,6 +2295,61 @@ namespace Commands {
         }
         if (!label.empty()) p->opts.data_labels = true;  // a name is only useful if it is shown
         redrawLabels(p);
+        return Err::NONE;
+    }
+
+    // 'hide' lists what is hidden; 'hide bam0 track1' hides them, and 'unhide' shows them again.
+    // 'unhide all' shows everything.
+    Err hide_data(Plot* p, const std::vector<std::string>& parts, std::ostream& out, bool hide) {
+        const std::string verb = hide ? "hide" : "unhide";
+        if (parts.size() == 1) {
+            bool any = false;
+            for (int i = 0; i < (int) p->bam_paths.size(); ++i) {
+                if (!p->bamHidden(i)) continue;
+                out << "bam" << i << "    " << p->bamLabel(i) << "\n";
+                any = true;
+            }
+            for (int i = 0; i < (int) p->tracks.size(); ++i) {
+                if (!p->tracks[i].hidden) continue;
+                out << "track" << i << "  " << trackLabel(p->tracks[i]) << "\n";
+                any = true;
+            }
+            if (!any) out << "Nothing is hidden\n";
+            return Err::SILENT;
+        }
+        if (parts.size() == 2 && parts[1] == "all" && !hide) {
+            for (int i = 0; i < (int) p->bam_paths.size(); ++i) p->setBamHidden(i, false);
+            for (int i = 0; i < (int) p->tracks.size(); ++i) p->setTrackHidden(i, false);
+            return Err::NONE;
+        }
+        std::vector<std::pair<bool, int>> targets;  // is a bam, index. All are checked before any changes
+        for (size_t k = 1; k < parts.size(); ++k) {
+            const std::string& target = parts[k];
+            const bool isBam = Utils::startsWith(target, "bam");
+            const bool isTrack = Utils::startsWith(target, "track");
+            int index = -1;
+            if (isBam || isTrack) {
+                const std::string number = target.substr(isBam ? 3 : 5);
+                if (!number.empty() && number.find_first_not_of("0123456789") == std::string::npos) {
+                    try { index = std::stoi(number); } catch (...) {}
+                }
+            }
+            const int count = isBam ? (int) p->bam_paths.size() : (int) p->tracks.size();
+            if (index < 0) {
+                out << termcolor::red << "Error:" << termcolor::reset << " expected '" << verb << " bam<index>' or '"
+                    << verb << " track<index>' (0-based; 'name' lists them)\n";
+                return Err::SILENT;
+            }
+            if (index >= count) {
+                out << termcolor::red << "Error:" << termcolor::reset << " there is no " << target << "\n";
+                return Err::SILENT;
+            }
+            targets.emplace_back(isBam, index);
+        }
+        for (const auto& t : targets) {
+            if (t.first) p->setBamHidden(t.second, hide);
+            else p->setTrackHidden(t.second, hide);
+        }
         return Err::NONE;
     }
 
@@ -2785,6 +2841,20 @@ namespace Commands {
 
     // Note the function map will be cached after first call. plt is bound, but parts are updated with each call
     void run_command_map(Plot* p, std::string& command, std::ostream& out) {
+        if (command == "undo" || command == "redo") {  // neither is a step itself, or saved with a session
+            const bool undoing = command == "undo";
+            if (!p->undo) {
+                out << termcolor::red << "Error:" << termcolor::reset << " " << command << " is only available in the GW window\n";
+            } else {
+                const std::string step = undoing ? p->undo->undo() : p->undo->redo();
+                if (step.empty()) out << "Nothing to " << command << "\n";
+                else out << (undoing ? "Undid: " : "Redid: ") << step << "\n";
+            }
+            p->redraw = true;
+            p->inputText = "";
+            return;
+        }
+        Undo::CommandScope undoScope(p->undo, command);
         if (Utils::startsWith(command, "'") || Utils::startsWith(command, "\"")) {
             command.erase(command.begin(), command.begin() + 1);
             // The comment goes on the variant in the alignment view, or the tile under the pointer.
@@ -2889,6 +2959,8 @@ namespace Commands {
                 {"load",     PARAMS { return load_file(p, parts, out); }},
                 {"grid",     PARAMS { return grid(p, parts); }},
                 {"name",     PARAMS { return name_data(p, command, parts, out); }},
+                {"hide",     PARAMS { return hide_data(p, parts, out, true); }},
+                {"unhide",   PARAMS { return hide_data(p, parts, out, false); }},
                 {"font-size", PARAMS { return font_size(p, parts, out); }},
                 {"tiles",    PARAMS { return tiles(p, parts, out); }},
                 {"ideogram", PARAMS { return ideogram_command(p, parts, out); }},

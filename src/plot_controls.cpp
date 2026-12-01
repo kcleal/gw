@@ -75,14 +75,17 @@ namespace Manager {
     }
 
     void GwPlot::resizeTrackBoundary(size_t index, float y) {
-        if (index>=tracks.size()) return;
+        if (index>=tracks.size() || tracks[index].px_height<=0) return;  // hidden
         const int previousRegion=regionSelection;
         const float x=drawingWidth()*.5f;
         float top=trackTopOf((int)index);
         // Enter the existing native drag path with a known boundary, then apply
         // its final pointer position. No read/track resize mathematics is copied.
         pointerEvent("press",x,top,GLFW_MOUSE_BUTTON_LEFT,0,0,0);
-        boundaryIndex=int(index); tabBorderPress=true;
+        // Boundary 0 is the top of the panel, i.e. of the first track shown
+        bool first=true;
+        for (size_t i=0;i<index;++i) if (tracks[i].px_height>0) first=false;
+        boundaryIndex=first?0:int(index); tabBorderPress=true;
         mousePos(x,y);
         pointerEvent("cancel",x,y,GLFW_MOUSE_BUTTON_LEFT,0,0,0);
         regionSelection=previousRegion;
@@ -206,6 +209,21 @@ namespace Manager {
         // intercept a few shortcuts here
         if (ctrlPress) {
             bool reset = false;
+            if (undo && !captureText && mode != SETTINGS) {
+                // Match the letter typed, not its place on the keyboard: Z and Y move between layouts
+                const char* name = wind ? glfwGetKeyName(key, scancode) : nullptr;
+                const char letter = name && name[0] && !name[1] ? (char)std::tolower((unsigned char)name[0])
+                                  : key == GLFW_KEY_Z ? 'z' : (key == GLFW_KEY_Y ? 'y' : '\0');
+                if (letter == 'z' || letter == 'y') {
+                    inputText = (letter == 'y' || shiftPress || (mods & GLFW_MOD_SHIFT)) ? "redo" : "undo";
+                    charIndex = (int)inputText.size();
+                    std::ostringstream ignored;  // a shortcut that does nothing should not open the output window
+                    Commands::run_command_map(this, inputText, ignored);
+                    inputText.clear();
+                    charIndex = 0;
+                    return GLFW_KEY_UNKNOWN;
+                }
+            }
             if (key == GLFW_KEY_C) {
                 triggerClose = true;
                 return GLFW_KEY_UNKNOWN;
@@ -582,6 +600,9 @@ namespace Manager {
             outerr << termcolor::red << "Error:" << termcolor::reset << " bam index is out of range. Use 0-based indexing\n";
             return;
         }
+        for (auto &cl: collections) {
+            if (cl.bamIdx == index) cl.clear();  // free its reads
+        }
         collections.erase(std::remove_if(collections.begin(), collections.end(), [&index](const auto &col) {
             return col.bamIdx == index;
         }), collections.end());
@@ -590,9 +611,29 @@ namespace Manager {
                 cl.bamIdx -= 1;
             }
         }
-        hts_close(bams[index]);
-        bam_hdr_destroy(headers[index]);
-        hts_idx_destroy(indexes[index]);
+        hiddenBams.erase(headers[index]);
+        // The file's splice-junction track closes with it
+        for (size_t i = tracks.size(); i-- > 0;) {
+            if (tracks[i].kind != HGW::FType::INTRON) continue;
+            if (tracks[i].bamIndex == index) {
+                if (undo) undo->keepTrack(tracks[i]);
+                tracks.erase(tracks.begin() + (long)i);
+                tracksLayoutDirty = true;
+                for (auto &rgn : regions) {
+                    rgn.featuresInView.clear();
+                    rgn.featureLevels.clear();
+                }
+            } else if (tracks[i].bamIndex > index) {
+                tracks[i].bamIndex -= 1;
+            }
+        }
+        if (undo) {
+            undo->keepBam(bams[index], headers[index], indexes[index], bam_paths[index]);
+        } else {
+            hts_close(bams[index]);
+            bam_hdr_destroy(headers[index]);
+            hts_idx_destroy(indexes[index]);
+        }
         bams.erase(bams.begin() + index, bams.begin() + index + 1);
         bam_paths.erase(bam_paths.begin() + index, bam_paths.begin() + index + 1);
         indexes.erase(indexes.begin() + index, indexes.begin() + index + 1);
@@ -614,7 +655,8 @@ namespace Manager {
             rgn.featuresInView.clear();
             rgn.featureLevels.clear();
         }
-        tracks[index].close();
+        if (undo && tracks[index].kind != HGW::FType::ROI) undo->keepTrack(tracks[index]);
+        else tracks[index].close();
         tracks.erase(tracks.begin() + index, tracks.begin() + index + 1);
         for (auto &trk: tracks) {
             if (trk.kind == HGW::FType::INTRON || trk.kind == HGW::FType::ROI) {
@@ -791,7 +833,9 @@ namespace Manager {
         if (vt.type != HGW::TrackType::IMAGES) {
             vt.iterateToIndex(target + 1);  // the file is read lazily
         }
-        return openVariantInAlignmentView(target);
+        const bool opened = openVariantInAlignmentView(target);
+        if (undo) undo->absorb();  // browsing variants is not an edit
+        return opened;
     }
 
     bool GwPlot::setLiveVariantLabel(int choice) {
@@ -1262,6 +1306,11 @@ namespace Manager {
         // For example, clicking on a commands from the menu pop-up will translate into a keyPress ENTER and
         // processed using registerKey
         std::ostream& out = (terminalOutput) ? std::cout : outStr;
+        struct UndoScope {
+            Undo::History* history;
+            ~UndoScope() { if (history) history->commit(Undo::History::KEY); }
+        } undoScope{action != GLFW_RELEASE && !captureText ? undo.get() : nullptr};
+        if (undoScope.history) undoScope.history->absorb();
         key = registerKey(window, key, scancode, action, mods);
         if (key == GLFW_KEY_UNKNOWN || captureText) {
             return;
@@ -1331,7 +1380,7 @@ namespace Manager {
                     for (auto &cl : collections) {
                         if (cl.regionIdx == regionSelection) {
                             cl.region = &regions[regionSelection];
-                            if (!bams.empty()) {
+                            if (visibleBams() > 0) {
                                 cl.resetDrawState();
                                 if (cl.regionLen < opts.low_memory) {
                                     HGW::appendReadsAndCoverage(cl, bams[cl.bamIdx], headers[cl.bamIdx],
@@ -1368,7 +1417,7 @@ namespace Manager {
                     for (auto &cl : collections) {
                         if (cl.regionIdx == regionSelection) {
                             cl.region = &regions[regionSelection];
-                            if (!bams.empty()) {
+                            if (visibleBams() > 0) {
                                 cl.resetDrawState();
                                 if (cl.regionLen < opts.low_memory) {
                                     HGW::appendReadsAndCoverage(cl, bams[cl.bamIdx], headers[cl.bamIdx],
@@ -1410,7 +1459,7 @@ namespace Manager {
                         if (cl.regionIdx == regionSelection) {
                             cl.region = &regions[regionSelection];
                             cl.collection_processed = false;
-                            if (!bams.empty()) {
+                            if (visibleBams() > 0) {
                                 cl.resetDrawState();
                                 if (cl.regionLen < opts.low_memory && region.end - region.start < opts.low_memory) {
 
@@ -1470,7 +1519,7 @@ namespace Manager {
                                 // cl.region would be a dangling pointer. trimToRegion() and
                                 // collectReadsAndCoverage() both dereference it, so update it first.
                                 cl.region = &regions[regionSelection];
-                                if (!bams.empty() && cl.regionLen >= opts.low_memory && region.end - region.start < opts.low_memory) {
+                                if (visibleBams() > 0 && cl.regionLen >= opts.low_memory && region.end - region.start < opts.low_memory) {
                                     cl.clear();
                                     const int parse_mods_threshold = (opts.parse_mods) ? opts.mods_qual_threshold: 0;
                                     HGW::collectReadsAndCoverage(cl, bams[cl.bamIdx], headers[cl.bamIdx], indexes[cl.bamIdx],
@@ -1481,7 +1530,7 @@ namespace Manager {
                                         samMaxY = maxY;
                                     }
                                 } else {
-                                    if (!bams.empty()) {
+                                    if (visibleBams() > 0) {
                                         HGW::trimToRegion(cl, opts.max_coverage, opts.snp_threshold);
                                         if (opts.link_op == 0 && !opts.tlen_yscale)
                                             samMaxY = std::max(samMaxY, Segs::placeUnassignedReads(cl, opts, sort_option));
@@ -1757,6 +1806,7 @@ namespace Manager {
     }
 
     void GwPlot::pathDrop(int count, const char** paths) {
+        if (undo) undo->absorb();
         for (int i=0; i < count; ++ i) {
             std::string pth = paths[i];
             addTrack(pth, true, opts.vcf_as_tracks, opts.bed_as_tracks);
@@ -1766,6 +1816,7 @@ namespace Manager {
         imageCache.clear();
         imageCacheQueue.clear();
         for (auto &cl: collections) { cl.resetDrawState(); }
+        if (undo) undo->commit(Undo::History::CLICK, "open file");
     }
 
     int GwPlot::getCollectionIdx(float x, float y) {
@@ -1799,11 +1850,11 @@ namespace Manager {
             return NO_REGIONS;
         }
         int i = 0;
-        if (bams.empty()) {
+        if (visibleBams() == 0) {
             i = (int)(x / ((float)drawingWidth() / (float)regions.size()));
             i = (i >= (int)regions.size()) ? (int)regions.size() - 1 : i;
             return i;
-        } else if (bams.size() <= 1) {
+        } else if (visibleBams() <= 1) {
             for (auto &cl: collections) {
                 float min_x = cl.xOffset;
                 float max_x = cl.xScaling * ((float) (cl.region->end - cl.region->start)) + min_x;
@@ -1840,7 +1891,7 @@ namespace Manager {
             int end = std::min(rgn.chromLen, start + regionL);
             // Slow mouse movement often maps to the same base. Do no work then.
             if (start == rgn.start && end == rgn.end) return;
-            bool reuse = processed && !bams.empty() && opts.link_op == 0 &&
+            bool reuse = processed && visibleBams() > 0 && opts.link_op == 0 &&
                          regionL < opts.low_memory && start < rgn.end && end > rgn.start;
             size_t buffered = 0;
             for (const auto& cl : collections) {
@@ -1849,7 +1900,7 @@ namespace Manager {
                 if (cl.bufferedStart < 0 || cl.bufferedTid < 0 ||
                     cl.bufferedStart > rgn.start || cl.bufferedEnd < rgn.end) reuse = false;
             }
-            reuse = reuse && buffered == bams.size();
+            reuse = reuse && buffered == (size_t)visibleBams();
             bool left = start < rgn.start;
             rgn.start = start;
             rgn.end = end;
@@ -1886,6 +1937,21 @@ namespace Manager {
         if (button == GLFW_MOUSE_BUTTON_LEFT) leftMouseDown = action != GLFW_RELEASE;
         float xW, yW;
         calculateCursorCoordinates(button, action, xW, yW);
+        struct UndoScope {
+            Undo::History* history;
+            double x, y;
+            bool dragged;
+            ~UndoScope() { if (history) history->released(x, y, dragged); }
+        } undoScope{action == GLFW_RELEASE ? undo.get() : nullptr, xPos_fb, yPos_fb, mouseDragged};
+        if (undo && action == GLFW_PRESS) {
+            // Dragging the view is not recorded, but jumping along the chromosome or selecting on the
+            // scale bar is, when the button is released
+            const bool onSlider = mode == SINGLE && yW >= (fb_height - sliderSpace + variantChipSpace + (gap*0.5));
+            const float ticks = std::fmax(fb_height * 0.0175f, 10.0f * monitorScale);
+            const bool onScaleBar = mode == SINGLE && opts.scale_bar && yW >= topMenuSpace &&
+                                    yW <= topMenuSpace + fonts.overlayHeight + gap + ticks * 0.70f;
+            undo->pressed(xPos_fb, yPos_fb, button == GLFW_MOUSE_BUTTON_LEFT && (onSlider || onScaleBar));
+        }
         if (xW >= drawingWidth()) {
             if (action == GLFW_RELEASE) resetDragState();
             return;
@@ -2215,7 +2281,7 @@ namespace Manager {
             selectRegion(idx);
             handleRegionDragging();
         } else if (action == GLFW_RELEASE) {
-            if (!mouseDragged && std::abs(xDrag) < 5 && !bams.empty() && idx >= 0 && !ctrlPress) {
+            if (!mouseDragged && std::abs(xDrag) < 5 && visibleBams() > 0 && idx >= 0 && !ctrlPress) {
                 handleReadSelection(idx, xW, yW);
             } else {
                 handleRegionDragging();
@@ -2238,7 +2304,7 @@ namespace Manager {
             return true;
         }
 
-        if (ctrlPress && action == GLFW_PRESS && idx >= 0) {
+        if (ctrlPress && action == GLFW_PRESS && idx >= 0 && idx < (int)collections.size()) {
             Segs::ReadCollection &cl = collections[idx];
             int pos = cl.region->start + (int)(((double)xW - cl.xOffset) / cl.xScaling);
             zoomToPosition(pos);
@@ -2937,7 +3003,7 @@ namespace Manager {
     void GwPlot::updateRegionReads(bool lt_last) {
         processed = true;
         redraw = true;
-        if (bams.empty()) {
+        if (visibleBams() == 0) {
             xDrag = DRAG_UNSET;
             yDrag = DRAG_UNSET;
             return;
@@ -3179,7 +3245,7 @@ namespace Manager {
             return;
         }
         out << s << std::flush;
-        if (!bam_paths.empty()) {
+        if (bamIdx >= 0 && bamIdx < (int)bam_paths.size()) {
             term_width_remaining -= (int)s.size();
             std::string base_filename = "  -  " + bam_paths[bamIdx].substr(bam_paths[bamIdx].find_last_of("/\\") + 1);
             if (term_width_remaining < (int)base_filename.size()) {
@@ -3300,11 +3366,16 @@ namespace Manager {
         if (!tracks.empty() && !trackBoundaries.empty() && !tabBorderPress) {
             // With no alignments the panel always fills the view, so its top edge (boundary
             // 0, which sizes the whole panel against the alignments) is not draggable.
-            for (size_t i = bams.empty() ? 1 : 0; i < trackBoundaries.size(); ++i) {
+            bool first = true;
+            for (size_t i = 0; i < trackBoundaries.size(); ++i) {
+                if (tracks[i].px_height <= 0) continue;  // hidden
+                const bool panelTop = first;
+                first = false;
+                if (panelTop && visibleBams() == 0) continue;
                 if (std::fabs(yPos_fb - trackBoundaries[i]) < 5 * monitorScale) {
                     if (wind) glfwSetCursor(wind, vCursor);
                     nearBoundary = true;
-                    boundaryIndex = i;
+                    boundaryIndex = panelTop ? 0 : (int)i;
                     break;
                 }
             }
@@ -3350,7 +3421,8 @@ namespace Manager {
                                 return;
                             }
                             float desiredTotal = (float)fb_height - sliderSpace - yPos_fb;
-                            float minTotal = MIN_TRACK_PX * monitorScale * (float)tracks.size();
+                            float minTotal = MIN_TRACK_PX * monitorScale * (float)std::count_if(
+                                tracks.begin(), tracks.end(), [](const HGW::GwTrack &t) { return t.px_height > 0; });
                             float maxTotal = std::fmax(availableHeight - (MIN_ALIGN_PX * monitorScale), 0.0f);
                             if (minTotal > maxTotal) minTotal = maxTotal;
                             desiredTotal = std::clamp(desiredTotal, minTotal, maxTotal);
@@ -3367,6 +3439,7 @@ namespace Manager {
                             // Persist: pin every track's fraction so setScaling() keeps the panel.
                             if (availableHeight > 0) {
                                 for (auto &trk: tracks) {
+                                    if (trk.px_height <= 0) continue;  // hidden tracks keep their height
                                     trk.height_fraction = std::fmax((double)trk.px_height / availableHeight, 0.005);
                                 }
                                 tracksLayoutDirty = true;
@@ -3376,7 +3449,9 @@ namespace Manager {
                             }
                         } else {
 
-                            double top_px_height = tracks[boundaryIndex - 1].px_height;
+                            int above = boundaryIndex - 1;  // the track shown above this boundary
+                            while (above > 0 && tracks[above].px_height <= 0) --above;
+                            double top_px_height = tracks[above].px_height;
                             double bottom_px_height = tracks[boundaryIndex].px_height;
                             double combined_height = top_px_height + bottom_px_height;
 
@@ -3397,7 +3472,7 @@ namespace Manager {
 
                             // Only update if there's an actual change
                             if (std::abs(new_top_height - top_px_height) > 0.5) {
-                                tracks[boundaryIndex - 1].px_height = new_top_height;
+                                tracks[above].px_height = new_top_height;
                                 tracks[boundaryIndex].px_height = new_bottom_height;
 
                                 if (availableHeight > 0) {
@@ -3405,10 +3480,10 @@ namespace Manager {
                                     // other tracks and the total are unchanged, so this holds
                                     // whether or not computeTrackHeights() rescales the panel
                                     // (it does with no BAMs, or when the panel is too tall).
-                                    double pairFrac = trackFraction(tracks[boundaryIndex - 1])
+                                    double pairFrac = trackFraction(tracks[above])
                                                     + trackFraction(tracks[boundaryIndex]);
                                     double topShare = new_top_height / combined_height;
-                                    tracks[boundaryIndex - 1].height_fraction =
+                                    tracks[above].height_fraction =
                                         std::fmax(pairFrac * topShare, 0.005);
                                     tracks[boundaryIndex].height_fraction =
                                         std::fmax(pairFrac * (1.0 - topShare), 0.005);
@@ -3462,7 +3537,7 @@ namespace Manager {
                     fetchRefSeq(region);
                     for (auto &cl : collections) {
                         if (cl.regionIdx == regionSelection) {
-                            if (!bams.empty()) {
+                            if (visibleBams() > 0) {
                                 cl.resetDrawState();
                                 HGW::appendReadsAndCoverage(cl, bams[cl.bamIdx], headers[cl.bamIdx],
                                                             indexes[cl.bamIdx], opts, (bool)opts.max_coverage, !lt_last,
@@ -3490,7 +3565,7 @@ namespace Manager {
                             travel_y = ((yDrag / monitorScale) /  (windowH / (trackY / fb_height)) ) * windowH;
                         } else {
                             travel_y = yDrag /
-                                       ((float) ((windowH * (1 - opts.tab_track_height)) / (float) bams.size()) /
+                                       ((float) ((windowH * (1 - opts.tab_track_height)) / (float) std::max(visibleBams(), 1)) /
                                         (float) opts.max_tlen);
                         }
                         if (std::fabs(travel_y) > 1) {

@@ -18,6 +18,8 @@
 
 namespace Menu {
 
+static std::string trackManagerLabel(const HGW::GwTrack& trk);  // imgui_track_manager.cpp
+
 // -----------------------------------------------------------------------------
 // Icon drawing helpers (local to this translation unit)
 // -----------------------------------------------------------------------------
@@ -202,6 +204,19 @@ void drawImGuiTopMenu(Manager::GwPlot* plot, float gap, float overlayHeight, boo
         if (ImGui::MenuItem("Close file", nullptr, false, hasFiles)) {
             plot->closeDialogOpen = true;
         }
+        if (plot->undo) {
+            // No shortcut text here: its column would widen the whole menu
+            auto stepItem = [&](const char* verb, bool available) {
+                if (ImGui::MenuItem(verb, nullptr, false, available && plot->mode != Manager::Show::SETTINGS)) {
+                    std::string cmd = verb[0] == 'U' ? "undo" : "redo";
+                    std::ostringstream ignored;  // as for the shortcut, don't open the output window
+                    Commands::run_command_map(plot, cmd, ignored);
+                    redraw = true;
+                }
+            };
+            stepItem("Undo", !plot->undo->undoLabel().empty());
+            stepItem("Redo", !plot->undo->redoLabel().empty());
+        }
         if (ImGui::MenuItem("Tracks", nullptr, plot->trackManagerOpen)) {
             plot->trackManagerOpen = !plot->trackManagerOpen;
         }
@@ -342,6 +357,10 @@ void drawImGuiTopMenu(Manager::GwPlot* plot, float gap, float overlayHeight, boo
             ImGui::PopItemFlag();
             ImGui::EndMenu();
         }
+        ImGui::EndDisabled();
+        // Alignment files and tracks can be hidden as well as classes of read
+        const bool haveTracks = !plot->tracks.empty() || (plot->remoteCommand && !plot->remoteTracks.empty());
+        ImGui::BeginDisabled(!haveReads && !haveTracks);
         if (ImGui::BeginMenu("Hide")) {
             ImGui::PushItemFlag(ImGuiItemFlags_AutoClosePopups, false);
             struct QuickFilter { const char* label; const char* expr; };
@@ -351,6 +370,7 @@ void drawImGuiTopMenu(Manager::GwPlot* plot, float gap, float overlayHeight, boo
                 {"Supplementary", "~flag & 2048"},
                 {"MAPQ 0", "mapq > 0"},
             };
+            ImGui::BeginDisabled(!haveReads || (!tiled && plot->regions.empty()));
             for (const auto& qf : quickFilters) {
                 bool on = std::any_of(plot->filters.begin(), plot->filters.end(),
                                       [&](const Parse::Parser& f) { return f.filter_str == qf.expr; });
@@ -367,9 +387,34 @@ void drawImGuiTopMenu(Manager::GwPlot* plot, float gap, float overlayHeight, boo
                     ImGui::SetTooltip("Active filters:\n%s", active.c_str());
                 }
             }
+            ImGui::EndDisabled();
+            // Ticked items are hidden, as for the filters above
+            std::string toggle;
+            auto hideItem = [&](const std::string& target, const std::string& name, bool hidden) {
+                const std::string item = (name.empty() ? target : name) + "##" + target;  // names may repeat
+                if (ImGui::MenuItem(item.c_str(), nullptr, hidden)) toggle = (hidden ? "unhide " : "hide ") + target;
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", target.c_str());
+            };
+            if (!plot->remoteCommand && !plot->bams.empty()) {
+                ImGui::SeparatorText("Alignments");
+                for (int i = 0; i < (int)plot->bams.size(); ++i)
+                    hideItem("bam" + std::to_string(i), plot->bamLabel(i), plot->bamHidden(i));
+            }
+            if (haveTracks) {
+                ImGui::SeparatorText("Tracks");
+                for (int i = 0; i < (int)plot->tracks.size(); ++i)
+                    hideItem("track" + std::to_string(i), trackManagerLabel(plot->tracks[i]), plot->tracks[i].hidden);
+                if (plot->remoteCommand) {
+                    for (int i = 0; i < (int)plot->remoteTracks.size(); ++i)
+                        hideItem("track" + std::to_string(i), plot->remoteTracks[i].name, plot->remoteTracks[i].height <= 0);
+                }
+            }
+            if (!toggle.empty()) execCommand(plot, toggle, redraw);
             ImGui::PopItemFlag();
             ImGui::EndMenu();
         }
+        ImGui::EndDisabled();
+        ImGui::BeginDisabled(!haveReads || (!tiled && plot->regions.empty()));
         if (ImGui::BeginMenu("Link")) {
             ImGui::PushItemFlag(ImGuiItemFlags_AutoClosePopups, false);
             const char* linkModes[] = {"none", "sv", "all"};

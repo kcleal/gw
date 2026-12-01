@@ -29,6 +29,20 @@ static bool trackManagerButton(const char* label, const char* tooltip) {
     return clicked;
 }
 
+// Eye that shows or hides a file or track; crossed out while hidden
+static bool trackManagerEye(bool hidden) {
+    const float side = ImGui::GetFrameHeight();
+    bool clicked = ImGui::InvisibleButton("##eye", ImVec2(side, side));
+    const bool hovered = ImGui::IsItemHovered();
+    const ImVec2 p = ImGui::GetItemRectMin();
+    if (hovered) ImGui::GetWindowDrawList()->AddRectFilled(p, ImGui::GetItemRectMax(),
+                                                           ImGui::GetColorU32(ImGuiCol_ButtonHovered), ImGui::GetStyle().FrameRounding);
+    strokeEyeGlyph(ImGui::GetWindowDrawList(), ImVec2(p.x + side * 0.5f, p.y + side * 0.5f), side * 0.32f,
+                   ImGui::GetColorU32(hidden ? ImGuiCol_TextDisabled : ImGuiCol_Text), 1.5f, hidden);
+    if (hovered) ImGui::SetTooltip(hidden ? "Show" : "Hide");
+    return clicked;
+}
+
 // Popup listing the fields a track can show as feature labels. Ticking a field appends it,
 // so the label follows the order the fields were chosen in.
 static void trackLabelFieldsPopup(Manager::GwPlot* plot, int trackIdx, std::string& pending) {
@@ -132,8 +146,9 @@ void drawImGuiTrackManager(Manager::GwPlot* plot, bool* p_open, bool& redraw) {
     }
 
     std::string pending;  // run after the widgets so indexes stay valid this frame
-    static std::string confirmName;  // track awaiting close confirmation
+    static std::string confirmName;  // file or track awaiting close confirmation
     static int confirmIdx = -1;
+    static bool confirmBam = false;
     const float drawingArea = (float)plot->fb_height - plot->refSpace - plot->sliderSpace;
     auto fractionOf = [&](const HGW::GwTrack& trk) -> float {
         if (trk.height_fraction > 0.0) return (float)trk.height_fraction;
@@ -192,7 +207,14 @@ void drawImGuiTrackManager(Manager::GwPlot* plot, bool* p_open, bool& redraw) {
             ImGui::EndDisabled();
             ImGui::SameLine();
             if (trackManagerButton("x", "Close file")) {
-                pending = "rm bam" + std::to_string(i);
+                confirmName = plot->bamLabel(i);
+                confirmIdx = i;
+                confirmBam = true;
+            }
+            if (!plot->remoteCommand) {
+                ImGui::SameLine();
+                const bool hidden = plot->bamHidden(i);
+                if (trackManagerEye(hidden)) pending = (hidden ? "unhide bam" : "hide bam") + std::to_string(i);
             }
             ImGui::PopID();
         }
@@ -221,7 +243,11 @@ void drawImGuiTrackManager(Manager::GwPlot* plot, bool* p_open, bool& redraw) {
                 if (trackManagerButton("x", "Close track")) {
                     confirmName = plot->remoteTracks[i].name;
                     confirmIdx = i;
+                    confirmBam = false;
                 }
+                ImGui::SameLine();
+                const bool hidden = plot->remoteTracks[i].height <= 0;
+                if (trackManagerEye(hidden)) pending = (hidden ? "unhide track" : "hide track") + std::to_string(i);
                 ImGui::PopID();
             }
         }
@@ -265,7 +291,10 @@ void drawImGuiTrackManager(Manager::GwPlot* plot, bool* p_open, bool& redraw) {
                 if (trackManagerButton("x", "Close track")) {
                     confirmName = trackManagerLabel(trk);
                     confirmIdx = i;
+                    confirmBam = false;
                 }
+                ImGui::SameLine();
+                if (trackManagerEye(trk.hidden)) pending = (trk.hidden ? "unhide track" : "hide track") + std::to_string(i);
                 ImGui::PopID();
             }
             ImGui::EndTable();
@@ -292,8 +321,9 @@ void drawImGuiTrackManager(Manager::GwPlot* plot, bool* p_open, bool& redraw) {
         ImGui::PopID();
     }
 
-    if (confirmItemClose("Close track?", "the track", confirmName, redraw)) {
-        if (confirmIdx >= 0) pending = "rm track" + std::to_string(confirmIdx);
+    if (confirmItemClose(confirmBam ? "Close file?" : "Close track?", confirmBam ? "the file" : "the track",
+                         confirmName, redraw)) {
+        if (confirmIdx >= 0) pending = (confirmBam ? "rm bam" : "rm track") + std::to_string(confirmIdx);
         confirmIdx = -1;
     }
 

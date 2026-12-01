@@ -26,6 +26,8 @@ description: Keyboard shortcuts in GW
 | find matching alignments | `F` |
 | resize window | `SHIFT` + `ARROW_KEY` |
 | switch between variant tiles and the alignment view | `TAB` |
+| undo | `COMMAND` / `CTRL` + `Z` |
+| redo | `COMMAND` / `CTRL` + `SHIFT` + `Z`, or `CTRL` + `Y` |
 | repeat last command | `CTRL` + `R` |
 | next / previous variant, or page of tiles | `COMMAND` / `CTRL` + `LEFT` / `RIGHT` |
 | label the variant in the alignment view | `1` - `9` |
