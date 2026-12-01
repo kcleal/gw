@@ -12,8 +12,8 @@ description: Viewing alignment and variant data in GW
 ## Opening alignments
 
 Drag-and-drop a BAM/CRAM onto the window, or use **Main menu → Open file → Local file**. Each
-file gets its own panel, stacked vertically. Reorder, resize or close panels in
-**Main menu → Tracks**.
+file gets its own panel, stacked vertically. Reorder, resize, hide or close panels in
+**Main menu → Tracks**, or point at a panel's name label for buttons to close (`x`) or hide (eye) it.
 
 ![Alignment view of a deletion with linked reads]({{ site.baseurl }}/assets/images/v2/alignments.png)
 
@@ -36,7 +36,7 @@ insertions, mismatches, edges, soft-clips, coverage, log2 coverage and more. Fro
 - **Sort** — group reads by strand, haplotype, pair orientation, first-in-pair strand, read
   order, or the supplementary, duplicate or split-read status. To sort by the base at a position, use **Tools → Sort**, or
   press `S` with the pointer over the position
-- **Hide** — duplicates, secondary, supplementary or MAPQ 0 reads
+- **Hide** — duplicates, secondary, supplementary or MAPQ 0 reads, or whole files and tracks
 - **Link** — join the reads of a structural variant, or all pairs
 
 For other filters open **Main menu → Tools → Filter** and enter an expression such as

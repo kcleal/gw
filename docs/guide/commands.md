@@ -352,6 +352,18 @@ Prints the header of the current selected bam to the terminal. Use `header names
 
 <br>
 
+- ## hide, unhide
+
+Hide alignment files and tracks, or show them again. Hidden files and tracks stay open but take no
+space in the view, and reads of hidden files are not loaded. A splice-junction track is hidden along
+with its bam. Use `hide` alone to list what is hidden, and `name` to list the indexes.
+
+    hide bam0
+    hide bam1 track0   # several can be given
+    unhide track0
+    unhide all
+<br>
+
 - ## ideogram
 
 Show chromosome bands (the ideogram) at the bottom of the window. Built-in ideograms
@@ -512,6 +524,11 @@ If you would like to see more databases added, please get in touch.
 - ## quit, q
 
 Simply quits GW
+<br>
+
+- ## redo
+
+Redo the last change that was undone, see [undo](#undo).
 <br>
 
 - ## refresh, r
@@ -768,6 +785,30 @@ frame, strand and genetic code.
     translate_strand +
     translate_code 5
 
+<br>
+
+- ## undo
+
+Undo the last change; `redo` puts it back. The last 100 changes are kept while GW is open.
+
+    undo   # also Ctrl+Z or Cmd+Z, and Undo in the main menu
+    redo   # also Ctrl+Shift+Z or Cmd+Shift+Z, Ctrl+Y, and Redo in the main menu
+
+| Can be undone | Can not be undone |
+|---------------|-------------------|
+| Moving to a locus or feature, adding and closing regions, opening a variant, switching to tiles | Panning, zooming, scrolling and stepping through variants |
+| Display options, theme, font size, grid, link mode and translation | Custom colours, and edits in the Settings dialog |
+| Filters, sorting, markers and regions of interest | Variant labels and comments |
+| Opening and closing alignment files and tracks | Opening and closing variant files |
+| The order, names, hiding and `track-height` of files and tracks | Track heights changed by dragging |
+
+Dragging the chromosome at the bottom of the window, or selecting on the scale bar, is one change
+made when the button is released. Other dragging, including sliders, is not recorded. Undoing a
+change leaves other regions where you have moved them. Moving to another locus after an undo keeps
+what was undone, so it can still be redone; any other change drops it.
+
+Closed files stay open in the background so that they can be put back, up to 8 of them; closing more
+drops the oldest changes. Loading a genome or a session clears the history.
 <br>
 
 - ## var, v

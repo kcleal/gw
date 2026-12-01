@@ -185,6 +185,7 @@ void Session::synchronizeSharedFrom(const Session& source, bool renderNow) {
         for (const auto& original : other.tracks) {
             if (track.kind == original.kind && track.path == original.path && track.bamIndex == original.bamIndex) {
                 track.height_fraction = original.height_fraction;
+                track.hidden = original.hidden;
                 track.name = original.name;
                 track.faceColour = original.faceColour;
                 track.shadedFaceColour = original.shadedFaceColour;
@@ -192,6 +193,7 @@ void Session::synchronizeSharedFrom(const Session& source, bool renderNow) {
             }
         }
     }
+    for (int bam = 0; bam < int(p.bam_paths.size()); ++bam) p.setBamHidden(bam, other.bamHidden(bam));
     p.fonts.setTypeface(p.opts.font_str,p.opts.font_size);
     p.fonts.setOverlayHeight(p.monitorScale);
     p.processed = false; p.tracksLayoutDirty = true;

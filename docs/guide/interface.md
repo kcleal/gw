@@ -52,6 +52,7 @@ The button at the top-left (1).
 |------|---------|
 | **Open file** | **Local file** opens a file browser; **Online file** browses online genomes, data catalogues and UCSC tables |
 | **Close file** | Choose loaded files to close |
+| **Undo**, **Redo** | [Undo]({{ site.baseurl }}/guide/commands.html#undo) the last change, or put it back |
 | **Tracks** | The [track manager](#tracks-panel): reorder, resize and close alignments and tracks |
 | **Variants** | The Variants panel — shown once a variant file is open for review |
 | **Tools** | The [Tools panel](#tools-panel): count, filter, find, markers, save and sort |
@@ -92,7 +93,7 @@ The second button (2) holds switches for what is drawn.
 - **Sort** — group reads by strand, haplotype, pair orientation, first-in-pair strand, read order,
   or the supplementary, duplicate or split-read status
 - **Hide** — duplicates, secondary or supplementary reads, MAPQ 0 reads; **Clear filters** removes
-  them
+  them. Alignment files and tracks are listed below: ticked ones are hidden
 - **Link** — draw lines between reads of a structural variant, or all read pairs
 - **Refresh** — reset the view, including filters
 
@@ -116,7 +117,7 @@ side of the window.
 ## Tracks panel
 
 **Main menu → Tracks** lists every loaded file. Move files up or down, set panel heights, show a
-BAM header, switch on the intron track, or close a file.
+BAM header, switch on the intron track, hide a file with the eye button, or close it.
 
 ![The track manager]({{ site.baseurl }}/assets/images/v2/track_manager.png)
 
@@ -152,8 +153,8 @@ If you have used GW before, a **Previous session...** button sits next to Online
 shows the genome, files and region of your last session, and **Open** reopens them. GW saves the session
 when it closes, unless nothing was open, so closing the chooser without choosing keeps the
 previous session for next time. A session restores the view you left: the tiled page or the
-variant open in the alignment view, the selected variant file, and track heights you set by
-dragging or with `track-height`.
+variant open in the alignment view, the selected variant file, hidden files and tracks, and track
+heights you set by dragging or with `track-height`.
 
 ![The reference genome chooser]({{ site.baseurl }}/assets/images/v2/genome_chooser.png){: width="540" }
 

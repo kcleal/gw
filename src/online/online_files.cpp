@@ -60,11 +60,7 @@ void reconcileReferenceView(Manager::GwPlot* p) {
         if(!missing)continue;
         auto& out=p->terminalOutput?std::cout:p->outStr;
         out<<"Closed local alignment (chromosome name differs from the reference view): "<<path<<"\n";
-        p->tracks.erase(std::remove_if(p->tracks.begin(),p->tracks.end(),[i](const auto& track){
-            return track.kind==HGW::FType::INTRON&&track.bamIndex==i;
-        }),p->tracks.end());
-        for(auto& track:p->tracks)if(track.kind==HGW::FType::INTRON&&track.bamIndex>i)--track.bamIndex;
-        p->removeBam(i);
+        p->removeBam(i); // Closes its splice-junction track too.
     }
     p->tracksLayoutDirty=true;
 }

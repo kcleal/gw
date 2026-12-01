@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <set>
 #include <iostream>
 #ifdef __APPLE__
     #include <OpenGL/gl.h>
@@ -39,6 +40,7 @@ struct ImFont;  // Forward declaration for Dear ImGui font handle
 #include "utils.h"
 #include "segments.h"
 #include "themes.h"
+#include "undo.h"
 #include "export_definitions.h"
 
 #define SK_GL
@@ -184,6 +186,16 @@ namespace Manager {
         std::vector<htsFile* > bams;
         std::vector<sam_hdr_t* > headers;
         std::vector<hts_idx_t* > indexes;
+        // Alignment files that stay open but are not loaded or drawn, held by header so that
+        // reordering the files needs no bookkeeping.
+        std::set<const sam_hdr_t*> hiddenBams;
+        bool bamHidden(int bamIdx) const;
+        int visibleBams() const;
+        void setBamHidden(int bamIdx, bool hide);
+        // Hidden by the user, or a splice-junction track whose alignment file is hidden
+        bool trackHidden(const HGW::GwTrack &trk) const;
+        void setTrackHidden(int trackIdx, bool hide);
+        void refreshHidden();  // redraw after a change to either
 
         std::vector<HGW::GwTrack> tracks;  // tracks that are plotted at the bottom of screen
         std::string outLabelFile;
@@ -201,6 +213,8 @@ namespace Manager {
         std::unordered_map<std::string, std::vector<Ideo::Band>> ideogram;
 
         std::vector< std::string > commandHistory, commandsApplied;
+
+        std::shared_ptr<Undo::History> undo;  // null unless the interactive UI is running
 
         HGW::GwVariantTrack *currentVarTrack;  // var track with current focus/event
         int mouseOverTileIndex;  // tile with mouse over

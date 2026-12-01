@@ -87,11 +87,11 @@ namespace Drawing {
         float yOffsetAll;
 
         for (auto &cl: collections) {
-            if (cl.skipDrawingCoverage) {
+            if (cl.skipDrawingCoverage || cl.bamIdx < 0) {
                 continue;
             }
             cl.skipDrawingCoverage = true;
-            yOffsetAll = (cl.yPixels * cl.bamIdx) + refSpace;
+            yOffsetAll = (cl.yPixels * cl.slot) + refSpace;
 
             float xScaling = cl.xScaling;
             float xOffset = cl.xOffset;
@@ -286,32 +286,24 @@ namespace Drawing {
                 }
             }
 
-            auto drawMarker = [&](int first, int second) {
+            auto drawTriangle = [&](int pos) {
                 // Nudged down so the top edge stays inside the panel's clip area
-                float rp = refSpace + (cl.bamIdx * cl.yPixels) + 4 * monitorScale;
-                float xp = fonts.overlayHeight * 0.5;
-                float markerP = (cl.xScaling * (float)(first - cl.region->start)) + cl.xOffset;
-                if (markerP > cl.xOffset && markerP < (cl.regionPixels + cl.xOffset)) {
-                    path.reset();
-                    path.moveTo(markerP, rp);
-                    path.lineTo(markerP - xp, rp);
-                    path.lineTo(markerP, rp + (fonts.overlayHeight));
-                    path.lineTo(markerP + xp, rp);
-                    path.lineTo(markerP, rp);
-                    canvas->drawPath(path.snapshot(), theme.fcMarkers);
-                }
-                if (second > first + 1) {
-                    float markerP2 = (cl.xScaling * (float)(second - cl.region->start)) + cl.xOffset;
-                    if (markerP2 > cl.xOffset && markerP2 < (cl.regionPixels + cl.xOffset)) {
-                        path.reset();
-                        path.moveTo(markerP2, rp);
-                        path.lineTo(markerP2 - xp, rp);
-                        path.lineTo(markerP2, rp + (fonts.overlayHeight));
-                        path.lineTo(markerP2 + xp, rp);
-                        path.lineTo(markerP2, rp);
-                        canvas->drawPath(path.snapshot(), theme.fcMarkers);
-                    }
-                }
+                const float top = refSpace + (cl.slot * cl.yPixels) + 4 * monitorScale;
+                const float half = fonts.overlayHeight * 0.5f;
+                const float x = (cl.xScaling * (float)(pos - cl.region->start)) + cl.xOffset;
+                // No clip is set here, and only the panel is cleared between redraws, so a
+                // triangle that would cross either side of the panel is not drawn
+                if (x - half < cl.xOffset || x + half > cl.xOffset + cl.regionPixels) return;
+                path.reset();
+                path.moveTo(x - half, top);
+                path.lineTo(x, top + fonts.overlayHeight);
+                path.lineTo(x + half, top);
+                path.close();
+                canvas->drawPath(path.snapshot(), theme.fcMarkers);
+            };
+            auto drawMarker = [&](int first, int second) {
+                drawTriangle(first);
+                if (second > first + 1) drawTriangle(second);
             };
             for (const auto& mp : cl.region->markers) {
                 drawMarker(mp.first, mp.second);
@@ -1857,6 +1849,7 @@ namespace Drawing {
             // Same origin as drawTracks() and the divider drag handles (GwPlot::tracksTop)
             float y = ctx.tracksTop;
             for (const auto &trk: tracks) {
+                if (trk.px_height <= 0) continue;  // hidden
                 path.reset();
                 path.moveTo(gap, y);
                 path.lineTo(fb_width - gap, y);
@@ -2593,6 +2586,11 @@ namespace Drawing {
             rgn.featuresInView.resize(tracks.size());
             rgn.featureLevels.assign(tracks.size(), 0);
             for (auto &trk: tracks) {
+                if (trk.px_height <= 0) {  // hidden
+                    rgn.featuresInView[trackIdx].clear();
+                    trackIdx += 1;
+                    continue;
+                }
 
                 SkPaint &faceColour = trk.faceColour;
                 SkPaint &shadedFaceColour = trk.shadedFaceColour;
