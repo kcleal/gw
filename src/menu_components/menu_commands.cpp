@@ -25,7 +25,7 @@ int getCommandSwitchValue(Themes::IniOptions &opts,
         return (int)(opts.expand_tracks);
     } else if (cmd_s == "line") {
         return (int)drawLine;
-    } else if (cmd_s == "insertions") {
+    } else if (cmd_s == "indels" || cmd_s == "insertions") {
         return (int)(opts.small_indel_threshold > 0);
     } else if (cmd_s == "edges") {
         return (int)(opts.edge_highlights > 0);

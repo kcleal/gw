@@ -289,7 +289,7 @@ void drawImGuiTopMenu(Manager::GwPlot* plot, float gap, float overlayHeight, boo
             plot->processed = false;
         }
         bool b_insertions = opts.small_indel_threshold > 0;
-        if (ImGui::Checkbox("Insertions", &b_insertions)) {
+        if (ImGui::Checkbox("Indels", &b_insertions)) {  // small insertions and deletion cuts
             opts.small_indel_threshold = b_insertions ? std::stoi(opts.myIni["view_thresholds"]["small_indel"]) : 0;
             redraw = true; plot->processed = false;
         }

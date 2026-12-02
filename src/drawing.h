@@ -47,6 +47,7 @@ namespace Drawing {
         float sliderSpace;
         float commandBarSpace{0};  // strip below the slider kept clear for the command bar
         float gap;
+        float bamGap{0};  // space below the line between alignment files, see GwPlot::bamGap
         float monitorScale;
         float trackY;
         float covY;

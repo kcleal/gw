@@ -2205,6 +2205,11 @@ namespace Manager {
             computeTrackHeights(availableHeight);
         }
         availableHeight -= totalTabixY;
+        // Room below each line between alignment files, so neighbouring files don't run together
+        bamGap = (nbams > 1) ? gap : 0;
+        if (nbams > 1) {
+            availableHeight -= bamGap * (nbams - 1);
+        }
         if (nbams == 0) {
             covY = 0;
             totalCovY = 0;
@@ -2282,7 +2287,7 @@ namespace Manager {
         for (auto &cl: collections) {
             cl.xScaling = (float)((regionWidth - gap - gap) / ((double)(cl.region->end - cl.region->start)));
             cl.xOffset = (regionWidth * (float)cl.regionIdx) + gap;
-            cl.yOffset = (float)cl.slot * bamHeight + covY + refSpace + ((totalCovY == 0) ? fonts.overlayHeight: 0);
+            cl.yOffset = (float)cl.slot * (bamHeight + bamGap) + covY + refSpace + ((totalCovY == 0) ? fonts.overlayHeight: 0);
             cl.yPixels = trackY + covY;
             cl.xPixels = regionWidth;
 
@@ -2299,19 +2304,12 @@ namespace Manager {
 
         minGapSize = (uint32_t)(drawingWidth() * 0.005);
         if (opts.parse_mods) {
-            float sw = std::fmin(pH * 0.333, 6 * monitorScale);
-            for (size_t i=0; i < 4; ++i) {
-                opts.theme.ModPaints[0][i].setStrokeWidth(sw);
-                opts.theme.ModPaints[0][i].setStrokeWidth(sw);
-                opts.theme.ModPaints[0][i].setStrokeWidth(sw);
-
-                opts.theme.ModPaints[1][i].setStrokeWidth(sw);
-                opts.theme.ModPaints[1][i].setStrokeWidth(sw);
-                opts.theme.ModPaints[1][i].setStrokeWidth(sw);
-
-                opts.theme.ModPaints[2][i].setStrokeWidth(sw);
-                opts.theme.ModPaints[2][i].setStrokeWidth(sw);
-                opts.theme.ModPaints[2][i].setStrokeWidth(sw);
+            // Dots scale with the row height, but stay big enough to see when rows are thin
+            float sw = std::fmax(std::fmin(pH * 0.333f, 6 * monitorScale), 2.5f * monitorScale);
+            for (auto &row : opts.theme.ModPaints) {
+                for (auto &paint : row) {
+                    paint.setStrokeWidth(sw);
+                }
             }
         }
         opts.theme.lcSelectedBase.setStrokeWidth(1.5f * monitorScale);
@@ -2368,7 +2366,7 @@ namespace Manager {
                 clip.setXYWH(0, 0, drawingWidth(), topH);
                 canvasR->drawRect(clip, opts.theme.bgPaint);
                 // Bottom clear: start exactly where BAM content ends (same formula as topH + bam tracks).
-                float bamBottomY = topH + totalCovY + (trackY * (float)shownBams);
+                float bamBottomY = topH + totalCovY + (trackY * (float)shownBams) + bamGap * (float)std::max(0, shownBams - 1);
                 clip.setXYWH(0, bamBottomY, drawingWidth(), fb_height);
                 canvasR->drawRect(clip, opts.theme.bgPaint);
             }
@@ -2559,6 +2557,7 @@ namespace Manager {
         ctx.sliderSpace = sliderSpace;
         ctx.commandBarSpace = commandBarSpace;
         ctx.gap = gap;
+        ctx.bamGap = bamGap;
         ctx.monitorScale = monitorScale;
         ctx.trackY = trackY;
         ctx.covY = covY;
@@ -3289,7 +3288,7 @@ namespace Manager {
             float topH = refSpace + (totalCovY == 0 ? fonts.overlayHeight : 0);
             clip.setXYWH(0, 0, drawingWidth(), topH);
             canvas->drawRect(clip, opts.theme.bgPaint);
-            float bamBottomY = topH + totalCovY + (trackY * (float)shownBams);
+            float bamBottomY = topH + totalCovY + (trackY * (float)shownBams) + bamGap * (float)std::max(0, shownBams - 1);
             clip.setXYWH(0, bamBottomY, drawingWidth(), fb_height);
             canvas->drawRect(clip, opts.theme.bgPaint);
 

@@ -53,8 +53,14 @@ namespace Segs {
         char mods[4];  // 0 is used to indicate no more mods
         uint8_t quals[4];
         bool strands[4];
+        // A base called with no modification: the type of the first call here, or 0 if none.
+        // Set when no call passes the threshold but the remaining probability does.
+        char unmod;
+        uint8_t unmod_qual;
         ModItem () {
             index = -1;
+            unmod = 0;
+            unmod_qual = 0;
             mods[0] = 0;
             mods[1] = 0;
             mods[2] = 0;

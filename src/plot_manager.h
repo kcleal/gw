@@ -133,7 +133,9 @@ namespace Manager {
         int translation_hover_frame{-1};   // -1 = no hover preview
         bool translation_hover_active{false};
         bool translation_row_locked{false};
-        float totalCovY, covY, totalTabixY, tabixY, trackY, regionWidth, bamHeight, refSpace, sliderSpace, topMenuSpace{0};
+        float totalCovY, covY, totalTabixY, tabixY, trackY, regionWidth, bamHeight, refSpace,
+              bamGap{0},  // space below the line between alignment files
+              sliderSpace, topMenuSpace{0};
         int boundaryIndex{0};
         // Minimum vertical extents (multiply by monitorScale). Shared by setScaling()
         // and the divider-drag handler so the annotation panel can never squeeze the

@@ -52,7 +52,7 @@ namespace Term {
         out << termcolor::green << "hide             bam0/track0     " << termcolor::reset << "Hide alignment files or tracks without closing them\n                                 e.g. 'hide bam1 track0'. Use 'hide' alone to list them\n";
         out << termcolor::green << "ideogram         assembly/file?  " << termcolor::reset << "Show chromosome bands e.g. 'ideogram hg38', 'ideogram auto',\n                                 'ideogram off'. Use 'ideogram' alone to list them\n";
         out << termcolor::green << "indel-length     int             " << termcolor::reset << "Label indels >= length\n";
-        out << termcolor::green << "insertions, ins                  " << termcolor::reset << "Toggle insertions\n";
+        out << termcolor::green << "indels, ins                      " << termcolor::reset << "Toggle small indels\n";
         out << termcolor::green << "introns          bam_index?      " << termcolor::reset << "Toggle splice-junction track for a BAM e.g. 'introns 0'\n";
         out << termcolor::green << "label                            " << termcolor::reset << "Toggle data labels\n";
         out << termcolor::green << "line                             " << termcolor::reset << "Toggle mouse position vertical line\n";
@@ -160,6 +160,8 @@ namespace Term {
                    "          fcMarkers      - face-colour of markers\n"
                    "          fc5mc          - face-colour of 5-Methylcytosine\n"
                    "          fc5hmc         - face-colour of 5-Hydroxymethylcytosine\n"
+                   "          fcOther        - face-colour of other base modifications\n"
+                   "          fcUnmod        - face-colour of bases called as unmodified\n"
                    "          ecMateUnmapped - edge-colour mate unmapped reads\n"
                    "          ecSplit        - edge-colour split reads\n"
                    "          ecSelected     - edge-colour selected reads\n"
@@ -281,8 +283,10 @@ namespace Term {
                    "        Variant files, colours, labels and the Settings dialog can not be undone.\n\n";
         } else if (s == "indel-length") {
             out << "    Set the minimum indel-length.\n        Indels (gaps in alignments) will be labelled with text if they have length >= 'indel-length'\n    Examples:\n        'indel-length 30'\n\n";
-        } else if (s == "insertions" || s == "ins") {
-            out << "    Toggle insertions.\n        Insertions smaller than 'indel-length' are turned on or off.\n\n";
+        } else if (s == "indels" || s == "insertions" || s == "ins") {
+            out << "    Toggle small indels.\n        Insertions, and the cuts that mark deletions too small to show as a gap, are\n"
+                   "        turned on or off. Indels of 'indel-length' or longer are always shown. 'insertions'\n"
+                   "        and 'ins' do the same.\n\n";
         } else if (s == "introns") {
             out << "    Toggle a splice-junction (intron) track for a BAM.\n"
                    "        Extracts N-op CIGAR segments from alignments in view. Donor and\n"

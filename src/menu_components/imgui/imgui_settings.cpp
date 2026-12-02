@@ -44,6 +44,7 @@ static const char* getOptionTooltip(const std::string& key) {
         {"edge_highlights", "Distance (bp) at which edge highlights become visible"},
         {"mods", "Display modified bases"},
         {"mods_qual_threshold", "Threshold for displaying modified bases [0–255]"},
+        {"mods_unmodified", "Experimental: also draw bases called as unmodified, in their own colour"},
         {"translation_code", "NCBI genetic code number for translation (default 1)"},
         {"font", "Font name"},
         {"font_size", "Font size"},
@@ -232,6 +233,11 @@ static bool renderIniWidget(
         if (ImGui::Checkbox(key.c_str(), &b)) {
             opt.value = b ? "true" : "false";
             applyBoolOption(opt, opts);
+            if (plot && (key == "mods_unmodified")) {
+                plot->processed = false;  // reads are drawn again, not just the cached image
+                plot->imageCache.clear();
+                plot->imageCacheQueue.clear();
+            }
             changed = true;
         }
 

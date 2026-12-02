@@ -87,7 +87,7 @@ The second button (2) holds switches for what is drawn.
 
 ![The display options menu]({{ site.baseurl }}/assets/images/v2/view_menu.png){: width="289" }
 
-- **Tick boxes** — alignments, coverage, insertions, mismatches, edges, soft-clips, base
+- **Tick boxes** — alignments, coverage, indels, mismatches, edges, soft-clips, base
   modifications, the cursor line, template-length y-axis, expanded tracks, log2 coverage and
   amino-acid translation
 - **Sort** — group reads by strand, haplotype, pair orientation, first-in-pair strand, read order,

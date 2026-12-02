@@ -169,9 +169,9 @@ CLIOptions CLIInterface::parseArguments(int argc, char* argv[], Themes::IniOptio
     program.add_argument("--min-chrom-size")
             .default_value(10000000).append().scan<'i', int>()
             .help("Minimum chromosome size for chromosome-scale images");
-    program.add_argument("--no-insertions")
+    program.add_argument("--no-indels", "--no-insertions")
             .default_value(false).implicit_value(true)
-            .help("Insertions below --indel-length are not shown");
+            .help("Insertions and small deletion gaps below --indel-length are not shown");
     program.add_argument("--no-edges")
             .default_value(false).implicit_value(true)
             .help("Edge colours are not shown");
@@ -459,7 +459,7 @@ CLIOptions CLIInterface::parseArguments(int argc, char* argv[], Themes::IniOptio
     if (program.is_used("--font-size")) {
         iopts.font_size = std::max(1, program.get<int>("--font-size"));
     }
-    if (program.is_used("--no-insertions")) {
+    if (program.is_used("--no-indels")) {
         iopts.small_indel_threshold = 0;
     }
     if (program.is_used("--no-edges")) {

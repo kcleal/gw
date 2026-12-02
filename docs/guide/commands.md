@@ -95,6 +95,8 @@ fcSoftClips0   - face-colour soft-clips when zoomed-out with mapq=0
 fcMarkers      - face-colour of markers
 fc5mc          - face-colour of 5-Methylcytosine
 fc5hmc         - face-colour of 5-Hydroxymethylcytosine
+fcOther        - face-colour of other base modifications
+fcUnmod        - face-colour of bases called as unmodified
 ecMateUnmapped - edge-colour mate unmapped reads
 ecSplit        - edge-colour split reads
 ecSelected     - edge-colour selected reads
@@ -388,9 +390,10 @@ Indels (gaps in alignments) will be labelled with text if they have length ≥ '
 
 <br>
 
-- ## insertions, ins
+- ## indels, insertions, ins
 
-Toggle insertions. Insertions smaller than 'indel-length' are turned on or off.
+Toggle small indels: insertions, and the cuts that mark deletions too small to show as a gap.
+Indels of 'indel-length' or longer are always shown.
 
 <br>
 

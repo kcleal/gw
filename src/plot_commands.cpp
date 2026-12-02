@@ -293,6 +293,7 @@ namespace Commands {
         return Err::NONE;
     }
 
+    // Small insertions, and the cuts marking small deletions
     Err insertions(Plot* p) {
         p->opts.small_indel_threshold = (p->opts.small_indel_threshold == 0) ? std::stoi(p->opts.myIni["view_thresholds"]["small_indel"]) : 0;
         p->processed = false;
@@ -1924,6 +1925,14 @@ namespace Commands {
                 alpha += 64;
             }
         }
+        else if (c == "fcUnmod") {
+            e = Themes::GwPaint::fcUnmod;
+            alpha = 63;
+            for (size_t i=0; i < 4; ++i) {
+                p->opts.theme.ModPaints[3][i].setARGB(alpha, red, green, blue);
+                alpha += 64;
+            }
+        }
         else if (Utils::startsWith(c, "track") && c != "track") {
             c.erase(0, 5);
             int ind = 0;
@@ -2896,6 +2905,7 @@ namespace Commands {
                 {"keymap", PARAMS { return settings(p, "keymap"); }},
                 {"ins",      PARAMS { return insertions(p); }},
                 {"insertions",  PARAMS { return insertions(p); }},
+                {"indels",   PARAMS { return insertions(p); }},
                 {"mm",       PARAMS { return mismatches(p); }},
                 {"mismatches",  PARAMS { return mismatches(p); }},
                 {"mods",     PARAMS { return mods(p, parts, out); }},

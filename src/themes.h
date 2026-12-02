@@ -84,7 +84,7 @@ namespace Themes {
         lcJoins, lcCoverage, lcLightJoins, lcGTFJoins, lcLabel, lcBright, lcGap, tcDel, tcIns, tcLabels, tcBackground,
         fcMarkers, fc5mc, fc5hmc, fcOther,
         fcCodonStart, fcCodonStop, fcCodonOther, bgCodonSelected,
-        fcSelectedBase, fcSelectedCodon, lcSelectedBase, lcCodonTick
+        fcSelectedBase, fcSelectedCodon, lcSelectedBase, lcCodonTick, fcUnmod
     };
 
     class EXPORT BaseTheme {
@@ -96,7 +96,7 @@ namespace Themes {
         // face colours
         SkPaint bgPaint, bgPaintTiled, bgMenu, fcNormal, fcDel, fcDup, fcInvF, fcInvR, fcTra, fcIns, fcSoftClip, \
                 fcA, fcT, fcC, fcG, fcN, fcCoverage, fcTrack, fcRoi;
-        SkPaint fcNormal0, fcDel0, fcDup0, fcInvF0, fcInvR0, fcTra0, fcSoftClip0, fcBigWig, fc5mc, fc5hmc, fcOther;
+        SkPaint fcNormal0, fcDel0, fcDup0, fcInvF0, fcInvR0, fcTra0, fcSoftClip0, fcBigWig, fc5mc, fc5hmc, fcOther, fcUnmod;
 
         // translation track colours
         SkPaint fcCodonStart, fcCodonStop, fcCodonOther, bgCodonSelected;
@@ -125,7 +125,7 @@ namespace Themes {
         uint8_t alpha, mapq0_alpha;
 
         std::array<std::array<SkPaint, 11>, 16> BasePaints;
-        std::array<std::array<SkPaint, 4>, 3> ModPaints;  // Only 3 at the moment, 5mc, 5hm, Other
+        std::array<std::array<SkPaint, 4>, 4> ModPaints;  // 5mc, 5hm, Other, unmodified
 
         // Explicit colors are reapplied when derived quality paints are rebuilt.
         std::unordered_map<int, SkColor> colorOverrides;
@@ -241,6 +241,8 @@ namespace Themes {
         int repeat_command;
         int start_index;
         int soft_clip_threshold, small_indel_threshold, snp_threshold, mod_threshold, variant_distance, low_memory;
+        // Experimental: draw bases called as unmodified, in the fcUnmod colour
+        bool mods_unmodified{false};
         int edge_highlights;
         int font_size;
         int splice_cluster_eps{2};
