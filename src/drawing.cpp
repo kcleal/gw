@@ -1497,6 +1497,34 @@ namespace Drawing {
     static void drawStrandArrowIcon(SkCanvas* canvas, float x, float y, float size, bool forward,
                                     const SkPaint& paint);
 
+    // Complement of a reference base (A<->T, C<->G), keeping case; anything else unchanged.
+    static inline char complementBase(char c) {
+        switch (c) {
+            case 'A': return 'T';
+            case 'T': return 'A';
+            case 'C': return 'G';
+            case 'G': return 'C';
+            case 'a': return 't';
+            case 't': return 'a';
+            case 'c': return 'g';
+            case 'g': return 'c';
+            default: return c;
+        }
+    }
+
+    bool strandArrowShown(const std::vector<Utils::Region> &regions, const drawContext& ctx) {
+        if (ctx.show_translation) {
+            return true;
+        }
+        for (const auto &rgn : regions) {  // drawRef draws the sequence below 20 kb
+            const int size = rgn.end - rgn.start;
+            if (rgn.refSeq != nullptr && size > 0 && size < 20000) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     void drawRef(const Themes::IniOptions &opts,
                  std::vector<Utils::Region> &regions,
                  SkCanvas *const canvas, const Themes::Fonts &fonts, const drawContext& ctx) {
@@ -1519,6 +1547,7 @@ namespace Drawing {
         const double mmPosOffset = refSpace - fonts.overlayHeight - (gap*0.25) - refBaselineShift;
         const float yp = refSpace - (gap*0.25) - refBaselineShift;
         const float boxHeight = fonts.overlayHeight;
+        const bool complement = !opts.forward_strand;  // the - strand is shown
         for (auto &rgn: regions) {
 
             const int size = rgn.end - rgn.start;
@@ -1545,7 +1574,8 @@ namespace Drawing {
 
                 const char* refEnd = ref + rgn.refSeqLen;
                 while (ref < refEnd) {
-                    switch ((unsigned int) *ref) {
+                    const char base = complement ? complementBase(*ref) : *ref;
+                    switch ((unsigned int) base) {
                         case 65:
                             faceColor = &theme.fcA;
                             break;
@@ -1577,9 +1607,9 @@ namespace Drawing {
                             faceColor = &theme.fcT;
                             break;
                     }
-                    sk_sp<SkTextBlob> &blob = letterBlobs[(unsigned char) *ref];
+                    sk_sp<SkTextBlob> &blob = letterBlobs[(unsigned char) base];
                     if (!blob) {
-                        blob = SkTextBlob::MakeFromText(ref, 1, fonts.overlay, SkTextEncoding::kUTF8);
+                        blob = SkTextBlob::MakeFromText(&base, 1, fonts.overlay, SkTextEncoding::kUTF8);
                     }
                     canvas->drawTextBlob(blob, i + v, yp, *faceColor);
                     i += xScaling;
@@ -1589,7 +1619,7 @@ namespace Drawing {
                 const char* refEnd = ref + rgn.refSeqLen;
                 while (ref < refEnd) {
                     rect.setXYWH(i, mmPosOffset, mmScaling, boxHeight);
-                    switch ((unsigned int) *ref) {
+                    switch ((unsigned int) (complement ? complementBase(*ref) : *ref)) {
                         case 65:
                             canvas->drawRect(rect, theme.fcA);
                             break;
@@ -1628,8 +1658,9 @@ namespace Drawing {
             index += 1;
         }
 
-        // Small strand-direction arrow next to the reference track when translation is active.
-        if (ctx.show_translation) {
+        // Strand triangle next to the reference track: the strand shown, for the reference
+        // and the translation track. Clicking it switches strand (GwPlot::mouseButton).
+        if (strandArrowShown(regions, ctx)) {
             const float arrowSize = std::min(boxHeight, gap * 0.7f);
             const float arrowX = (gap - arrowSize) * 0.5f;
             const float arrowY = (float)mmPosOffset + (boxHeight - arrowSize) * 0.5f;
@@ -1637,7 +1668,7 @@ namespace Drawing {
             SkRect arrowBg;
             arrowBg.setXYWH(arrowX - 1, arrowY - 1, arrowSize + 2, arrowSize + 2);
             canvas->drawRect(arrowBg, theme.bgPaint);
-            drawStrandArrowIcon(canvas, arrowX, arrowY, arrowSize, ctx.translation_strand, theme.lcJoins);
+            drawStrandArrowIcon(canvas, arrowX, arrowY, arrowSize, ctx.forward_strand, theme.lcJoins);
         }
     }
 
@@ -1749,7 +1780,7 @@ namespace Drawing {
             int frame = mod3(rgn.start - 1);
             for (int g = rgn.start; g + 2 < rgn.end && g - rgn.start + 2 < rgn.refSeqLen; ++g, frame = (frame == 2) ? 0 : frame + 1) {
                 int idx0 = g - rgn.start;
-                if (opts.translation_strand) {
+                if (opts.forward_strand) {
                     Parse::fillTriplet(rgn.refSeq, idx0, idx0 + 1, idx0 + 2, triplet);
                 } else {
                     Parse::fillTripletRevComp(rgn.refSeq, idx0, idx0 + 1, idx0 + 2, triplet);
@@ -1789,7 +1820,7 @@ namespace Drawing {
                 // Step through the active frame's codons only
                 for (int g = rgn.start + mod3(activeFrame + 1 - rgn.start); g + 2 < rgn.end && g - rgn.start + 2 < rgn.refSeqLen; g += 3) {
                     int idx0 = g - rgn.start;
-                    if (opts.translation_strand) {
+                    if (opts.forward_strand) {
                         Parse::fillTriplet(rgn.refSeq, idx0, idx0 + 1, idx0 + 2, triplet);
                     } else {
                         Parse::fillTripletRevComp(rgn.refSeq, idx0, idx0 + 1, idx0 + 2, triplet);

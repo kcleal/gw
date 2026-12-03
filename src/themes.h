@@ -251,6 +251,9 @@ namespace Themes {
         bool show_translation{false};
         int translation_frame{0};      // 0,1,2 for +1/+2/+3 or -1/-2/-3
         bool translation_strand{true}; // true = forward, false = reverse
+        bool forward_strand{true};     // strand shown, for the reference row and the translation
+                                       // track: false draws the reference complemented and
+                                       // translates the - strand
         int translation_code{1};       // NCBI genetic code number
 
         bool readIni();

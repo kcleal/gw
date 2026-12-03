@@ -75,6 +75,7 @@ namespace Term {
 		out << termcolor::green << "snapshot, s      path?           " << termcolor::reset << "Save current window as image e.g. 's', or 's view.png',\n                                 or vcf columns can be used 's {pos}_{info.SU}.png'\n";
         out << termcolor::green << "soft-clips, sc                   " << termcolor::reset << "Toggle soft-clips\n";
         out << termcolor::green << "sort             strand/hap/pos  " << termcolor::reset << "Sort reads by strand, haplotype, and/or pos\n";
+        out << termcolor::green << "strand           +/-?            " << termcolor::reset << "Toggle or set the strand shown: on - the reference is\n                                 complemented and the - strand translated (or click the triangle)\n";
         out << termcolor::green << "tab-track-height number          " << termcolor::reset << "Fraction of the window used by all tabix tracks\n";
         out << termcolor::green << "tags                             " << termcolor::reset << "Print selected sam tags\n";
         out << termcolor::green << "theme            name            " << termcolor::reset << "Switch color theme: igv, dark, slate, tide or frost\n";
@@ -403,11 +404,22 @@ namespace Term {
                    "        sort orientation\n"
                    "        sort 6400234       # Sorting based on genomic position\n"
                    "        sort strand 120000 # By strand and then position\n"
-                   "        sort hap 120000    # Haplotype then position\n\n"
-                   "    Notes:\n"
+                   "        sort hap 120000    # Haplotype then position\n"
+				   "    Notes:\n"
                    "        Sorting by position puts reads soft-clipped at that position on top, grouped by\n"
                    "        their clipped sequence read outward from the alignment, so reads with the same\n"
                    "        clip sit together.\n";
+        } else if (s == "strand") {
+            out << "    Toggle or set the strand shown, for the reference and the translation track.\n"
+                   "        Clicking the triangle by the reference does the same. On the - strand each reference\n"
+                   "        base is drawn as its complement in the same column (read 3' to 5'), and the\n"
+                   "        translation track translates the - strand. Read right-to-left the reference gives the\n"
+                   "        reverse complement, e.g. to match soft-clipped bases from an inverted or\n"
+                   "        opposite-strand partner. Display only.\n"
+                   "    Examples:\n"
+                   "        strand      # toggle\n"
+                   "        strand -    # minus strand ('translate strand -' is the same)\n"
+                   "        strand +\n\n";
         } else if (s == "tab-track-height") {
             out << "    Set the fraction of the window used by the tabix track panel.\n"
                    "        Applies to tracks that have no individual height set.\n"
@@ -448,7 +460,7 @@ namespace Term {
                    "        Sub-commands:\n"
                    "            translate on|off\n"
                    "            translate frame 1-3\n"
-                   "            translate strand +|-\n"
+                   "            translate strand +|-  # same as 'strand +|-' (the reference's strand too)\n"
                    "            translate code N    # NCBI genetic code (1 implemented)\n\n";
         } else if (s == "tlen-y") {
             out << "    Toggle --tlen-y option.\n        The --tlen-y option scales reads by template length. Applies to paired-end reads only.\n\n";

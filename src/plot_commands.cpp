@@ -408,6 +408,38 @@ namespace Commands {
         return Err::NONE;
     }
 
+    // "+"/"forward"/"f"/"plus" or "-"/"reverse"/"r"/"minus"; false if neither
+    static bool parseStrand(const std::string& arg, bool& forward) {
+        if (arg == "+" || arg == "forward" || arg == "f" || arg == "plus") {
+            forward = true;
+        } else if (arg == "-" || arg == "reverse" || arg == "r" || arg == "minus") {
+            forward = false;
+        } else {
+            return false;
+        }
+        return true;
+    }
+
+    // The strand shown, for the reference row and the translation track (as the strand
+    // triangle by the reference): 'strand' toggles it, 'strand +|-' sets it
+    Err strand_command(Plot* p, std::vector<std::string>& parts, std::ostream& out) {
+        if (parts.size() > 2) {
+            return Err::TOO_MANY_OPTIONS;
+        }
+        if (parts.size() == 1) {
+            p->opts.forward_strand = !p->opts.forward_strand;
+        } else {
+            bool forward;
+            if (!parseStrand(parts[1], forward)) {
+                out << termcolor::red << "Error:" << termcolor::reset << " expected '+' or '-', got '" << parts[1] << "'\n";
+                return Err::OPTION_NOT_UNDERSTOOD;
+            }
+            p->opts.forward_strand = forward;
+        }
+        p->redraw = true;
+        return Err::NONE;
+    }
+
     Err translate_command(Plot* p, std::string& /*command*/, std::vector<std::string>& parts, std::ostream& out) {
         if (parts.size() >= 2) {
             const std::string& sub = parts[1];
@@ -437,15 +469,11 @@ namespace Commands {
                 }
                 const std::string& arg = parts[2];
                 bool forward;
-                if (arg == "+" || arg == "forward" || arg == "f" || arg == "plus") {
-                    forward = true;
-                } else if (arg == "-" || arg == "reverse" || arg == "r" || arg == "minus") {
-                    forward = false;
-                } else {
+                if (!parseStrand(arg, forward)) {
                     out << termcolor::red << "Error:" << termcolor::reset << " expected '+' or '-', got '" << arg << "'\n";
                     return Err::OPTION_NOT_UNDERSTOOD;
                 }
-                p->opts.translation_strand = forward;
+                p->opts.forward_strand = forward;  // the shared strand, as 'strand +|-'
                 p->redraw = true;
                 return Err::NONE;
             } else if (sub == "code") {
@@ -2947,6 +2975,7 @@ namespace Commands {
                 {"mate",     PARAMS { return mate(p, command, out); }},
 
                 {"translate",        PARAMS { return translate_command(p, command, parts, out); }},
+                {"strand",           PARAMS { return strand_command(p, parts, out); }},
                 {"translate_frame",  PARAMS { return translate_frame_command(p, command, parts, out); }},
                 {"translate_strand", PARAMS { return translate_strand_command(p, command, parts, out); }},
                 {"translate_code",   PARAMS { return translate_code_command(p, command, parts, out); }},

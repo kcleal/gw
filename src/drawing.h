@@ -84,7 +84,7 @@ namespace Drawing {
         float translationButtonPanelWidth{0};
         bool show_translation{false};
         int translation_frame{0};
-        bool translation_strand{true};
+        bool forward_strand{true};
         bool translation_row_locked{false};
         bool drawLine{false};
         float mouseX{0};
@@ -101,6 +101,10 @@ namespace Drawing {
     void drawRef(const Themes::IniOptions &opts,
                  std::vector<Utils::Region> &regions,
                  SkCanvas *const canvas, const Themes::Fonts &fonts, const drawContext& ctx);
+
+    // Whether the strand triangle by the reference row is drawn (and clickable): when the
+    // translation track is shown or a reference sequence is drawn.
+    bool strandArrowShown(const std::vector<Utils::Region> &regions, const drawContext& ctx);
 
     void drawTranslationTrack(const Themes::IniOptions &opts,
                               std::vector<Utils::Region> &regions,
