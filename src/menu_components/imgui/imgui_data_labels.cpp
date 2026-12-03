@@ -14,10 +14,10 @@
 
 namespace Menu {
 
-// Small close pill shown beside a data label while the pointer is over the label
+// Small close or hide pill shown beside a data label while the pointer is over the label
 // (or in the label's place when data labels are hidden).
 // Borderless pill in the Skia label colours (bgPaint fill, tcDel glyph).
-static bool drawLabelCloseButton(Manager::GwPlot* plot, const char* id, ImVec2 pos, float side, const char* tooltip) {
+static bool drawLabelButton(Manager::GwPlot* plot, const char* id, ImVec2 pos, float side, const char* tooltip, bool eye) {
     auto toImCol = [](SkColor c, float alpha = 1.f) {
         return IM_COL32(SkColorGetR(c), SkColorGetG(c), SkColorGetB(c), (int)(255 * alpha));
     };
@@ -36,26 +36,44 @@ static bool drawLabelCloseButton(Manager::GwPlot* plot, const char* id, ImVec2 p
     ImGui::BringWindowToDisplayBack(ImGui::GetCurrentWindow());
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 p1(pos.x + side, pos.y + side);
-    bool clicked = ImGui::InvisibleButton("##close", ImVec2(side, side));
+    bool clicked = ImGui::InvisibleButton("##button", ImVec2(side, side));
     bool hovered = ImGui::IsItemHovered();
     dl->AddRectFilled(pos, p1, toImCol(theme.bgPaint.getColor()), 2.5f);
     if (hovered) dl->AddRectFilled(pos, p1, toImCol(theme.tcDel.getColor(), 0.12f), 2.5f);
     const ImU32 glyph = toImCol(theme.tcDel.getColor());
     const ImVec2 c(pos.x + side * 0.5f, pos.y + side * 0.5f);
-    const float arm = side * 0.18f;
-    strokeGlyphLine(dl, ImVec2(c.x - arm, c.y - arm), ImVec2(c.x + arm, c.y + arm), glyph, 1.5f);
-    strokeGlyphLine(dl, ImVec2(c.x + arm, c.y - arm), ImVec2(c.x - arm, c.y + arm), glyph, 1.5f);
+    if (eye) {
+        strokeEyeGlyph(dl, c, side * 0.28f, glyph, 1.5f, false);
+    } else {
+        const float arm = side * 0.18f;
+        strokeGlyphLine(dl, ImVec2(c.x - arm, c.y - arm), ImVec2(c.x + arm, c.y + arm), glyph, 1.5f);
+        strokeGlyphLine(dl, ImVec2(c.x + arm, c.y - arm), ImVec2(c.x - arm, c.y + arm), glyph, 1.5f);
+    }
     if (hovered) ImGui::SetTooltip("%s", tooltip);
     ImGui::End();
     ImGui::PopStyleVar(3);
     return clicked;
 }
 
-// True when the pointer is over a label or the close pill to its right
-static bool overLabelOrClose(float sx, float sy, float sw, float sh) {
+// True when the pointer is over a label or the close and hide pills to its right
+static bool overLabelOrButtons(float sx, float sy, float sw, float sh) {
     if (pointerOverOtherWindow()) return false;
     const ImVec2 m = ImGui::GetIO().MousePos;
-    return m.x >= sx && m.x <= sx + sw + 2.0f + sh && m.y >= sy && m.y <= sy + sh;
+    return m.x >= sx && m.x <= sx + sw + 2 * (2.0f + sh) && m.y >= sy && m.y <= sy + sh;
+}
+
+// Close then hide pills, the first at pos
+struct LabelButtons { bool close, hide; };
+static LabelButtons drawLabelButtons(Manager::GwPlot* plot, const char* kind, int index, ImVec2 pos, float side) {
+    char id[64];
+    std::snprintf(id, sizeof(id), "##datalabel_close_%s%d", kind, index);
+    const bool isBam = std::strcmp(kind, "bam") == 0;
+    LabelButtons hit{};
+    hit.close = drawLabelButton(plot, id, pos, side, isBam ? "Close file" : "Close track", false);
+    std::snprintf(id, sizeof(id), "##datalabel_hide_%s%d", kind, index);
+    hit.hide = drawLabelButton(plot, id, ImVec2(pos.x + side + 2.0f, pos.y), side,
+                               "Hide. Show it again from View > Hide", true);
+    return hit;
 }
 
 void drawImGuiDataLabels(Manager::GwPlot* plot,
@@ -77,8 +95,14 @@ void drawImGuiDataLabels(Manager::GwPlot* plot,
     static char editBuf[256] = {};
     if (!labels) editingIndex = -1;
 
-    static std::string confirmName;  // track awaiting close confirmation
-    static int confirmIdx = -1;
+    static std::string confirmName;  // file or track awaiting close confirmation
+    static std::string confirmCommand;
+    static bool confirmBam = false;
+    auto askClose = [&](bool isBam, int index, const std::string& name) {
+        confirmName = name;
+        confirmBam = isBam;
+        confirmCommand = std::string(isBam ? "rm bam" : "rm track") + std::to_string(index);
+    };
 
     ImGuiWindowFlags flags =
         ImGuiWindowFlags_NoDecoration |
@@ -99,14 +123,14 @@ void drawImGuiDataLabels(Manager::GwPlot* plot,
     );
 
     int labelIdx = 0;
-    std::string pendingClose;  // run after all label windows are drawn
+    std::string pending;  // run after all label windows are drawn
 
     // ---------------------------------------------------------------------
     // BAM labels (only regionIdx == 0 collections)
     // ---------------------------------------------------------------------
 
     for (auto& cl : plot->collections) {
-        if (cl.regionIdx != 0) continue;
+        if (cl.regionIdx != 0 || cl.bamIdx < 0) continue;
 
         if (cl.name.empty() && labels) {
             labelIdx++;
@@ -144,10 +168,10 @@ void drawImGuiDataLabels(Manager::GwPlot* plot,
 
         char winLabel[64];
         if (!labels) {
-            if (overLabelOrClose(sx, sy, std::max(0.0f, sw - sh - 2.0f), sh)) {
-                std::snprintf(winLabel, sizeof(winLabel), "##datalabel_close_bam%d", labelIdx);
-                if (drawLabelCloseButton(plot, winLabel, ImVec2(sx, sy), sh, "Close file"))
-                    pendingClose = "rm bam" + std::to_string(cl.bamIdx);
+            if (overLabelOrButtons(sx, sy, std::max(0.0f, sw - 2 * (2.0f + sh)), sh)) {
+                const LabelButtons hit = drawLabelButtons(plot, "bam", cl.bamIdx, ImVec2(sx, sy), sh);
+                if (hit.close) askClose(true, cl.bamIdx, plot->bamLabel(cl.bamIdx));
+                if (hit.hide) pending = "hide bam" + std::to_string(cl.bamIdx);
             }
             labelIdx++;
             continue;
@@ -229,10 +253,10 @@ void drawImGuiDataLabels(Manager::GwPlot* plot,
             ImGui::End();
             ImGui::PopStyleVar();
 
-            if (overLabelOrClose(sx, sy, sw, sh)) {
-                std::snprintf(winLabel, sizeof(winLabel), "##datalabel_close_bam%d", labelIdx);
-                if (drawLabelCloseButton(plot, winLabel, ImVec2(sx + sw + 2.0f, sy), sh, "Close file"))
-                    pendingClose = "rm bam" + std::to_string(cl.bamIdx);
+            if (overLabelOrButtons(sx, sy, sw, sh)) {
+                const LabelButtons hit = drawLabelButtons(plot, "bam", cl.bamIdx, ImVec2(sx + sw + 2.0f, sy), sh);
+                if (hit.close) askClose(true, cl.bamIdx, plot->bamLabel(cl.bamIdx));
+                if (hit.hide) pending = "hide bam" + std::to_string(cl.bamIdx);
             }
         }
 
@@ -250,6 +274,7 @@ void drawImGuiDataLabels(Manager::GwPlot* plot,
 
     for (size_t ti = 0; ti < plot->tracks.size(); ++ti) {
         auto& trk = plot->tracks[ti];
+        if (trk.px_height <= 0) continue;  // hidden
 
         int thisIdx = nbams + static_cast<int>(ti);
 
@@ -265,17 +290,16 @@ void drawImGuiDataLabels(Manager::GwPlot* plot,
         float sw = lw / ms;
         float sh = lh / ms;
 
+        auto trackButtons = [&](ImVec2 pos) {
+            const LabelButtons hit = drawLabelButtons(plot, "trk", (int)ti, pos, sh);
+            if (hit.close)
+                askClose(false, (int)ti, trk.name.empty() ? std::filesystem::path(trk.path).filename().string() : trk.name);
+            if (hit.hide) pending = "hide track" + std::to_string(ti);
+        };
+
         char winLabel[64];
         if (!labels) {
-            if (overLabelOrClose(sx, sy, std::max(0.0f, sw - sh - 2.0f), sh)) {
-                std::snprintf(winLabel, sizeof(winLabel), "##datalabel_close_trk%zu", ti);
-                if (drawLabelCloseButton(plot, winLabel, ImVec2(sx, sy), sh, "Close track")) {
-                    confirmName = trk.name.empty()
-                        ? std::filesystem::path(trk.path).filename().string()
-                        : trk.name;
-                    confirmIdx = (int)ti;
-                }
-            }
+            if (overLabelOrButtons(sx, sy, std::max(0.0f, sw - 2 * (2.0f + sh)), sh)) trackButtons(ImVec2(sx, sy));
             trackY += trk.px_height;
             continue;
         }
@@ -354,15 +378,7 @@ void drawImGuiDataLabels(Manager::GwPlot* plot,
             ImGui::End();
             ImGui::PopStyleVar();
 
-            if (overLabelOrClose(sx, sy, sw, sh)) {
-                std::snprintf(winLabel, sizeof(winLabel), "##datalabel_close_trk%zu", ti);
-                if (drawLabelCloseButton(plot, winLabel, ImVec2(sx + sw + 2.0f, sy), sh, "Close track")) {
-                    confirmName = trk.name.empty()
-                        ? std::filesystem::path(trk.path).filename().string()
-                        : trk.name;
-                    confirmIdx = (int)ti;
-                }
-            }
+            if (overLabelOrButtons(sx, sy, sw, sh)) trackButtons(ImVec2(sx + sw + 2.0f, sy));
         }
 
         // "GT: sample" labels of a VCF/BCF track's genotype rows: same box as drawTrackGenotypes()
@@ -427,13 +443,13 @@ void drawImGuiDataLabels(Manager::GwPlot* plot,
         trackY += trk.px_height;
     }
 
-    if (confirmItemClose("Close track?", "the track", confirmName, redraw) && confirmIdx >= 0) {
-        pendingClose = "rm track" + std::to_string(confirmIdx);
-        confirmIdx = -1;
+    if (confirmItemClose(confirmBam ? "Close file?" : "Close track?", confirmBam ? "the file" : "the track",
+                         confirmName, redraw)) {
+        pending = confirmCommand;
     }
 
-    if (!pendingClose.empty()) {
-        execCommand(plot, pendingClose, redraw);
+    if (!pending.empty()) {
+        execCommand(plot, pending, redraw);
         editingIndex = -1;
     }
 }

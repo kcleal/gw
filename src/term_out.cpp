@@ -49,9 +49,10 @@ namespace Term {
         out << termcolor::green << "font-size        number          " << termcolor::reset << "Set the font size of labels and the ruler e.g. 'font-size 20'\n";
         out << termcolor::green << "grid             width x height  " << termcolor::reset << "Set the grid size for --variant images 'grid 8x8' \n";
         out << termcolor::green << "header           names?          " << termcolor::reset << "Prints the header of the current bam to terminal\n";
+        out << termcolor::green << "hide             bam0/track0     " << termcolor::reset << "Hide alignment files or tracks without closing them\n                                 e.g. 'hide bam1 track0'. Use 'hide' alone to list them\n";
         out << termcolor::green << "ideogram         assembly/file?  " << termcolor::reset << "Show chromosome bands e.g. 'ideogram hg38', 'ideogram auto',\n                                 'ideogram off'. Use 'ideogram' alone to list them\n";
         out << termcolor::green << "indel-length     int             " << termcolor::reset << "Label indels >= length\n";
-        out << termcolor::green << "insertions, ins                  " << termcolor::reset << "Toggle insertions\n";
+        out << termcolor::green << "indels, ins                      " << termcolor::reset << "Toggle small indels\n";
         out << termcolor::green << "introns          bam_index?      " << termcolor::reset << "Toggle splice-junction track for a BAM e.g. 'introns 0'\n";
         out << termcolor::green << "label                            " << termcolor::reset << "Toggle data labels\n";
         out << termcolor::green << "line                             " << termcolor::reset << "Toggle mouse position vertical line\n";
@@ -64,6 +65,7 @@ namespace Term {
         out << termcolor::green << "name             bam0/track0 text" << termcolor::reset << "Name a file's data label e.g. 'name bam1 Father'.\n                                 Use 'name' alone to list the current names\n";
         out << termcolor::green << "online                           " << termcolor::reset << "Show links to online genome browsers\n";
         out << termcolor::green << "quit, q          -               " << termcolor::reset << "Quit GW\n";
+        out << termcolor::green << "redo                             " << termcolor::reset << "Redo the last undone change\n";
         out << termcolor::green << "refresh, r       -               " << termcolor::reset << "Refresh and re-draw the window\n";
         out << termcolor::green << "remove, rm       index           " << termcolor::reset << "Remove a region by index e.g. 'rm 1'. To remove a bam \n                                 use the bam index 'rm bam1', or track 'rm track1'\n";
         out << termcolor::green << "roi              region? name?   " << termcolor::reset << "Add a region of interest\n";
@@ -83,6 +85,8 @@ namespace Term {
         out << termcolor::green << "tlen-y                           " << termcolor::reset << "Toggle --tlen-y option\n";
         out << termcolor::green << "track-height     target? number? " << termcolor::reset << "Resize one track or the alignment panel. Use\n                                 'track-height' alone to list current heights\n";
         out << termcolor::green << "track-labels     track? fields?  " << termcolor::reset << "Choose the fields shown as feature labels on a track e.g.\n                                 'track-labels 0 INFO:SVTYPE,INFO:SVLEN', or 'auto' to reset\n";
+        out << termcolor::green << "undo                             " << termcolor::reset << "Undo the last change to the view, display, filters or layout\n";
+        out << termcolor::green << "unhide           bam0/track0/all " << termcolor::reset << "Show hidden files or tracks e.g. 'unhide bam1', 'unhide all'\n";
         out << termcolor::green << "var, v           vcf_column?     " << termcolor::reset << "Print variant information e.g. 'var', 'var info',\n                                 or a list of columns 'var pos qual format.SU'\n";
         out << termcolor::green << "ylim             number          " << termcolor::reset << "The maximum y-limit for the image e.g. 'ylim 100'\n";
         out << termcolor::green << "min-junction-reads  number       " << termcolor::reset << "The minimum support for junction/intron drawing e.g. 'min-junction-reads 10'\n";
@@ -103,6 +107,7 @@ namespace Term {
         out << "cycle link mode      " << termcolor::bright_yellow; Term::printKeyFromValue(opts.cycle_link_mode, out); out << "\n" << termcolor::reset;
         out << "find all alignments  " << termcolor::bright_yellow; Term::printKeyFromValue(opts.find_alignments, out); out << "\n" << termcolor::reset;
         out << "repeat last command  " << termcolor::bright_yellow; out << "CTRL + "; Term::printKeyFromValue(opts.repeat_command, out); out << "\n" << termcolor::reset;
+        out << "undo / redo          " << termcolor::bright_yellow; out << "CTRL/CMD + Z / CTRL/CMD + SHIFT + Z" << "\n" << termcolor::reset;
         out << "resize window        " << termcolor::bright_yellow; out << "SHIFT + ARROW_KEY" << "\n" << termcolor::reset;
         out << "switch viewing mode  " << termcolor::bright_yellow; out << "TAB" << "\n" << termcolor::reset;
         out << "next/previous variant " << termcolor::bright_yellow; out << "CTRL + LEFT/RIGHT" << "\n" << termcolor::reset;
@@ -156,6 +161,8 @@ namespace Term {
                    "          fcMarkers      - face-colour of markers\n"
                    "          fc5mc          - face-colour of 5-Methylcytosine\n"
                    "          fc5hmc         - face-colour of 5-Hydroxymethylcytosine\n"
+                   "          fcOther        - face-colour of other base modifications\n"
+                   "          fcUnmod        - face-colour of bases called as unmodified\n"
                    "          ecMateUnmapped - edge-colour mate unmapped reads\n"
                    "          ecSplit        - edge-colour split reads\n"
                    "          ecSelected     - edge-colour selected reads\n"
@@ -258,10 +265,29 @@ namespace Term {
         } else if (s == "header") {
             out << "    Prints the header of the current selected bam to the terminal.\n"
                    "    Using 'header names' will only print the SQ lines of the header\n\n";
+        } else if (s == "hide" || s == "unhide") {
+            out << "    Hide or show alignment files and tracks.\n"
+                   "        Hidden files and tracks stay open, but take no space in the view. Reads of hidden\n"
+                   "        files are not loaded. A splice-junction track is hidden along with its bam.\n"
+                   "        Use 'hide' alone to list what is hidden, and 'name' to list indexes.\n"
+                   "    Examples:\n"
+                   "        'hide bam0'           # hide the first bam\n"
+                   "        'hide bam1 track0'    # several can be given\n"
+                   "        'unhide track0'\n"
+                   "        'unhide all'\n\n";
+        } else if (s == "undo" || s == "redo") {
+            out << "    Undo the last change, or redo the last change that was undone.\n"
+                   "        Covers the view, display options, filters, sorting, markers, regions of interest,\n"
+                   "        opening and closing alignment files and tracks, and their order, names, heights and\n"
+                   "        hiding. Panning, zooming and dragging are not recorded, except for a jump made on the chromosome at the bottom\n"
+                   "        of the window or a selection on the scale bar.\n"
+                   "        Variant files, colours, labels and the Settings dialog can not be undone.\n\n";
         } else if (s == "indel-length") {
             out << "    Set the minimum indel-length.\n        Indels (gaps in alignments) will be labelled with text if they have length >= 'indel-length'\n    Examples:\n        'indel-length 30'\n\n";
-        } else if (s == "insertions" || s == "ins") {
-            out << "    Toggle insertions.\n        Insertions smaller than 'indel-length' are turned on or off.\n\n";
+        } else if (s == "indels" || s == "insertions" || s == "ins") {
+            out << "    Toggle small indels.\n        Insertions, and the cuts that mark deletions too small to show as a gap, are\n"
+                   "        turned on or off. Indels of 'indel-length' or longer are always shown. 'insertions'\n"
+                   "        and 'ins' do the same.\n\n";
         } else if (s == "introns") {
             out << "    Toggle a splice-junction (intron) track for a BAM.\n"
                    "        Extracts N-op CIGAR segments from alignments in view. Donor and\n"

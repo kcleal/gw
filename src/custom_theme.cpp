@@ -51,6 +51,7 @@ namespace Themes {
             {"METHYLATED_C", "Methylated c", "Base modifications", GwPaint::fc5mc},
             {"HYDROXYMETHYLATED_C", "Hydroxymethylated c", "Base modifications", GwPaint::fc5hmc},
             {"OTHER_MODIFICATION", "Other modification", "Base modifications", GwPaint::fcOther},
+            {"UNMODIFIED_BASE", "Unmodified base", "Base modifications", GwPaint::fcUnmod},
             {"LINE_GAP", "Line gap", "Lines and highlights", GwPaint::lcGap},
             {"CODON_START", "Codon start", "Translation", GwPaint::fcCodonStart},
             {"CODON_STOP", "Codon stop", "Translation", GwPaint::fcCodonStop},

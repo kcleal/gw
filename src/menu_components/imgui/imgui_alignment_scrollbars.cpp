@@ -40,6 +40,7 @@ void drawImGuiTrackSeparators(Manager::GwPlot* plot) {
     const float scale=std::max(1.f,plot->monitorScale);
     auto& io=ImGui::GetIO();
     for (size_t i=0;i<plot->remoteTracks.size();++i) {
+        if (plot->remoteTracks[i].height<=0) continue;  // hidden
         auto& drag=drags[i];
         const float top=plot->remoteTracks[i].top/scale;
         ImGui::SetNextWindowPos(ImVec2(0,top-4),ImGuiCond_Always);

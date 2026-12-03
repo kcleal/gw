@@ -14,6 +14,11 @@ Navigation, Tracks, Thresholds and Keymap — apply changes immediately and save
 status message at the bottom reports any save failure. The one exception is `dimensions`, the
 starting window size, which is used the next time GW starts.
 
+You don't need to press `Enter`. Numbers and most text apply as you type. Paths, keys, label
+choices, the label field and track label rules apply when you leave the field: tap or click
+elsewhere, press `Tab`, switch tab, or close Settings. Clearing a number field leaves its
+setting unchanged.
+
 ![The Settings dialog]({{ site.baseurl }}/assets/images/v2/settings.png)
 
 The config file is `.gw.ini`, usually in your home directory or under `~/.config`. You can edit

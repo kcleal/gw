@@ -1192,6 +1192,7 @@ namespace Manager {
 
     // read tracks and data from session, other options already read IniOptions::getOptionsFromSessionIni
     void GwPlot::loadSession() {
+        if (undo) undo->clear();
         mINI::INIFile file(opts.session_file);
         file.read(opts.seshIni);
         if (!opts.seshIni.has("data") || !opts.seshIni.has("show")) {
@@ -1263,9 +1264,11 @@ namespace Manager {
         filters.clear();
         variantTracks.clear();
         bams.clear();
+        hiddenBams.clear();
         headers.clear();
         indexes.clear();
         collections.clear();
+        std::vector<std::string> bamKeys;
         std::vector<std::string> trackKeys;  // the [data] key each opened track came from
         for (const auto &item: opts.seshIni["data"]) {
             if (Utils::startsWith(item.first, "ideogram") || Utils::startsWith(item.first, "genome")) {
@@ -1278,6 +1281,7 @@ namespace Manager {
             }
             if (Utils::startsWith(item.first, "bam")) {
                 bam_paths.push_back(item.second);
+                bamKeys.push_back(item.first);
             } else if (Utils::startsWith(item.first, "track")) {
                 tracks.emplace_back(HGW::GwTrack());
                 tracks.back().track_label_parser_rules = opts.track_label_parser_rules;
@@ -1317,7 +1321,10 @@ namespace Manager {
 
         auto sessionBams = bam_paths;
         bam_paths.clear();
-        for (auto &fn: sessionBams) addBam(fn);
+        for (size_t i = 0; i < sessionBams.size(); ++i) {
+            if (addBam(sessionBams[i]) && opts.seshIni["show"].has("bam_hidden" + bamKeys[i].substr(3)))
+                hiddenBams.insert(headers.back());
+        }
         if (opts.seshIni.has("commands")) {
             for (auto &item: opts.seshIni["commands"]) {
                 inputText = item.second;
@@ -1330,8 +1337,9 @@ namespace Manager {
             if (!show.has(key)) return fallback;
             try { return std::stoi(show[key]); } catch (...) { return fallback; }
         };
-        // Track heights, saved as track_heightN beside the trackN data key
+        // Hidden tracks, and track heights, saved as track_heightN beside the trackN data key
         for (size_t i = 0; i < tracks.size() && i < trackKeys.size(); ++i) {
+            tracks[i].hidden = show.has("track_hidden" + trackKeys[i].substr(5));
             const std::string key = "track_height" + trackKeys[i].substr(5);
             if (!show.has(key)) continue;
             try {
@@ -1388,8 +1396,12 @@ namespace Manager {
                     extraShow.emplace_back("track_height" + std::to_string(track_paths.size()),
                                            std::to_string(item.height_fraction));
                 }
+                if (item.hidden) extraShow.emplace_back("track_hidden" + std::to_string(track_paths.size()), "1");
                 track_paths.push_back(item.path);
             }
+        }
+        for (int i = 0; i < (int)bam_paths.size(); ++i) {
+            if (bamHidden(i)) extraShow.emplace_back("bam_hidden" + std::to_string(i), "1");
         }
         const Show shownMode = (mode == Show::SETTINGS) ? last_mode : mode;
         if (!variantTracks.empty() && variantFileSelection >= 0 && variantFileSelection < (int)variantTracks.size()) {
@@ -1443,6 +1455,9 @@ namespace Manager {
                 commandProcessed();
             }
         }
+
+        // Changes made from here on can be undone. Nothing is recorded until the first one
+        if (!remoteCommand) undo = std::make_shared<Undo::History>(this);
 
         if (mode == Show::SINGLE) {
             printRegionInfo();
@@ -1894,11 +1909,14 @@ namespace Manager {
             cl.sortLevels.clear();
             cl.resetDrawState();
         }
-        if (collections.size() != bams.size() * regions.size()) {
-            collections.resize(bams.size() * regions.size());
+        const int shownBams = visibleBams();
+        if (collections.size() != shownBams * regions.size()) {
+            collections.resize(shownBams * regions.size());
         }
 
-        for (int i = 0; i < (int) bams.size(); ++i) {
+        for (int i = 0, slot = -1; i < (int) bams.size(); ++i) {
+            if (bamHidden(i)) continue;
+            ++slot;
             htsFile *b = bams[i];
             sam_hdr_t *hdr_ptr = headers[i];
             hts_idx_t *index = indexes[i];
@@ -1907,6 +1925,7 @@ namespace Manager {
                 Utils::Region * reg = &regions[j];
 
                 collections[idx].bamIdx = i;
+                collections[idx].slot = slot;
                 collections[idx].name = bamLabel(i);  // slots move when panes change
                 collections[idx].regionIdx = j;
                 collections[idx].region = &regions[j];
@@ -1940,15 +1959,76 @@ namespace Manager {
             }
         }
 
-        if (bams.empty()) {
+        if (shownBams == 0) {
             collections.resize(regions.size());
             for (int j = 0; j < (int) regions.size(); ++j) {
                 collections[idx].bamIdx = -1;
+                collections[idx].slot = 0;
+                collections[idx].name.clear();
                 collections[idx].regionIdx = j;
                 collections[idx].region = &regions[j];
                 idx += 1;
             }
         }
+    }
+
+    bool GwPlot::bamHidden(int bamIdx) const {
+        return bamIdx >= 0 && bamIdx < (int)headers.size() && hiddenBams.count(headers[bamIdx]) > 0;
+    }
+
+    int GwPlot::visibleBams() const {
+        return (int)bams.size() - (int)hiddenBams.size();
+    }
+
+    bool GwPlot::trackHidden(const HGW::GwTrack &trk) const {
+        return trk.hidden || (trk.kind == HGW::FType::INTRON && bamHidden(trk.bamIndex));
+    }
+
+    void GwPlot::refreshHidden() {
+        tracksLayoutDirty = true;
+        clickedIdx = -1;  // an index into collections
+        clearZoomCache();  // holds collections laid out as before
+        for (auto &cl : collections) cl.resetDrawState();
+        imageCache.clear();
+        imageCacheQueue.clear();
+        processed = false;
+        redraw = true;
+    }
+
+    void GwPlot::setBamHidden(int bamIdx, bool hide) {
+        if (bamIdx < 0 || bamIdx >= (int)bams.size() || hide == bamHidden(bamIdx)) return;
+        // Only this file's collections come and go; the others keep their scroll position
+        auto removeCollections = [this](int idx) {
+            for (auto &cl : collections) {
+                if (cl.bamIdx == idx) cl.clear();
+            }
+            collections.erase(std::remove_if(collections.begin(), collections.end(),
+                                             [idx](const Segs::ReadCollection &cl) { return cl.bamIdx == idx; }),
+                              collections.end());
+        };
+        removeCollections(-1);  // placeholders, drawn when there are no alignments to show
+        if (hide) {
+            hiddenBams.insert(headers[bamIdx]);
+            removeCollections(bamIdx);
+        } else {
+            hiddenBams.erase(headers[bamIdx]);
+            auto it = std::find_if(collections.begin(), collections.end(),
+                                   [bamIdx](const Segs::ReadCollection &cl) { return cl.bamIdx > bamIdx; });
+            std::vector<Segs::ReadCollection> added(regions.size());
+            for (size_t j = 0; j < regions.size(); ++j) {
+                added[j].bamIdx = bamIdx;
+                added[j].regionIdx = (int)j;
+                added[j].region = &regions[j];
+            }
+            collections.insert(it, std::make_move_iterator(added.begin()), std::make_move_iterator(added.end()));
+        }
+        refreshHidden();
+    }
+
+    void GwPlot::setTrackHidden(int trackIdx, bool hide) {
+        if (trackIdx < 0 || trackIdx >= (int)tracks.size() || tracks[trackIdx].hidden == hide) return;
+        tracks[trackIdx].hidden = hide;
+        refreshHidden();
     }
 
     void GwPlot::resetCollectionRegionPtrs() {
@@ -2039,14 +2119,19 @@ namespace Manager {
     // called when one of the cached inputs changed, so this must always recompute from
     // scratch (never scale px_height in place) to keep the clamp from compounding.
     void GwPlot::computeTrackHeights(float availableHeight) {
-        float nbams = (float)bams.size();
-        float nTracks = (float)tracks.size();
-        if (tracks.empty()) {
+        float nbams = (float)visibleBams();
+        float nTracks = 0;
+        for (auto &item : tracks) {
+            item.px_height = 0;
+            if (!trackHidden(item)) ++nTracks;
+        }
+        if (nTracks == 0) {
             totalTabixY = 0;
         } else {
             // Each track gets its own height
             double fracSum = 0;
             for (auto &item : tracks) {
+                if (trackHidden(item)) continue;
                 fracSum += trackFraction(item);
             }
             // With no alignments the tracks are the whole view: treat the fractions as
@@ -2056,6 +2141,7 @@ namespace Manager {
             const bool fill = (nbams == 0);
             totalTabixY = 0;
             for (auto &item : tracks) {
+                if (trackHidden(item)) continue;
                 double frac = !fill ? trackFraction(item)
                             : (fracSum > 0 ? trackFraction(item) / fracSum : 1.0 / nTracks);
                 item.px_height = (float)(availableHeight * frac);
@@ -2076,7 +2162,7 @@ namespace Manager {
         // Refresh the cache here
         tracksLayoutDirty     = false;
         cachedAvailableHeight = availableHeight;
-        cachedNbams           = bams.size();
+        cachedNbams           = (size_t)nbams;
         cachedNTracks         = tracks.size();
         cachedTabTrackHeight  = opts.tab_track_height;
         cachedMonitorScale    = monitorScale;
@@ -2109,16 +2195,21 @@ namespace Manager {
         float availableWidth = (float)drawingWidth();
 
         // Calculate track heights when flagged or when values change from cache
-        float nbams = (float)bams.size();
+        float nbams = (float)visibleBams();
         if (tracksLayoutDirty
                 || availableHeight       != cachedAvailableHeight
-                || bams.size()           != cachedNbams
+                || (size_t)nbams         != cachedNbams
                 || tracks.size()         != cachedNTracks
                 || opts.tab_track_height != cachedTabTrackHeight
                 || monitorScale          != cachedMonitorScale) {
             computeTrackHeights(availableHeight);
         }
         availableHeight -= totalTabixY;
+        // Room below each line between alignment files, so neighbouring files don't run together
+        bamGap = (nbams > 1) ? gap : 0;
+        if (nbams > 1) {
+            availableHeight -= bamGap * (nbams - 1);
+        }
         if (nbams == 0) {
             covY = 0;
             totalCovY = 0;
@@ -2196,7 +2287,7 @@ namespace Manager {
         for (auto &cl: collections) {
             cl.xScaling = (float)((regionWidth - gap - gap) / ((double)(cl.region->end - cl.region->start)));
             cl.xOffset = (regionWidth * (float)cl.regionIdx) + gap;
-            cl.yOffset = (float)cl.bamIdx * bamHeight + covY + refSpace + ((totalCovY == 0) ? fonts.overlayHeight: 0);
+            cl.yOffset = (float)cl.slot * (bamHeight + bamGap) + covY + refSpace + ((totalCovY == 0) ? fonts.overlayHeight: 0);
             cl.yPixels = trackY + covY;
             cl.xPixels = regionWidth;
 
@@ -2213,19 +2304,12 @@ namespace Manager {
 
         minGapSize = (uint32_t)(drawingWidth() * 0.005);
         if (opts.parse_mods) {
-            float sw = std::fmin(pH * 0.333, 6 * monitorScale);
-            for (size_t i=0; i < 4; ++i) {
-                opts.theme.ModPaints[0][i].setStrokeWidth(sw);
-                opts.theme.ModPaints[0][i].setStrokeWidth(sw);
-                opts.theme.ModPaints[0][i].setStrokeWidth(sw);
-
-                opts.theme.ModPaints[1][i].setStrokeWidth(sw);
-                opts.theme.ModPaints[1][i].setStrokeWidth(sw);
-                opts.theme.ModPaints[1][i].setStrokeWidth(sw);
-
-                opts.theme.ModPaints[2][i].setStrokeWidth(sw);
-                opts.theme.ModPaints[2][i].setStrokeWidth(sw);
-                opts.theme.ModPaints[2][i].setStrokeWidth(sw);
+            // Dots scale with the row height, but stay big enough to see when rows are thin
+            float sw = std::fmax(std::fmin(pH * 0.333f, 6 * monitorScale), 2.5f * monitorScale);
+            for (auto &row : opts.theme.ModPaints) {
+                for (auto &paint : row) {
+                    paint.setStrokeWidth(sw);
+                }
             }
         }
         opts.theme.lcSelectedBase.setStrokeWidth(1.5f * monitorScale);
@@ -2261,7 +2345,8 @@ namespace Manager {
         canvasR->drawPaint(opts.theme.bgPaint);
 
         frameId += 1;
-        if (bams.empty() && !regions.empty()) {
+        const int shownBams = visibleBams();
+        if (shownBams == 0 && !regions.empty()) {
             canvasR->drawPaint(opts.theme.bgPaint);
             setScaling();
             if (!regions.empty()) {
@@ -2277,11 +2362,11 @@ namespace Manager {
                 Drawing::drawFrameImage(canvasR, imageCacheQueue.back().second);
                 // When coverage is off, cl.yOffset is shifted down by overlayHeight; extend
                 // the top clear to cover that gap so ghost coverage bars don't linger.
-                float topH = refSpace + (totalCovY == 0 && !bams.empty() ? fonts.overlayHeight : 0);
+                float topH = refSpace + (totalCovY == 0 && shownBams > 0 ? fonts.overlayHeight : 0);
                 clip.setXYWH(0, 0, drawingWidth(), topH);
                 canvasR->drawRect(clip, opts.theme.bgPaint);
                 // Bottom clear: start exactly where BAM content ends (same formula as topH + bam tracks).
-                float bamBottomY = topH + totalCovY + (trackY * (float)bams.size());
+                float bamBottomY = topH + totalCovY + (trackY * (float)shownBams) + bamGap * (float)std::max(0, shownBams - 1);
                 clip.setXYWH(0, bamBottomY, drawingWidth(), fb_height);
                 canvasR->drawRect(clip, opts.theme.bgPaint);
             }
@@ -2309,7 +2394,7 @@ namespace Manager {
                 }  // else no clip
                 canvasR->drawPaint(opts.theme.bgPaint);
 
-                if (!cl.skipDrawingReads && !bams.empty()) {
+                if (!cl.skipDrawingReads && cl.bamIdx >= 0 && shownBams > 0) {
                     if (cl.regionLen >= opts.low_memory && !force_buffered_reads) {
                         assert (opts.link_op == 0);
                         // low memory mode will be used
@@ -2472,6 +2557,7 @@ namespace Manager {
         ctx.sliderSpace = sliderSpace;
         ctx.commandBarSpace = commandBarSpace;
         ctx.gap = gap;
+        ctx.bamGap = bamGap;
         ctx.monitorScale = monitorScale;
         ctx.trackY = trackY;
         ctx.covY = covY;
@@ -2483,7 +2569,7 @@ namespace Manager {
         ctx.textDrop = textDrop;
         ctx.pH = pH;
         ctx.nRegions = regions.size();
-        ctx.nbams = bams.size();
+        ctx.nbams = visibleBams();
         ctx.nTracks = tracks.size();
         ctx.scale_bar = opts.scale_bar;
         ctx.totalCovY = totalCovY;
@@ -2538,6 +2624,7 @@ namespace Manager {
         }
 
         ImGui::NewFrame();
+        if (undo) undo->beginWidgets();
         if (background) background();
         io.FontGlobalScale = std::max(0.5f, opts.font_size / 14.0f);
 
@@ -2642,6 +2729,8 @@ namespace Manager {
         if (redraw && !redraw_before) {
             processed = false;
         }
+
+        if (undo) undo->endWidgets();
 
         if (input) input(); // Consume wheel deltas before EndFrame clears them.
         ImGui::Render();
@@ -2946,7 +3035,7 @@ namespace Manager {
         currentVarTrack->iterateToIndex(endIdx);
         for (int i=bStart; i<endIdx; ++i) {
             bool c = imageCache.find(i) != imageCache.end();
-            if (!c && i < (int)currentVarTrack->multiRegions.size() && !bams.empty()) {
+            if (!c && i < (int)currentVarTrack->multiRegions.size() && visibleBams() > 0) {
                 int boxIndex = i - bStart;
                 if (boxIndex < (int)bboxes.size()) {
                     auto image = renderVariantTile(i, bboxes[boxIndex]);
@@ -3111,7 +3200,7 @@ namespace Manager {
             }  // else no clip
             canvas->drawPaint(opts.theme.bgPaint);
 
-            if (!cl.skipDrawingReads && !bams.empty()) {
+            if (!cl.skipDrawingReads && cl.bamIdx >= 0 && !bams.empty()) {
 
                 if (cl.regionLen >= opts.low_memory && !force_buffered_reads) {
                     assert (opts.link_op == 0);
@@ -3152,7 +3241,9 @@ namespace Manager {
 
     void GwPlot::runDrawNoBufferOnCanvas(SkCanvas* canvas) {
 //        std::chrono::high_resolution_clock::time_point initial = std::chrono::high_resolution_clock::now();
-        if (bams.empty()) {
+        const int shownBams = visibleBams();
+        if (shownBams == 0) {
+            if (!bams.empty()) runDrawOnCanvas(canvas, false);  // all hidden: tracks only
             return;
         }
         canvas->drawPaint(opts.theme.bgPaint);
@@ -3161,14 +3252,17 @@ namespace Manager {
 
         // This is a subset of processBam function:
         samMaxY = opts.ylim;
-        collections.resize(bams.size() * regions.size());
+        collections.resize(shownBams * regions.size());
         int idx = 0;
-        for (int i=0; i<(int)bams.size(); ++i) {
+        for (int i=0, slot=-1; i<(int)bams.size(); ++i) {
+            if (bamHidden(i)) continue;
+            ++slot;
             for (int j=0; j<(int)regions.size(); ++j) {
                 Utils::Region *reg = &regions[j];
                 Segs::ReadCollection &col = collections[idx];
                 col.skipDrawingCoverage = false;
                 col.bamIdx = i;
+                col.slot = slot;
                 col.name = bamLabel(i);
                 if (!col.levelsStart.empty()) {
                     col.clear();
@@ -3191,10 +3285,10 @@ namespace Manager {
         SkRect clip;
         if (!imageCacheQueue.empty() && collections.size() > 1) {
             Drawing::drawFrameImage(canvas, imageCacheQueue.back().second);
-            float topH = refSpace + (totalCovY == 0 && !bams.empty() ? fonts.overlayHeight : 0);
+            float topH = refSpace + (totalCovY == 0 ? fonts.overlayHeight : 0);
             clip.setXYWH(0, 0, drawingWidth(), topH);
             canvas->drawRect(clip, opts.theme.bgPaint);
-            float bamBottomY = topH + totalCovY + (trackY * (float)bams.size());
+            float bamBottomY = topH + totalCovY + (trackY * (float)shownBams) + bamGap * (float)std::max(0, shownBams - 1);
             clip.setXYWH(0, bamBottomY, drawingWidth(), fb_height);
             canvas->drawRect(clip, opts.theme.bgPaint);
 

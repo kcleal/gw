@@ -851,6 +851,7 @@ namespace Parse {
             }
         }
         for (auto &col: collections) {
+            if (col.bamIdx < 0) continue;  // no file shown
             int tot = 0;
             int paired = 0;
             int proper_pair = 0;

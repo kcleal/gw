@@ -88,6 +88,17 @@ static bool pointerOverOtherWindow() {
 
 // Stroke a glyph line exactly between two points. ImDrawList::AddLine shifts by half
 // a pixel, which pushes small centred glyphs (x, +, -) off centre.
+// Eye outline centred on c; crossed out for something hidden
+static void strokeEyeGlyph(ImDrawList* dl, ImVec2 c, float halfWidth, ImU32 col, float thickness, bool crossed) {
+    const float lift = halfWidth * 1.15f;  // control point height: the lids reach half of this
+    const ImVec2 l(c.x - halfWidth, c.y), r(c.x + halfWidth, c.y);
+    dl->AddBezierQuadratic(l, ImVec2(c.x, c.y - lift), r, col, thickness);
+    dl->AddBezierQuadratic(l, ImVec2(c.x, c.y + lift), r, col, thickness);
+    dl->AddCircleFilled(c, halfWidth * 0.3f, col);
+    if (crossed) dl->AddLine(ImVec2(c.x - halfWidth * 0.8f, c.y + halfWidth * 0.8f),
+                             ImVec2(c.x + halfWidth * 0.8f, c.y - halfWidth * 0.8f), col, thickness);
+}
+
 static void strokeGlyphLine(ImDrawList* dl, ImVec2 a, ImVec2 b, ImU32 col, float thickness) {
     dl->PathLineTo(a);
     dl->PathLineTo(b);

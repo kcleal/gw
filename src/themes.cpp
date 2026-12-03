@@ -132,6 +132,7 @@ namespace Themes {
         fcMarkers.setStrokeWidth(3);
 
         fcOther.setARGB(127, 255, 0, 0);
+        fcUnmod.setARGB(255, 0, 175, 185);  // light themes; dark themes set their own
         fcRoi.setARGB(180, 230, 10, 45);
         fcRoi.setStyle(SkPaint::kStrokeAndFill_Style);
 
@@ -227,6 +228,8 @@ namespace Themes {
         fc5hmc.setStrokeCap(SkPaint::kRound_Cap);
         fcOther.setAntiAlias(true);
         fcOther.setStrokeCap(SkPaint::kRound_Cap);
+        fcUnmod.setAntiAlias(true);
+        fcUnmod.setStrokeCap(SkPaint::kRound_Cap);
         mate_fc0 = mate_fc;
         for (size_t i=0; i < mate_fc.size(); ++i) {
 //            SkPaint p = mate_fc[i];
@@ -280,6 +283,9 @@ namespace Themes {
             ModPaints[2][i] = fcOther;
             ModPaints[2][i].setAlpha(qualityAlpha(GwPaint::fcOther, alph));
 
+            ModPaints[3][i] = fcUnmod;
+            ModPaints[3][i].setAlpha(qualityAlpha(GwPaint::fcUnmod, alph));
+
             alph += 64;
         }
         // Preserve explicit MQ0 colors and opacity after computing defaults.
@@ -312,6 +318,7 @@ namespace Themes {
             case GwPaint::fc5mc: this->fc5mc.setARGB(a, r, g, b); break;
             case GwPaint::fc5hmc: this->fc5hmc.setARGB(a, r, g, b); break;
             case GwPaint::fcOther: this->fcOther.setARGB(a, r, g, b); break;
+            case GwPaint::fcUnmod: this->fcUnmod.setARGB(a, r, g, b); break;
             case GwPaint::fcCoverage: this->fcCoverage.setARGB(a, r, g, b); break;
             case GwPaint::fcTrack: this->fcTrack.setARGB(a, r, g, b); break;
             case GwPaint::fcNormal0: this->fcNormal0.setARGB(a, r, g, b); break;
@@ -374,6 +381,7 @@ namespace Themes {
             case GwPaint::fc5mc: p = this->fc5mc; break;
             case GwPaint::fc5hmc: p = this->fc5hmc; break;
             case GwPaint::fcOther: p = this->fcOther; break;
+            case GwPaint::fcUnmod: p = this->fcUnmod; break;
             case GwPaint::fcCoverage: p = this->fcCoverage; break;
             case GwPaint::fcTrack: p = this->fcTrack; break;
             case GwPaint::fcNormal0: p = this->fcNormal0; break;
@@ -491,6 +499,7 @@ namespace Themes {
         fc5mc.setARGB(227, 30, 176, 230);
 //        fc5hmc.setARGB(127, 52, 255, 96);
         fc5hmc.setARGB(227, 215, 85, 23);
+        fcUnmod.setARGB(227, 235, 235, 235);
         lcJoins.setARGB(255, 142, 142, 142);
         lcLightJoins.setARGB(255, 82, 82, 82);
         lcGTFJoins.setARGB(255, 140, 140, 170);
@@ -542,6 +551,7 @@ namespace Themes {
         fc5mc.setARGB(227, 30, 176, 230);
 //        fc5hmc.setARGB(127, 52, 255, 96);
         fc5hmc.setARGB(227, 215, 85, 23);
+        fcUnmod.setARGB(227, 235, 235, 235);
         lcJoins.setARGB(255, 142, 142, 142);
         lcLightJoins.setARGB(255, 82, 82, 82);
         lcGTFJoins.setARGB(255, 140, 140, 170);
@@ -591,6 +601,7 @@ namespace Themes {
         fcN.setARGB(255, 120, 134, 150);
         fc5mc.setARGB(227, 64, 200, 232);
         fc5hmc.setARGB(227, 242, 134, 58);
+        fcUnmod.setARGB(227, 235, 235, 235);
         lcJoins.setARGB(255, 132, 152, 172);
         lcLightJoins.setARGB(255, 66, 86, 106);
         lcGTFJoins.setARGB(255, 112, 150, 184);
@@ -845,6 +856,16 @@ namespace Themes {
             sub["mods_qual_threshold"] = "50";
             update_ini = true;
         }
+        if (sub.has("mods_unmodified")) {
+            mods_unmodified = sub["mods_unmodified"] == "true";
+        } else {
+            sub["mods_unmodified"] = "false";
+            update_ini = true;
+        }
+        if (sub.has("elide_small_deletions")) {  // briefly an option; small deletions are always marked now
+            sub.remove("elide_small_deletions");
+            update_ini = true;
+        }
         if (sub.has("read_y_gap")) {
             read_y_gap = std::stoi(sub["read_y_gap"]);
         } else {
@@ -1057,6 +1078,9 @@ namespace Themes {
             }
             if (sub.has("mods")) {
                 parse_mods = sub["mods"] == "true";
+            }
+            if (sub.has("mods_unmodified")) {
+                mods_unmodified = sub["mods_unmodified"] == "true";
             }
         }
         if (sesh.has("view_thresholds")) {
@@ -1271,7 +1295,7 @@ namespace Themes {
 
         count = 0;
         size_t last_refresh = 0;
-        std::vector<std::string> keep = {"egdes", "expand-tracks", "soft-clips", "sc", "mm", "mismatches", "ins", "insertions", "mods"};
+        std::vector<std::string> keep = {"egdes", "expand-tracks", "soft-clips", "sc", "mm", "mismatches", "ins", "insertions", "indels", "mods"};
         for (auto& item: commands) {
             for (const auto& k: keep) {
                 if (Utils::startsWith(item, k)) {
@@ -1316,6 +1340,7 @@ namespace Themes {
         sub["font_size"] = std::to_string(font_size);
         sub["track_label_parser_rules"] = track_label_parser_rules;
         sub["mods_qual_threshold"] = std::to_string(mods_qual_threshold);
+        sub["mods_unmodified"] = mods_unmodified ? "true" : "false";
 
         mINI::INIMap<std::string>& vt = seshIni["view_thresholds"];
         vt["soft_clip"] = std::to_string(soft_clip_threshold);

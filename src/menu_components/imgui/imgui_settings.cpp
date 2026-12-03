@@ -8,6 +8,8 @@
 
 #include <sstream>
 #include <iomanip>
+#include <algorithm>
+#include <cctype>
 
 namespace Menu {
 
@@ -42,6 +44,7 @@ static const char* getOptionTooltip(const std::string& key) {
         {"edge_highlights", "Distance (bp) at which edge highlights become visible"},
         {"mods", "Display modified bases"},
         {"mods_qual_threshold", "Threshold for displaying modified bases [0–255]"},
+        {"mods_unmodified", "Experimental: also draw bases called as unmodified, in their own colour"},
         {"translation_code", "NCBI genetic code number for translation (default 1)"},
         {"font", "Font name"},
         {"font_size", "Font size"},
@@ -70,6 +73,143 @@ static const char* getOptionTooltip(const std::string& key) {
 }
 
 // ----------------------------------------------------------------------------
+// Applying typed values
+//
+// Fields apply without Enter: cheap options apply on every edit; options with
+// costly or disruptive effects (paths, keys, label reloads, window size) apply
+// when the field loses focus, which covers Enter, Tab, tapping elsewhere,
+// switching tab and closing Settings. The text being typed is kept as a draft
+// until then, so the field does not jump back to the stored value.
+// ----------------------------------------------------------------------------
+struct SettingDraft {
+    std::string key;
+    Themes::MenuTable mt;
+    OptionKind kind;
+    std::string value;
+    int frame;  // last frame its widget was drawn
+};
+static std::unordered_map<std::string, SettingDraft> settingDrafts;
+
+static std::string draftId(Themes::MenuTable mt, const std::string& key) {
+    return getMenuKey(mt) + "/" + key;
+}
+
+static bool isDigits(const std::string& v) {
+    return !v.empty() && std::all_of(v.begin(), v.end(), [](unsigned char c) { return std::isdigit(c); });
+}
+
+// Whether a value may be applied while it is still being typed
+static bool applyWhileTyping(const std::string& key, OptionKind kind, const std::string& value) {
+    switch (kind) {
+        case Int:
+            if (!isDigits(value) || value.size() > 9) return false;
+            return key != "font_size" || std::stoi(value) >= 6;  // skip "1" on the way to "14"
+        case Float:
+            return true;
+        case IntByInt: {
+            if (key != "number") return false;  // dimensions take effect at the next start
+            try {
+                std::string v = value;
+                Utils::Dims d = Utils::parseDimensions(v);
+                return d.x > 0 && d.y > 0 && d.x <= 50 && d.y <= 50;
+            } catch (...) { return false; }
+        }
+        case String:
+            return key != "labels" && key != "parse_label" && key != "track_label_parser_rules";
+        default:  // Path, KeyboardKey
+            return false;
+    }
+}
+
+// Store a value and run its side effects
+static void applySettingValue(const std::string& key, Themes::MenuTable mt, OptionKind kind,
+                              const std::string& value, Themes::IniOptions& opts, Manager::GwPlot* plot) {
+    Option opt(key, kind, value, mt);
+    switch (kind) {
+        case Int:
+            if (!isDigits(value)) return;  // an emptied field keeps its stored value
+            applyIntOption(opt, opts);
+            if (key == "font_size" && plot) {
+                plot->fonts.setTypeface(opts.font_str, opts.font_size);
+                plot->fonts.setOverlayHeight(plot->monitorScale);
+            }
+            break;
+        case Float:
+            applyFloatOption(opt, opts);
+            break;
+        case IntByInt:
+            applyIntByIntOption(opt, opts);
+            if (key == "number" && plot) {  // tile grid: lay out again straight away
+                plot->imageCache.clear();
+                plot->imageCacheQueue.clear();
+                plot->processed = false;
+            }
+            break;
+        case KeyboardKey:
+            applyKeyboardKeyOption(opt, opts);
+            break;
+        case Path:
+            applyPathOption(opt, opts);
+            break;
+        default:
+            applyStringOption(opt, opts);
+            if (plot) {
+                if (key == "track_label_parser_rules") plot->reloadPathBackedTracks();
+                if (key == "labels") plot->applyLabelChoices();
+                if (key == "parse_label") plot->applyParseLabel();
+            }
+            break;
+    }
+    if (plot) plot->redraw = true;
+}
+
+// Call straight after the field's widget. Returns true when a value was applied.
+static bool trackSettingEdit(const std::string& key, Themes::MenuTable mt, OptionKind kind,
+                             bool edited, const std::string& typed,
+                             Themes::IniOptions& opts, Manager::GwPlot* plot) {
+    const std::string id = draftId(mt, key);
+    bool applied = false;
+    if (edited) {
+        settingDrafts[id] = {key, mt, kind, typed, ImGui::GetFrameCount()};
+        if (applyWhileTyping(key, kind, typed)) {
+            applySettingValue(key, mt, kind, typed, opts, plot);
+            applied = true;
+        }
+    } else {
+        auto it = settingDrafts.find(id);
+        if (it != settingDrafts.end()) it->second.frame = ImGui::GetFrameCount();
+    }
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+        auto it = settingDrafts.find(id);
+        if (it != settingDrafts.end()) {
+            applySettingValue(key, mt, kind, it->second.value, opts, plot);
+            settingDrafts.erase(it);
+            applied = true;
+        }
+    }
+    return applied;
+}
+
+static const std::string* settingDraft(Themes::MenuTable mt, const std::string& key) {
+    auto it = settingDrafts.find(draftId(mt, key));
+    return it == settingDrafts.end() ? nullptr : &it->second.value;
+}
+
+// Apply drafts whose field is no longer drawn (tab switched, window closed)
+static void commitSettingDrafts(Themes::IniOptions& opts, Manager::GwPlot* plot, bool all) {
+    const int frame = ImGui::GetFrameCount();
+    for (auto it = settingDrafts.begin(); it != settingDrafts.end();) {
+        if (all || it->second.frame != frame) {
+            const SettingDraft d = it->second;
+            it = settingDrafts.erase(it);
+            applySettingValue(d.key, d.mt, d.kind, d.value, opts, plot);
+        } else {
+            ++it;
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
 // Render a single ini key/value widget
 // ----------------------------------------------------------------------------
 static bool renderIniWidget(
@@ -82,6 +222,8 @@ static bool renderIniWidget(
     std::string section = getMenuKey(mt);
     std::string val = opts.myIni[section][key];
     Option opt = optionFromStr(const_cast<std::string&>(key), mt, val);
+    const std::string* draft = settingDraft(mt, key);
+    const std::string shown = draft ? *draft : val;
 
     bool changed = false;
     ImGui::PushID(key.c_str());
@@ -91,6 +233,11 @@ static bool renderIniWidget(
         if (ImGui::Checkbox(key.c_str(), &b)) {
             opt.value = b ? "true" : "false";
             applyBoolOption(opt, opts);
+            if (plot && (key == "mods_unmodified")) {
+                plot->processed = false;  // reads are drawn again, not just the cached image
+                plot->imageCache.clear();
+                plot->imageCacheQueue.clear();
+            }
             changed = true;
         }
 
@@ -132,67 +279,27 @@ static bool renderIniWidget(
 
     } else if (opt.kind == Int) {
         int v = 0;
-        try { v = std::stoi(val); } catch (...) {}
+        try { v = std::stoi(shown); } catch (...) {}
         ImGui::SetNextItemWidth(130.f);
-        if (ImGui::InputInt(key.c_str(), &v, 1, 10, ImGuiInputTextFlags_EnterReturnsTrue)) {
-            opt.value = std::to_string(v);
-            applyIntOption(opt, opts);
-            if (key == "font_size" && plot) {
-                plot->fonts.setTypeface(opts.font_str, opts.font_size);
-                plot->fonts.setOverlayHeight(plot->monitorScale);
-            }
-            changed = true;
-        }
+        const bool edited = ImGui::InputInt(key.c_str(), &v, 1, 10);
+        changed = trackSettingEdit(key, mt, Int, edited, std::to_string(std::max(0, v)), opts, plot);
 
     } else if (opt.kind == Float) {
         float v = 0.f;
-        try { v = std::stof(val); } catch (...) {}
+        try { v = std::stof(shown); } catch (...) {}
         ImGui::SetNextItemWidth(130.f);
-        if (ImGui::InputFloat(key.c_str(), &v, 0.1f, 1.f, "%.2f",
-                              ImGuiInputTextFlags_EnterReturnsTrue)) {
-            opt.value = std::to_string(v);
-            applyFloatOption(opt, opts);
-            changed = true;
-        }
-
-    } else if (opt.kind == IntByInt) {
-        char buf[64];
-        strncpy(buf, val.c_str(), sizeof(buf) - 1);
-        buf[sizeof(buf) - 1] = '\0';
-
-        ImGui::SetNextItemWidth(130.f);
-        if (ImGui::InputText(key.c_str(), buf, sizeof(buf),
-                             ImGuiInputTextFlags_EnterReturnsTrue)) {
-            opt.value = buf;
-            applyIntByIntOption(opt, opts);
-            if (key == "number" && plot) {  // tile grid: lay out again straight away
-                plot->imageCache.clear();
-                plot->imageCacheQueue.clear();
-                plot->processed = false;
-            }
-            changed = true;
-        }
+        const bool edited = ImGui::InputFloat(key.c_str(), &v, 0.1f, 1.f, "%.2f");
+        changed = trackSettingEdit(key, mt, Float, edited, std::to_string(v), opts, plot);
 
     } else {
         char buf[512];
-        strncpy(buf, val.c_str(), sizeof(buf) - 1);
+        strncpy(buf, shown.c_str(), sizeof(buf) - 1);
         buf[sizeof(buf) - 1] = '\0';
 
-        ImGui::SetNextItemWidth(opt.kind == Path ? 350.f : 130.f);
-        if (ImGui::InputText(key.c_str(), buf, sizeof(buf),
-                             ImGuiInputTextFlags_EnterReturnsTrue)) {
-            opt.value = buf;
-            if (opt.kind == KeyboardKey) applyKeyboardKeyOption(opt, opts);
-            else if (opt.kind == Path) applyPathOption(opt, opts);
-            else applyStringOption(opt, opts);
-
-            if (key == "track_label_parser_rules" && plot)
-                plot->reloadPathBackedTracks();
-            if (key == "labels" && plot) plot->applyLabelChoices();
-            if (key == "parse_label" && plot) plot->applyParseLabel();
-
-            changed = true;
-        }
+        const float width = opt.kind == Path ? 350.f : 130.f;
+        ImGui::SetNextItemWidth(opt.kind == IntByInt ? 130.f : width);
+        const bool edited = ImGui::InputText(key.c_str(), buf, sizeof(buf));
+        changed = trackSettingEdit(key, mt, opt.kind, edited, buf, opts, plot);
     }
 
     const char* tip = getOptionTooltip(key);
@@ -282,15 +389,12 @@ static void renderNamePathTable(
 
             ImGui::TableSetColumnIndex(1);
             char buf[512];
-            strncpy(buf, pair.second.c_str(), sizeof(buf) - 1);
+            const std::string* draft = settingDraft(mt, name);
+            strncpy(buf, (draft ? *draft : pair.second).c_str(), sizeof(buf) - 1);
             buf[sizeof(buf) - 1] = '\0';
             ImGui::SetNextItemWidth(-1.f);
-            if (ImGui::InputText("##path", buf, sizeof(buf),
-                                 ImGuiInputTextFlags_EnterReturnsTrue)) {
-                Option opt(name, Path, buf, mt);
-                applyPathOption(opt, opts);
-                redraw = true;
-            }
+            const bool edited = ImGui::InputText("##path", buf, sizeof(buf));
+            if (trackSettingEdit(name, mt, Path, edited, buf, opts, plot)) redraw = true;
 
             ImGui::TableSetColumnIndex(2);
             if (ImGui::SmallButton("Delete")) {
@@ -399,6 +503,10 @@ void drawImGuiSettings(
 ) {
     Themes::IniOptions& opts = plot->opts;
     if (!p_open || !*p_open) {
+        if (!settingDrafts.empty()) {
+            commitSettingDrafts(opts, plot, true);
+            opts.settings_save_pending = true;
+        }
         clearThemePreview();
         if (opts.settings_save_pending) opts.saveSettings();
         return;
@@ -513,6 +621,7 @@ void drawImGuiSettings(
         ImGui::EndTabBar();
     }
     ImGui::EndChild();
+    commitSettingDrafts(opts, plot, false);  // fields hidden by a tab switch
 
 #if !defined(__EMSCRIPTEN__)
     // Online genomes modal is triggered from renderNamePathTable but rendered here

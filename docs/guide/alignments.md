@@ -12,8 +12,8 @@ description: Viewing alignment and variant data in GW
 ## Opening alignments
 
 Drag-and-drop a BAM/CRAM onto the window, or use **Main menu → Open file → Local file**. Each
-file gets its own panel, stacked vertically. Reorder, resize or close panels in
-**Main menu → Tracks**.
+file gets its own panel, stacked vertically. Reorder, resize, hide or close panels in
+**Main menu → Tracks**, or point at a panel's name label for buttons to close (`x`) or hide (eye) it.
 
 ![Alignment view of a deletion with linked reads]({{ site.baseurl }}/assets/images/v2/alignments.png)
 
@@ -31,12 +31,12 @@ can be opened on its own and GW picks the reference.
 ## Changing what is drawn
 
 The display options button (second from the top-left) switches plot elements on and off:
-insertions, mismatches, edges, soft-clips, coverage, log2 coverage and more. From the same menu:
+indels, mismatches, edges, soft-clips, coverage, log2 coverage and more. From the same menu:
 
 - **Sort** — group reads by strand, haplotype, pair orientation, first-in-pair strand, read
   order, or the supplementary, duplicate or split-read status. To sort by the base at a position, use **Tools → Sort**, or
   press `S` with the pointer over the position
-- **Hide** — duplicates, secondary, supplementary or MAPQ 0 reads
+- **Hide** — duplicates, secondary, supplementary or MAPQ 0 reads, or whole files and tracks
 - **Link** — join the reads of a structural variant, or all pairs
 
 For other filters open **Main menu → Tools → Filter** and enter an expression such as
@@ -46,6 +46,20 @@ For other filters open **Main menu → Tools → Filter** and enter an expressio
 ## Base modifications
 
 Tick **Mods** in the display options to draw base modifications (MM/ML tags).
+`mods_qual_threshold` in Settings → General sets the probability (0–255) a call needs to be drawn.
+
+**Experimental:** turn on `mods_unmodified` in Settings → General to also draw bases called as
+unmodified, in the same place as a modification but in their own colour (**Unmodified base** in
+the custom theme, `fcUnmod` for the `colour` command). A base counts as unmodified when no
+modification at it passes the threshold, but the probability left over does. Only bases listed
+in the MM tag are drawn, so bases a file leaves out implicitly are not.
+
+## Small deletions
+
+Deletions too small to open a visible gap in a read are marked with a thin cut through it. Like
+small insertions, cuts for deletions shorter than `indel_length` appear only in regions smaller
+than the `small_indel` view threshold (Settings → View Thresholds). Untick **Indels** in the
+display options, or use the `indels` command, to hide small insertions and these cuts.
 
 ## Splice junctions
 

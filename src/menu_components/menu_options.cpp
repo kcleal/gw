@@ -76,6 +76,7 @@ Option optionFromStr(std::string &name,
         {"expand_tracks", Bool}, {"scale_bar", Bool},
         {"vcf_as_tracks", Bool}, {"bed_as_tracks", Bool},
         {"sv_arcs", Bool}, {"mods", Bool},
+        {"mods_unmodified", Bool},
         {"data_labels", Bool},
 
         {"scroll_right", KeyboardKey}, {"scroll_left", KeyboardKey},
@@ -173,6 +174,7 @@ void applyBoolOption(Option &new_opt, Themes::IniOptions &opts) {
     else if (new_opt.name == "coverage") { opts.max_coverage = (v) ? 1410065408 : 0; }
     else if (new_opt.name == "sv_arcs") { opts.sv_arcs = v; }
     else if (new_opt.name == "mods") { opts.parse_mods = v; }
+    else if (new_opt.name == "mods_unmodified") { opts.mods_unmodified = v; }
     else if (new_opt.name == "data_labels") { opts.data_labels = v; }
     else {
         std::cerr << "Error: not implemented: " << new_opt.name << std::endl;

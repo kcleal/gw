@@ -806,6 +806,18 @@ namespace Segs {
                         }
                     }
                     mi.n_mods = (uint8_t)j;
+                    if (j == 0) {
+                        // Probability the base is unmodified: what the calls here leave over
+                        int unmod = 255;
+                        for (int m = 0; m < std::min(nm, 10); ++m) {
+                            if (mods[m].qual < 0 || mods[m].qual > 255) { unmod = -1; break; }
+                            unmod -= mods[m].qual;
+                        }
+                        if (unmod >= parse_mods_threshold) {
+                            mi.unmod = (char)mods[0].modified_base;
+                            mi.unmod_qual = (uint8_t)unmod;
+                        }
+                    }
                     nm = bam_next_basemod(src, mod_state, mods, 10, &pos);
                 }
             }

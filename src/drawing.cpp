@@ -87,11 +87,11 @@ namespace Drawing {
         float yOffsetAll;
 
         for (auto &cl: collections) {
-            if (cl.skipDrawingCoverage) {
+            if (cl.skipDrawingCoverage || cl.bamIdx < 0) {
                 continue;
             }
             cl.skipDrawingCoverage = true;
-            yOffsetAll = (cl.yPixels * cl.bamIdx) + refSpace;
+            yOffsetAll = ((cl.yPixels + ctx.bamGap) * cl.slot) + refSpace;
 
             float xScaling = cl.xScaling;
             float xOffset = cl.xOffset;
@@ -286,32 +286,24 @@ namespace Drawing {
                 }
             }
 
-            auto drawMarker = [&](int first, int second) {
+            auto drawTriangle = [&](int pos) {
                 // Nudged down so the top edge stays inside the panel's clip area
-                float rp = refSpace + (cl.bamIdx * cl.yPixels) + 4 * monitorScale;
-                float xp = fonts.overlayHeight * 0.5;
-                float markerP = (cl.xScaling * (float)(first - cl.region->start)) + cl.xOffset;
-                if (markerP > cl.xOffset && markerP < (cl.regionPixels + cl.xOffset)) {
-                    path.reset();
-                    path.moveTo(markerP, rp);
-                    path.lineTo(markerP - xp, rp);
-                    path.lineTo(markerP, rp + (fonts.overlayHeight));
-                    path.lineTo(markerP + xp, rp);
-                    path.lineTo(markerP, rp);
-                    canvas->drawPath(path.snapshot(), theme.fcMarkers);
-                }
-                if (second > first + 1) {
-                    float markerP2 = (cl.xScaling * (float)(second - cl.region->start)) + cl.xOffset;
-                    if (markerP2 > cl.xOffset && markerP2 < (cl.regionPixels + cl.xOffset)) {
-                        path.reset();
-                        path.moveTo(markerP2, rp);
-                        path.lineTo(markerP2 - xp, rp);
-                        path.lineTo(markerP2, rp + (fonts.overlayHeight));
-                        path.lineTo(markerP2 + xp, rp);
-                        path.lineTo(markerP2, rp);
-                        canvas->drawPath(path.snapshot(), theme.fcMarkers);
-                    }
-                }
+                const float top = refSpace + (cl.slot * (cl.yPixels + ctx.bamGap)) + 4 * monitorScale;
+                const float half = fonts.overlayHeight * 0.5f;
+                const float x = (cl.xScaling * (float)(pos - cl.region->start)) + cl.xOffset;
+                // No clip is set here, and only the panel is cleared between redraws, so a
+                // triangle that would cross either side of the panel is not drawn
+                if (x - half < cl.xOffset || x + half > cl.xOffset + cl.regionPixels) return;
+                path.reset();
+                path.moveTo(x - half, top);
+                path.lineTo(x, top + fonts.overlayHeight);
+                path.lineTo(x + half, top);
+                path.close();
+                canvas->drawPath(path.snapshot(), theme.fcMarkers);
+            };
+            auto drawMarker = [&](int first, int second) {
+                drawTriangle(first);
+                if (second > first + 1) drawTriangle(second);
             };
             for (const auto& mp : cl.region->markers) {
                 drawMarker(mp.first, mp.second);
@@ -928,7 +920,8 @@ namespace Drawing {
     void drawMods(SkCanvas *const canvas, SkRect &rect, const Themes::BaseTheme &theme, const Utils::Region *region,
                   const Segs::Align &align,
                   const float width, const float xScaling, const float xOffset, const float mmPosOffset, const float yScaledOffset,
-                  const float pH, const int l_qseq, const float monitorScale, const bool as_dots) {
+                  const float pH, const int l_qseq, const float monitorScale, const bool as_dots,
+                  const bool show_unmodified) {
         if (align.any_mods.empty()) {
             return;
         }
@@ -953,6 +946,10 @@ namespace Drawing {
         auto mc_paint = &theme.ModPaints[0];
         auto hmc_paint = &theme.ModPaints[1];
         auto other_paint = &theme.ModPaints[2];
+        auto unmod_paint = &theme.ModPaints[3];
+        // Each paint row holds four opacities; a call's probability (0-255) picks one, >> 6 giving 0-3
+        // Unmodified bases sit in the row of the modification they were called against
+        auto unmodY = [&](char type) { return type == 'm' ? top : (type == 'h' ? bottom : middle); };
 
         if (as_dots) {
             for (const auto& blk : align.blocks) {
@@ -976,15 +973,18 @@ namespace Drawing {
                     for (size_t j=0; j < (size_t)n_mods; ++j) {
                         switch (mod_it->mods[j]) {
                             case 'm':  // 5mC
-                                canvas->drawPoint(x, top, (*mc_paint)[ mod_it->quals[j] % 4 ]);
+                                canvas->drawPoint(x, top, (*mc_paint)[ mod_it->quals[j] >> 6 ]);
                                 break;
                             case 'h':  // 5hmC
-                                canvas->drawPoint(x, bottom, (*hmc_paint)[ mod_it->quals[j] % 4 ]);
+                                canvas->drawPoint(x, bottom, (*hmc_paint)[ mod_it->quals[j] >> 6 ]);
                                 break;
                             default:
-                                canvas->drawPoint(x, middle, (*other_paint)[ mod_it->quals[j] % 4 ]);
+                                canvas->drawPoint(x, middle, (*other_paint)[ mod_it->quals[j] >> 6 ]);
                                 break;
                         }
+                    }
+                    if (show_unmodified && mod_it->unmod) {
+                        canvas->drawPoint(x, unmodY(mod_it->unmod), (*unmod_paint)[ mod_it->unmod_qual >> 6 ]);
                     }
                     ++mod_it;
                 }
@@ -1012,17 +1012,21 @@ namespace Drawing {
                         switch (mod_it->mods[j]) {
                             case 'm':  // 5mC
                                 rect.setXYWH(x, top, w, h);
-                                canvas->drawRect(rect, (*mc_paint)[ mod_it->quals[j] % 4 ]);
+                                canvas->drawRect(rect, (*mc_paint)[ mod_it->quals[j] >> 6 ]);
                                 break;
                             case 'h':  // 5hmC
                                 rect.setXYWH(x, bottom, w, h);
-                                canvas->drawRect(rect, (*hmc_paint)[ mod_it->quals[j] % 4 ]);
+                                canvas->drawRect(rect, (*hmc_paint)[ mod_it->quals[j] >> 6 ]);
                                 break;
                             default:
                                 rect.setXYWH(x, middle, w, h);
-                                canvas->drawRect(rect, (*other_paint)[ mod_it->quals[j] % 4 ]);
+                                canvas->drawRect(rect, (*other_paint)[ mod_it->quals[j] >> 6 ]);
                                 break;
                         }
+                    }
+                    if (show_unmodified && mod_it->unmod) {
+                        rect.setXYWH(x, unmodY(mod_it->unmod), w, h);
+                        canvas->drawRect(rect, (*unmod_paint)[ mod_it->unmod_qual >> 6 ]);
                     }
                     ++mod_it;
                 }
@@ -1160,6 +1164,11 @@ namespace Drawing {
 
                 idx = 1;
                 idx_begin = 0;
+                float lastGapX = -1e9f;
+                const float gapW = std::fmax(1.0f, monitorScale);
+                // Cuts stay inside the read's border, so the outline still runs unbroken across them
+                const float gapInset = std::fmin(pH * 0.25f,
+                        std::fmax(monitorScale, edged ? edgeColor->getStrokeWidth() : 0.0f));
                 for (; idx < nBlocks; ++idx) {
                     starti = (int) a.blocks[idx].start;
                     lastEnd = (int) a.blocks[idx - 1].end;
@@ -1167,6 +1176,18 @@ namespace Drawing {
                         continue;  // insertion
                     }
                     if (lastEnd <= regionEnd && regionBegin <= starti) {
+                        // Too small to split the read, so cut a thin gap where it is instead. Like
+                        // insertions, short ones only appear once zoomed in past the small-indel threshold,
+                        // and none appear when indels are switched off
+                        if (starti - lastEnd < min_gap_size && opts.small_indel_threshold > 0 &&
+                            (regionLen < opts.small_indel_threshold || starti - lastEnd >= opts.indel_length)) {
+                            const float gx = (((float)(lastEnd + starti) * 0.5f) - (float)regionBegin) * xScaling + xOffset;
+                            if (gx - lastGapX >= gapW) {  // one cut per pixel is enough
+                                rect.setXYWH(gx - gapW * 0.5f, yScaledOffset + gapInset, gapW, pH - gapInset - gapInset);
+                                canvas->drawRect(rect, theme.bgPaint);
+                                lastGapX = gx;
+                            }
+                        }
                         drawDeletionLine(canvas, path, opts, fonts, regionBegin, Y, regionLen, starti, lastEnd,
                             regionPixels, xScaling, yScaling, xOffset, yOffset, text_del, indelTextFits, halfPolygonHeight);
                     }
@@ -1320,7 +1341,7 @@ namespace Drawing {
             // Add modifications
             if (opts.parse_mods && regionLen <= opts.mod_threshold) {
                 drawMods(canvas, rect, theme, cl.region, a, (float) width, xScaling, xOffset, mmPosOffset,
-                         yScaledOffset, pH, l_qseq, monitorScale, regionLen <= 2000);
+                         yScaledOffset, pH, l_qseq, monitorScale, regionLen <= 20000, opts.mods_unmodified);
             }
         }
         // draw text deletions + insertions
@@ -1871,7 +1892,7 @@ namespace Drawing {
         }
         if (nbams > 1) {
             float y = trackY + covY;
-            float step = y;
+            float step = y + ctx.bamGap;  // the gap sits below each line
             y += refSpace;
             // When coverage is off, cl.yOffset includes fonts.overlayHeight as a header gap;
             // separators must match the actual bottom of each BAM's read area.
@@ -1888,6 +1909,7 @@ namespace Drawing {
             // Same origin as drawTracks() and the divider drag handles (GwPlot::tracksTop)
             float y = ctx.tracksTop;
             for (const auto &trk: tracks) {
+                if (trk.px_height <= 0) continue;  // hidden
                 path.reset();
                 path.moveTo(gap, y);
                 path.lineTo(fb_width - gap, y);
@@ -2624,6 +2646,11 @@ namespace Drawing {
             rgn.featuresInView.resize(tracks.size());
             rgn.featureLevels.assign(tracks.size(), 0);
             for (auto &trk: tracks) {
+                if (trk.px_height <= 0) {  // hidden
+                    rgn.featuresInView[trackIdx].clear();
+                    trackIdx += 1;
+                    continue;
+                }
 
                 SkPaint &faceColour = trk.faceColour;
                 SkPaint &shadedFaceColour = trk.shadedFaceColour;
