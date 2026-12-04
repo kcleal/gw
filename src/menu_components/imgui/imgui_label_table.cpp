@@ -415,6 +415,139 @@ static std::string withThousands(long long n) {
     return out;
 }
 
+// The label choices offered when labelling a variant, in cycling order. Edits apply straight away
+// and are saved to the [labelling] labels key of .gw.ini.
+static void drawLabelChoicesEditor(Manager::GwPlot* plot) {
+    Themes::IniOptions& opts = plot->opts;
+    std::vector<std::string> choices = Utils::split_keep_empty_str(opts.labels, ',');
+    static int activeRow = -1;         // row whose text field is being edited
+    static char rowBuf[128] = "";
+    static char addBuf[128] = "";
+    static std::string error;
+
+    auto trimmed = [](const char* s) {
+        std::string v(s);
+        const size_t a = v.find_first_not_of(" \t");
+        if (a == std::string::npos) return std::string();
+        return v.substr(a, v.find_last_not_of(" \t") - a + 1);
+    };
+    // Returns an error, or "" when the name may be used at position skip (-1 for a new label)
+    auto checkName = [&](const std::string& name, int skip) -> std::string {
+        if (name.empty()) return "A label needs a name";
+        if (name.find(',') != std::string::npos) return "Labels cannot contain a comma";
+        for (int i = 0; i < (int)choices.size(); ++i) {
+            if (i != skip && choices[i] == name) return "\"" + name + "\" is already a label";
+        }
+        return "";
+    };
+    auto commit = [&]() {
+        std::string joined;
+        for (size_t i = 0; i < choices.size(); ++i) {
+            if (i) joined += ',';
+            joined += choices[i];
+        }
+        if (joined == opts.labels) return;
+        opts.labels = joined;
+        opts.myIni["labelling"]["labels"] = joined;
+        plot->applyLabelChoices();
+        opts.settings_save_pending = true;  // written to .gw.ini on the next frame
+        plot->redraw = true;
+    };
+
+    if (!ImGui::TreeNodeEx("Label choices###vfi_label_choices",
+                           ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_SpanAvailWidth)) {
+        return;
+    }
+    ImGui::TextDisabled("Offered in this order when labelling. Saved to .gw.ini");
+
+    const float btn = ImGui::GetFrameHeight();
+    int moveUp = -1, remove = -1;
+    if (ImGui::BeginTable("##vfi_choice_table", 3, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoSavedSettings)) {
+        ImGui::TableSetupColumn("name", ImGuiTableColumnFlags_WidthFixed, 200.0f);
+        ImGui::TableSetupColumn("up", ImGuiTableColumnFlags_WidthFixed, btn);
+        ImGui::TableSetupColumn("remove", ImGuiTableColumnFlags_WidthFixed, btn);
+        for (int i = 0; i < (int)choices.size(); ++i) {
+            ImGui::PushID(i);
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            // The edited row keeps its own buffer, so typing survives until the field is left
+            char shown[128];
+            char* buf = shown;
+            if (activeRow == i) {
+                buf = rowBuf;
+            } else {
+                std::snprintf(shown, sizeof(shown), "%s", choices[i].c_str());
+            }
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            ImGui::InputTextWithHint("##name", "(blank)", buf, sizeof(rowBuf));
+            if (ImGui::IsItemActivated()) {
+                activeRow = i;
+                std::snprintf(rowBuf, sizeof(rowBuf), "%s", choices[i].c_str());
+            }
+            if (ImGui::IsItemDeactivatedAfterEdit() && activeRow == i) {
+                const std::string name = trimmed(rowBuf);
+                error = checkName(name, i);
+                if (error.empty()) {
+                    choices[i] = name;
+                    commit();
+                }
+            }
+            if (ImGui::IsItemDeactivated() && activeRow == i) activeRow = -1;
+            if (ImGui::IsItemHovered() && activeRow != i) {
+                ImGui::SetTooltip("Edit to rename. Variants already given this label keep it");
+            }
+
+            ImGui::TableSetColumnIndex(1);
+            ImGui::BeginDisabled(i == 0);
+            if (ImGui::ArrowButton("##up", ImGuiDir_Up)) moveUp = i;
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && i > 0) ImGui::SetTooltip("Move up");
+
+            ImGui::TableSetColumnIndex(2);
+            ImGui::BeginDisabled(choices.size() <= 1);
+            if (ImGui::Button("x", ImVec2(btn, btn))) remove = i;
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered() && choices.size() > 1) ImGui::SetTooltip("Remove this choice");
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    if (moveUp > 0) {
+        std::swap(choices[moveUp], choices[moveUp - 1]);
+        error.clear();
+        commit();
+    } else if (remove >= 0) {
+        choices.erase(choices.begin() + remove);
+        error.clear();
+        commit();
+    }
+
+    static bool refocusAdd = false;
+    if (refocusAdd) {  // keep typing after Enter, ready for the next one
+        ImGui::SetKeyboardFocusHere();
+        refocusAdd = false;
+    }
+    ImGui::SetNextItemWidth(200.0f);
+    const bool enter = ImGui::InputTextWithHint("##add_label", "New label", addBuf, sizeof(addBuf),
+                                                ImGuiInputTextFlags_EnterReturnsTrue);
+    ImGui::SameLine();
+    if (ImGui::Button("Add") || enter) {
+        const std::string name = trimmed(addBuf);
+        error = checkName(name, -1);
+        if (error.empty()) {
+            choices.push_back(name);
+            addBuf[0] = '\0';
+            commit();
+        }
+        refocusAdd = enter;
+    }
+    if (!error.empty()) ImGui::TextColored(ImVec4(0.9f, 0.3f, 0.3f, 1.f), "%s", error.c_str());
+    if (!opts.settings_save_error.empty()) {
+        ImGui::TextColored(ImVec4(0.9f, 0.3f, 0.3f, 1.f), "Not saved: %s", opts.settings_save_error.c_str());
+    }
+    ImGui::TreePop();
+}
+
 // File and label statistics for the variant file shown in the Variants window, with its VCF header
 static void drawVariantFileInfoWindow(Manager::GwPlot* plot, HGW::GwVariantTrack& vt, bool& open) {
     if (!open) return;
@@ -525,6 +658,8 @@ static void drawVariantFileInfoWindow(Manager::GwPlot* plot, HGW::GwVariantTrack
         row("Comments", withThousands(commented));
         ImGui::EndTable();
     }
+    ImGui::Spacing();
+    drawLabelChoicesEditor(plot);
     if (!labelCounts.empty()) {
         ImGui::Spacing();
         countTable("##vfi_label_counts", allRead ? "Label" : "Label (variants read so far)", labelCounts);

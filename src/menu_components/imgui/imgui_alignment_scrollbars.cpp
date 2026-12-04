@@ -87,7 +87,7 @@ void drawImGuiAlignmentScrollbars(Manager::GwPlot* plot) {
         auto& drag = drags[i];
         float right = (remote ? meta->xOffset + meta->regionPixels : cl->xOffset + cl->regionPixels) / ms;
         float top = (remote ? meta->yOffset : cl->yOffset) / ms;
-        float height = std::max(1.0f, (plot->trackY - plot->gap) / ms);
+        float height = std::max(1.0f, ((remote ? plot->trackY : cl->readH) - plot->gap) / ms);  // this pane's reads
         bool nearby = io.MousePos.x >= right - 28.0f && io.MousePos.x <= right + 6.0f &&
                       io.MousePos.y >= top && io.MousePos.y <= top + height;
         if ((!nearby || pointerOverOtherWindow()) && !drag.active) continue;
@@ -97,7 +97,7 @@ void drawImGuiAlignmentScrollbars(Manager::GwPlot* plot) {
             int peak = remote ? 0 : (cl->covArr.empty() ? 0 : cl->maxCoverage);
             // Coverage gives a useful initial estimate; allow the user to scroll
             // further as hidden stacks are reached, even without coverage data.
-            int rows = std::max(plot->opts.ylim, 1);
+            int rows = std::max(remote ? plot->opts.ylim : cl->rowLimit(plot->opts.ylim), 1);
             int estimate = peak > 0 ? peak * 2 : (remote ? 0 : (int)cl->readQueue.size());
             drag.maximum = remote ? meta->maximum : std::max(rows, std::max(estimate - rows, cl->vScroll + rows));
             drag.value = (remote ? meta->value : cl->vScroll);
@@ -174,7 +174,7 @@ void drawImGuiYlimBox(Manager::GwPlot* plot) {
         const auto* meta = remote ? &plot->remoteScrollbars[i] : nullptr;
         right = (remote ? meta->xOffset + meta->regionPixels : cl->xOffset + cl->regionPixels) / ms;
         top = (remote ? meta->yOffset : cl->yOffset) / ms;
-        height = std::max(1.0f, (plot->trackY - plot->gap) / ms);
+        height = std::max(1.0f, ((remote ? plot->trackY : cl->readH) - plot->gap) / ms);  // this pane's reads
         return ImVec2(right - 20.0f - boxW, top + 2.0f);
     };
     int nearIdx = -1;

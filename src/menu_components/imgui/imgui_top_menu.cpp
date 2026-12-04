@@ -517,11 +517,14 @@ void drawImGuiTopMenu(Manager::GwPlot* plot, float gap, float overlayHeight, boo
                 }
 
                 // Center on the region column, then clamp width and position to avoid buttons
-                float colWidth = (nRegions > 0) ? rw : io.DisplaySize.x;
-                float regionLeft = colWidth * (float)i;
+                // This region's column (GwPlot::regionLefts / regionWidths), in screen units
+                const bool hasCol = i < nRegions;
+                float rwI = hasCol ? plot->regionW((int)i) / ms : rw;
+                float colWidth = (nRegions > 0) ? rwI : io.DisplaySize.x;
+                float regionLeft = hasCol ? plot->regionLeft((int)i) / ms : colWidth * (float)i;
                 float regionCenter = regionLeft + colWidth * 0.5f;
                 float leftEdge = (i == 0) ? burgerEnd : regionLeft;
-                float rightEdge = (!emptyRegion) ? (regionLeft + rw - rightBtnsWidth) : (regionLeft + colWidth);
+                float rightEdge = (!emptyRegion) ? (regionLeft + rwI - rightBtnsWidth) : (regionLeft + colWidth);
                 float maxTextBoxWidth = rightEdge - leftEdge;
                 if (maxTextBoxWidth > 0 && textBoxWidth > maxTextBoxWidth) {
                     textBoxWidth = maxTextBoxWidth;
@@ -585,11 +588,11 @@ void drawImGuiTopMenu(Manager::GwPlot* plot, float gap, float overlayHeight, boo
                 if (i >= nRegions) {
                     continue;
                 }
-                float colWidth = (nRegions > 0) ? rw : io.DisplaySize.x;
-                float regionLeft = colWidth * (float)i;
+                const float rwI = plot->regionW((int)i) / ms;
+                float regionLeft = plot->regionLeft((int)i) / ms;
 
                 // Close button (rightmost)
-                float cbX = regionLeft + rw - cbSide - gap * 0.5f;
+                float cbX = regionLeft + rwI - cbSide - gap * 0.5f;
                 ImGui::SetCursorPos(ImVec2(cbX, 0));
                 char closeLabel[32];
                 std::snprintf(closeLabel, sizeof(closeLabel), "##close%zu", i);

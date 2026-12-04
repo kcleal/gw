@@ -55,6 +55,21 @@ add chr1:1-20000
 Toggle alignments. Alignment drawing is turned on or off.
 <br>
 
+- ## bam-height
+
+Set the height of each alignment pane, as a share of the space for alignments. A taller pane
+shows more rows of reads; the row height, read height and coverage height stay the same in every
+pane. With no argument, the current shares are listed. You can also drag the line between two
+panes, and double-click it to make them equal.
+
+```shell
+bam-height            # list the panes and their shares
+bam-height 1 0.6      # pane 1 takes 60%, the others share the rest
+bam-height 2,1        # pane 0 is twice as tall as pane 1
+bam-height equal
+```
+<br>
+
 - ## clear-markers
 
 Remove all user-added markers from the plot.
@@ -539,6 +554,20 @@ Redo the last change that was undone, see [undo](#undo).
 Refresh the screen and re-draws everything. All filters will also be removed.
 <br>
 
+- ## region-width
+
+Set the width of each region column, as a share of the window. A wider column shows more bases at
+the same scale, centred on the middle of the region. With no argument, the current shares are
+listed. You can also drag the line between two columns, and double-click it to make them equal.
+
+```shell
+region-width          # list the columns and their shares
+region-width 0 0.7    # column 0 takes 70%, the others share the rest
+region-width 2,1,1
+region-width equal
+```
+<br>
+
 - ## remove-marker
 
 Remove a single marker from the plot.
@@ -853,6 +882,8 @@ command over and over.
 
 Set the y limit.
 The y limit is the maximum height of stacked reads shown on the drawing.
+When alignment panes have different heights (see `bam-height`), the y limit is the number of rows
+of a pane at the default height; taller panes show more rows and shorter ones fewer.
 
 ```shell
 ylim 100

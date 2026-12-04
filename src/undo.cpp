@@ -102,9 +102,11 @@ namespace Undo {
             std::vector<std::pair<int, int>> markers;
             Utils::SortType sortOption;
             int sortPos;
+            float widthWeight;
             bool sameView(const RegionRec& o) const { return chrom == o.chrom && start == o.start && end == o.end; }
             bool sameStyle(const RegionRec& o) const {
-                return markers == o.markers && sortOption == o.sortOption && sortPos == o.sortPos;
+                return markers == o.markers && sortOption == o.sortOption && sortPos == o.sortPos &&
+                       widthWeight == o.widthWeight;
             }
             bool operator==(const RegionRec& o) const { return sameView(o) && sameStyle(o); }
         };
@@ -113,7 +115,10 @@ namespace Undo {
             const sam_hdr_t* header;  // identity: file order changes
             bool hidden;
             std::string label;
-            bool operator==(const BamRec& o) const { return header == o.header && hidden == o.hidden && label == o.label; }
+            float height{1};  // pane height weight
+            bool operator==(const BamRec& o) const {
+                return header == o.header && hidden == o.hidden && label == o.label && height == o.height;
+            }
         };
 
         struct TrackRec {
@@ -191,12 +196,13 @@ namespace Undo {
             s.values.reserve(fields().size());
             for (const auto& f : fields()) s.values.push_back(f.get(p));
             for (const auto& r : p.regions)
-                s.regions.push_back({r.chrom, r.start, r.end, r.markers, r.sortOption, r.sortPos});
+                s.regions.push_back({r.chrom, r.start, r.end, r.markers, r.sortOption, r.sortPos, r.widthWeight});
             for (const auto& f : p.filters) s.filters.push_back(f.filter_str);
             s.markers = p.markers;
             for (size_t i = 0; i < p.bams.size(); ++i) {
                 auto it = p.bam_labels.find(p.bam_paths[i]);
-                s.bams.push_back({p.headers[i], p.bamHidden((int)i), it == p.bam_labels.end() ? "" : it->second});
+                s.bams.push_back({p.headers[i], p.bamHidden((int)i), it == p.bam_labels.end() ? "" : it->second,
+                                  p.bamHeightWeight((int)i)});
             }
             for (auto& t : p.tracks) {
                 s.tracks.push_back({trackId(t), t.hidden, t.height_fraction, t.name,
@@ -267,6 +273,7 @@ namespace Undo {
             size_t at{0}, replaces{0};
             std::vector<RegionRec> regions;
             bool moved{true};  // false when only sorting or markers changed, so the view stays where it is
+            bool widthsOnly{false};  // only the column widths changed
         };
 
         struct Step {
@@ -279,6 +286,7 @@ namespace Undo {
             Change<std::vector<Utils::Marker>> markers;
             Change<std::vector<RoiRec>> rois;
             Change<std::vector<BamRec>> bams;
+            bool bamHeightsOnly{false};  // only pane heights changed
             Change<std::vector<TrackRec>> tracks;
             Change<ViewRec> view;
             Change<std::string> theme;
@@ -321,11 +329,28 @@ namespace Undo {
                 r.regions.assign(a.begin() + (long)head, a.end() - (long)tail);
                 r.moved = r.regions.size() != r.replaces;
                 for (size_t i = 0; !r.moved && i < r.replaces; ++i) r.moved = !r.regions[i].sameView(b[head + i]);
+                // Column widths changed (the regions' spans follow them, keeping their scale)
+                r.widthsOnly = r.regions.size() == r.replaces;
+                bool anyWidth = false;
+                for (size_t i = 0; r.widthsOnly && i < r.replaces; ++i) {
+                    anyWidth = anyWidth || r.regions[i].widthWeight != b[head + i].widthWeight;
+                    r.widthsOnly = r.regions[i].chrom == b[head + i].chrom && r.regions[i].markers == b[head + i].markers &&
+                                   r.regions[i].sortOption == b[head + i].sortOption && r.regions[i].sortPos == b[head + i].sortPos;
+                }
+                r.widthsOnly = r.widthsOnly && anyWidth;
             }
             if (from.filters != to.filters) s.filters = {true, from.filters};
             if (!sameMarkers(from.markers, to.markers)) s.markers = {true, from.markers};
             if (!(from.rois == to.rois)) s.rois = {true, from.rois};
-            if (!(from.bams == to.bams)) s.bams = {true, from.bams};
+            if (!(from.bams == to.bams)) {
+                s.bams = {true, from.bams};
+                s.bamHeightsOnly = from.bams.size() == to.bams.size();
+                for (size_t i = 0; s.bamHeightsOnly && i < from.bams.size(); ++i) {
+                    BamRec same = from.bams[i];
+                    same.height = to.bams[i].height;
+                    s.bamHeightsOnly = same == to.bams[i];
+                }
+            }
             if (!(from.tracks == to.tracks)) s.tracks = {true, from.tracks};
             if (!(from.view == to.view)) s.view = {true, from.view};
             if (from.theme != to.theme) s.theme = {true, from.theme};
@@ -344,13 +369,14 @@ namespace Undo {
                 const auto& r = s.regions.value;
                 if (r.regions.size() > r.replaces) return "close region";
                 if (r.regions.size() < r.replaces) return "add region";
+                if (r.widthsOnly) return "region width";
                 return r.moved ? "move view" : "sort";
             }
             if (s.theme.on) return "theme";
             if (s.filters.on) return "filter";
             if (s.rois.on) return "region of interest";
             if (s.markers.on) return "markers";
-            if (s.bams.on) return "alignment files";
+            if (s.bams.on) return s.bamHeightsOnly ? "alignment height" : "alignment files";
             if (s.tracks.on) return "tracks";
             if (!s.values.empty()) return fields()[s.values.front().first].label;
             return "change";
@@ -363,7 +389,7 @@ namespace Undo {
             std::vector<RegionRec> live;
             for (size_t i = at; i < at + replaces; ++i) {
                 const auto& r = p.regions[i];
-                live.push_back({r.chrom, r.start, r.end, r.markers, r.sortOption, r.sortPos});
+                live.push_back({r.chrom, r.start, r.end, r.markers, r.sortOption, r.sortPos, r.widthWeight});
             }
             const bool keepView = !c.moved && live.size() == c.regions.size();
             std::vector<Utils::Region> incoming;
@@ -378,6 +404,7 @@ namespace Undo {
                 rgn.markers = r.markers;
                 rgn.sortOption = r.sortOption;
                 rgn.sortPos = r.sortPos;
+                rgn.widthWeight = r.widthWeight;
                 p.fetchRefSeq(rgn);
                 if (rgn.sortPos >= 0) rgn.setRefBaseAtPos();
                 incoming.push_back(std::move(rgn));
@@ -558,6 +585,8 @@ namespace Undo {
                 const int i = (int)(it - p.headers.begin());
                 if (b.label.empty()) p.bam_labels.erase(p.bam_paths[i]);
                 else p.bam_labels[p.bam_paths[i]] = b.label;
+                if (b.height == 1.0f) p.bam_height_weights.erase(p.bam_paths[i]);
+                else p.bam_height_weights[p.bam_paths[i]] = b.height;
                 p.setBamHidden(i, b.hidden);
             }
         }

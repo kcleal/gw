@@ -41,7 +41,6 @@ void drawImGuiChromosomeList(Manager::GwPlot* plot, bool& redraw) {
     static std::vector<ChromEntry> entries;
     const float ms = plot->monitorScale;
     const float gap = plot->gap;
-    const float colWidth = (float)plot->drawingWidth() / (float)plot->regions.size();
     const float top = (plot->fb_height - plot->commandBarSpace - gap * 3) / ms;
     const float height = (gap * 2) / ms;
 
@@ -49,7 +48,7 @@ void drawImGuiChromosomeList(Manager::GwPlot* plot, bool& redraw) {
     for (int i = 0; i < (int)plot->regions.size(); ++i) {
         const auto& rgn = plot->regions[i];
         if (rgn.chromNameWidth <= 0 || rgn.regionLen <= 0 || rgn.chromLen <= 0) continue;
-        const float left = (i * colWidth + gap * 0.5f) / ms;
+        const float left = (plot->regionLeft(i) + gap * 0.5f) / ms;
         const float width = (rgn.chromNameWidth + gap) / ms;
         std::string id = "##chrom_name_" + std::to_string(i);
         ImGui::SetNextWindowPos(ImVec2(left, top), ImGuiCond_Always);

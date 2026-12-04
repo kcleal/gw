@@ -809,6 +809,13 @@ namespace Manager {
         return std::filesystem::path(bam_paths[bamIdx]).filename().string();
     }
 
+    float GwPlot::bamHeightWeight(int bamIdx) const {
+        if (bamIdx < 0 || bamIdx >= (int) bam_paths.size()) return 1.0f;
+        auto it = bam_height_weights.find(bam_paths[bamIdx]);
+        if (it == bam_height_weights.end() || !std::isfinite(it->second) || it->second <= 0) return 1.0f;
+        return it->second;
+    }
+
     bool GwPlot::addBam(std::string &bam_path) {
         std::ostream& outerr = terminalOutput ? std::cerr : outStr;
 #ifdef __EMSCRIPTEN__
@@ -1315,6 +1322,19 @@ namespace Manager {
                 count += 1;
             }
         }
+        if (opts.seshIni["show"].has("column_widths")) {
+            const auto widths = Utils::split(opts.seshIni["show"]["column_widths"], ',');
+            if (widths.size() == regions.size()) {
+                for (size_t i = 0; i < regions.size(); ++i) {
+                    try {
+                        const float w = std::stof(widths[i]);
+                        regions[i].widthWeight = (std::isfinite(w) && w > 0) ? w : 1.0f;
+                    } catch (...) {
+                        regions[i].widthWeight = 1.0f;
+                    }
+                }
+            }
+        }
 
         fonts.setTypeface(opts.font_str, opts.font_size);
         fonts.setOverlayHeight(monitorScale);  // setTypeface sets the unscaled size; HiDPI screens need it scaled
@@ -1322,8 +1342,16 @@ namespace Manager {
         auto sessionBams = bam_paths;
         bam_paths.clear();
         for (size_t i = 0; i < sessionBams.size(); ++i) {
-            if (addBam(sessionBams[i]) && opts.seshIni["show"].has("bam_hidden" + bamKeys[i].substr(3)))
+            if (!addBam(sessionBams[i])) continue;
+            if (opts.seshIni["show"].has("bam_hidden" + bamKeys[i].substr(3)))
                 hiddenBams.insert(headers.back());
+            const std::string heightKey = "bam_height" + bamKeys[i].substr(3);
+            if (opts.seshIni["show"].has(heightKey)) {
+                try {
+                    const float w = std::stof(opts.seshIni["show"][heightKey]);
+                    if (std::isfinite(w) && w > 0) bam_height_weights[bam_paths.back()] = w;
+                } catch (...) {}
+            }
         }
         if (opts.seshIni.has("commands")) {
             for (auto &item: opts.seshIni["commands"]) {
@@ -1402,6 +1430,11 @@ namespace Manager {
         }
         for (int i = 0; i < (int)bam_paths.size(); ++i) {
             if (bamHidden(i)) extraShow.emplace_back("bam_hidden" + std::to_string(i), "1");
+            if (bamHeightWeight((int)i) != 1.0f) {
+                char buf[32];
+                std::snprintf(buf, sizeof(buf), "%.4g", (double)bamHeightWeight((int)i));
+                extraShow.emplace_back("bam_height" + std::to_string(i), buf);
+            }
         }
         const Show shownMode = (mode == Show::SETTINGS) ? last_mode : mode;
         if (!variantTracks.empty() && variantFileSelection >= 0 && variantFileSelection < (int)variantTracks.size()) {
@@ -1442,6 +1475,7 @@ namespace Manager {
         showUIOverlay = true;
         fonts.setOverlayHeight(monitorScale);
         vCursor = glfwCreateStandardCursor(GLFW_VRESIZE_CURSOR);
+        hCursor = glfwCreateStandardCursor(GLFW_HRESIZE_CURSOR);
 	    normalCursor = glfwCreateStandardCursor(GLFW_ARROW_CURSOR);
 
         fetchRefSeqs();
@@ -1652,9 +1686,15 @@ namespace Manager {
             }
             if (!resizeTriggered) {
                 drawOverlay(sSurface->getCanvas());
+            } else {
+                // The back buffer is undefined after a swap on most Linux drivers, so it is
+                // always painted in full before ImGui draws over it
+                sSurface->getCanvas()->drawPaint(opts.theme.bgPaint);
             }
             sContext->flush();
             ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+            // ImGui changed GL state behind Skia's back (texture bindings, pixel store, ...)
+            sContext->resetContext();
             redraw = uiRedraw;
             glfwSwapBuffers(window);
             if (redraw) {
@@ -1858,9 +1898,12 @@ namespace Manager {
             }
             if (!p->resizeTriggered) {
                 p->drawOverlay(sSurf->getCanvas());
+            } else {
+                sSurf->getCanvas()->drawPaint(p->opts.theme.bgPaint);
             }
             sCtx->flush();
             ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+            sCtx->resetContext();  // ImGui changed GL state behind Skia's back
             p->redraw = uiRedraw;
             glfwSwapBuffers(s.wind);
             publishBrowserState(p);
@@ -1926,6 +1969,7 @@ namespace Manager {
 
                 collections[idx].bamIdx = i;
                 collections[idx].slot = slot;
+                collections[idx].rows = slot < (int)panes.size() ? panes[slot].rows : 0;  // before packing
                 collections[idx].name = bamLabel(i);  // slots move when panes change
                 collections[idx].regionIdx = j;
                 collections[idx].region = &regions[j];
@@ -2210,6 +2254,7 @@ namespace Manager {
         if (nbams > 1) {
             availableHeight -= bamGap * (nbams - 1);
         }
+        const float alignAvail = availableHeight;  // for the panes' shares, below
         if (nbams == 0) {
             covY = 0;
             totalCovY = 0;
@@ -2284,12 +2329,126 @@ namespace Manager {
         regionWidth = availableWidth / (float)regions.size();
         bamHeight = covY + trackY;
 
+        pointSlop = (tan(0.55) * (yScaling * 0.5));  // radians from vertical; larger gives a longer, pointier arrow
+        textDrop = std::fmax(0, (yScaling - fonts.overlayHeight) * 0.5);
+
+        // Region columns, left to right
+        regionLefts.resize(regions.size());
+        regionWidths.resize(regions.size());
+        // Each region takes a share of the width in proportion to its widthWeight. Equal weights
+        // (the default) keep the plain equal split.
+        bool equalWidths = true;
+        double weightSum = 0;
+        for (const auto &rgn : regions) {
+            weightSum += regionWeight(rgn);
+            if (regionWeight(rgn) != regionWeight(regions.front())) equalWidths = false;
+        }
+        if (equalWidths || weightSum <= 0) {
+            for (size_t i = 0; i < regions.size(); ++i) {
+                regionLefts[i] = regionWidth * (float)i;
+                regionWidths[i] = regionWidth;
+            }
+        } else {
+            double left = 0;
+            for (size_t i = 0; i < regions.size(); ++i) {
+                const double w = availableWidth * (regionWeight(regions[i]) / weightSum);
+                regionLefts[i] = (float)left;
+                regionWidths[i] = (float)w;
+                left += w;
+            }
+        }
+        // Alignment panes, top to bottom. Each visible file takes a share of the coverage and read
+        // areas in proportion to its height weight. Equal weights keep the plain equal split.
+        panes.resize((size_t)nbams);
+        std::vector<double> paneWeights;
+        for (int i = 0; i < (int)bams.size() && paneWeights.size() < panes.size(); ++i) {
+            if (!bamHidden(i)) paneWeights.push_back(bamHeightWeight(i));
+        }
+        paneWeights.resize(panes.size(), 1.0);
+        bool equalPanes = true;
+        double paneWeightSum = 0;
+        for (double w : paneWeights) {
+            paneWeightSum += w;
+            if (w != paneWeights.front()) equalPanes = false;
+        }
+        if (equalPanes || paneWeightSum <= 0) {
+            for (size_t s = 0; s < panes.size(); ++s) {
+                PaneLayout &pane = panes[s];
+                pane.top = (float)s * (bamHeight + bamGap) + refSpace;
+                pane.readTop = (float)s * (bamHeight + bamGap) + covY + refSpace + ((totalCovY == 0) ? fonts.overlayHeight: 0);
+                pane.covH = covY;
+                pane.readH = trackY;
+                pane.yScaling = yScaling;
+                pane.pH = pH;
+                pane.pointSlop = pointSlop;
+                pane.textDrop = textDrop;
+                pane.rows = 0;  // ylim
+            }
+        } else {
+            // Each pane takes a share of the alignment area by weight, but its data is drawn as in the
+            // equal split: the same coverage height, row height and read height. A taller pane shows
+            // more rows below; a shorter one culls rows from the bottom.
+            const float paneTotal = alignAvail - ((opts.max_coverage == 0) ? fonts.overlayHeight : 0);
+            const bool reads = trackY > 0;
+            float top = refSpace;
+            for (size_t s = 0; s < panes.size(); ++s) {
+                PaneLayout &pane = panes[s];
+                const float paneH = (float)(paneTotal * (paneWeights[s] / paneWeightSum));
+                pane.covH = reads ? std::fmin(covY, paneH) : paneH;  // coverage alone fills its pane
+                pane.readH = reads ? paneH - pane.covH : 0;
+                pane.top = top;
+                pane.readTop = top + pane.covH + ((totalCovY == 0) ? fonts.overlayHeight: 0);
+                pane.yScaling = yScaling;
+                pane.pH = pH;
+                pane.pointSlop = pointSlop;
+                pane.textDrop = textDrop;
+                // Rows in proportion to the equal-split pane, which shows ylim rows
+                pane.rows = (reads && !opts.tlen_yscale)
+                            ? std::max(1, (int)std::lround((double)opts.ylim * pane.readH / trackY)) : 0;
+                top += pane.covH + pane.readH + bamGap;
+            }
+        }
+        // A collection whose row count changed is packed again
+        bool repack = false;
+
         for (auto &cl: collections) {
-            cl.xScaling = (float)((regionWidth - gap - gap) / ((double)(cl.region->end - cl.region->start)));
-            cl.xOffset = (regionWidth * (float)cl.regionIdx) + gap;
-            cl.yOffset = (float)cl.slot * (bamHeight + bamGap) + covY + refSpace + ((totalCovY == 0) ? fonts.overlayHeight: 0);
-            cl.yPixels = trackY + covY;
-            cl.xPixels = regionWidth;
+            const float colW = regionW(cl.regionIdx);
+            cl.xScaling = (float)((colW - gap - gap) / ((double)(cl.region->end - cl.region->start)));
+            cl.xOffset = regionLeft(cl.regionIdx) + gap;
+            if (cl.slot >= 0 && cl.slot < (int)panes.size()) {
+                const PaneLayout &pane = panes[cl.slot];
+                cl.yOffset = pane.readTop;
+                cl.yPixels = pane.readH + pane.covH;
+                cl.paneTop = pane.top;
+                cl.covH = pane.covH;
+                cl.readH = pane.readH;
+                cl.yScaling = pane.yScaling;
+                cl.pH = pane.pH;
+                cl.pointSlop = pane.pointSlop;
+                cl.textDrop = pane.textDrop;
+                if (cl.rows != pane.rows) {
+                    cl.rows = pane.rows;
+                    if (!cl.readQueue.empty()) {
+                        cl.levelsStart.clear();
+                        cl.levelsEnd.clear();
+                        cl.linked.clear();
+                        for (auto &a : cl.readQueue) a.y = -1;
+                        Segs::findY(cl, cl.readQueue, opts.link_op, opts, false, cl.region->getSortOption());
+                        cl.resetDrawState();
+                        repack = true;
+                    }
+                }
+            } else {  // no visible alignment file: the collection only carries the region
+                cl.yOffset = refSpace + ((totalCovY == 0) ? fonts.overlayHeight: 0);
+                cl.yPixels = 0;
+                cl.paneTop = refSpace;
+                cl.covH = cl.readH = 0;
+                cl.yScaling = yScaling;
+                cl.pH = pH;
+                cl.pointSlop = pointSlop;
+                cl.textDrop = textDrop;
+            }
+            cl.xPixels = colW;
 
             cl.regionLen = cl.region->end - cl.region->start;
             cl.regionPixels = cl.regionLen * cl.xScaling;
@@ -2298,22 +2457,12 @@ namespace Manager {
             cl.plotPointedPolygons = cl.regionLen < 50000;
             cl.drawEdges = cl.regionLen < opts.edge_highlights;
         }
-
-        pointSlop = (tan(0.45) * (yScaling * 0.5));  // radians
-        textDrop = std::fmax(0, (yScaling - fonts.overlayHeight) * 0.5);
+        if (repack) {
+            imageCacheQueue.clear();
+            redraw = true;
+        }
 
         minGapSize = (uint32_t)(drawingWidth() * 0.005);
-        if (opts.parse_mods) {
-            // Dots scale with the row height, but stay big enough to see when rows are thin
-            float sw = std::fmax(std::fmin(pH * 0.333f, 6 * monitorScale), 2.5f * monitorScale);
-            for (auto &row : opts.theme.ModPaints) {
-                for (auto &paint : row) {
-                    paint.setStrokeWidth(sw);
-                }
-            }
-        }
-        opts.theme.lcSelectedBase.setStrokeWidth(1.5f * monitorScale);
-        opts.theme.lcCodonTick.setStrokeWidth(3.0f * monitorScale);
         setDrawContext(ctx);
     }
 
@@ -2366,7 +2515,7 @@ namespace Manager {
                 clip.setXYWH(0, 0, drawingWidth(), topH);
                 canvasR->drawRect(clip, opts.theme.bgPaint);
                 // Bottom clear: start exactly where BAM content ends (same formula as topH + bam tracks).
-                float bamBottomY = topH + totalCovY + (trackY * (float)shownBams) + bamGap * (float)std::max(0, shownBams - 1);
+                float bamBottomY = panes.empty() ? topH : panes.back().readTop + panes.back().readH;
                 clip.setXYWH(0, bamBottomY, drawingWidth(), fb_height);
                 canvasR->drawRect(clip, opts.theme.bgPaint);
             }
@@ -2381,15 +2530,15 @@ namespace Manager {
                 // When alignments are off, trackY == 0; don't leave a `-gap` strip at
                 // the bottom of coverage uncleared, since no reads region sits below it
                 // to absorb that strip — otherwise the previous frame bleeds through.
-                const float bottomPad = (trackY > 0) ? gap : 0;
+                const float bottomPad = (cl.readH > 0) ? gap : 0;
                 if ((!cl.skipDrawingCoverage && !cl.skipDrawingReads) || imageCacheQueue.empty()) {
-                    clip.setXYWH(cl.xOffset, cl.yOffset - covY, cl.regionPixels, trackY + covY - bottomPad);
+                    clip.setXYWH(cl.xOffset, cl.yOffset - cl.covH, cl.regionPixels, cl.readH + cl.covH - bottomPad);
                     canvasR->clipRect(clip, false);
                 } else if (cl.skipDrawingCoverage) {
-                    clip.setXYWH(cl.xOffset, cl.yOffset, cl.regionPixels, trackY - bottomPad);
+                    clip.setXYWH(cl.xOffset, cl.yOffset, cl.regionPixels, cl.readH - bottomPad);
                     canvasR->clipRect(clip, false);
                 } else if (cl.skipDrawingReads){
-                    clip.setXYWH(cl.xOffset, cl.yOffset - covY, cl.regionPixels, covY);
+                    clip.setXYWH(cl.xOffset, cl.yOffset - cl.covH, cl.regionPixels, cl.covH);
                     canvasR->clipRect(clip, false);
                 }  // else no clip
                 canvasR->drawPaint(opts.theme.bgPaint);
@@ -2456,9 +2605,7 @@ namespace Manager {
             return;
         }
         const float sliderBottom = fb_height - commandBarSpace;
-        float colWidth = (float) drawingWidth() / (float) regions.size();
-        regionSelection = (int)(xPos_fb / colWidth);
-        regionSelection = std::clamp(regionSelection, 0, (int)regions.size() - 1);
+        regionSelection = regionAt((float)xPos_fb);
         Utils::Region &rgn = regions[regionSelection];
         if (rgn.ideogramStart <= 0 || xPos_fb < rgn.ideogramStart || xPos_fb > rgn.ideogramEnd) {
             return;
@@ -2516,11 +2663,11 @@ namespace Manager {
             if (rgn.chrom != selectedBaseChrom || selectedBasePos < rgn.start || selectedBasePos >= rgn.end) {
                 continue;
             }
-            const float xScaling = (regionWidth - gap - gap) / (float)(rgn.end - rgn.start);
-            const float x = (regionWidth * (float)i) + gap + ((float)(selectedBasePos - rgn.start) * xScaling);
+            const float xScaling = (regionW((int)i) - gap - gap) / (float)(rgn.end - rgn.start);
+            const float x = regionLeft((int)i) + gap + ((float)(selectedBasePos - rgn.start) * xScaling);
             // Clip to this pane, so the padded box can't cross into a neighbouring pane
             canvas->save();
-            rect.setXYWH((regionWidth * (float)i) + gap, 0, regionWidth - gap - gap, (float)fb_height);
+            rect.setXYWH(regionLeft((int)i) + gap, 0, regionW((int)i) - gap - gap, (float)fb_height);
             canvas->clipRect(rect);
             if (xScaling < 4 * monitorScale) {
                 // Zoomed out: a single line at the base centre
@@ -2533,7 +2680,9 @@ namespace Manager {
                 guide(x + xScaling);
                 // Solid box around the reference base cell
                 rect.setLTRB(x - monitorScale, boxTop, x + xScaling + monitorScale, boxBottom);
-                canvas->drawRoundRect(rect, 2 * monitorScale, 2 * monitorScale, theme.lcSelectedBase);
+                SkPaint boxPaint = theme.lcSelectedBase;
+                boxPaint.setStrokeWidth(1.5f * monitorScale);
+                canvas->drawRoundRect(rect, 2 * monitorScale, 2 * monitorScale, boxPaint);
             }
             canvas->restore();
         }
@@ -2569,6 +2718,12 @@ namespace Manager {
         ctx.textDrop = textDrop;
         ctx.pH = pH;
         ctx.nRegions = regions.size();
+        ctx.regionLefts = &regionLefts;
+        ctx.regionWidths = &regionWidths;
+        ctx.paneSeparators.clear();
+        for (size_t s = 0; s + 1 < panes.size(); ++s) {
+            ctx.paneSeparators.push_back(panes[s].readTop + panes[s].readH);
+        }
         ctx.nbams = visibleBams();
         ctx.nTracks = tracks.size();
         ctx.scale_bar = opts.scale_bar;
@@ -2609,19 +2764,33 @@ namespace Manager {
         // derives DisplayFramebufferScale from window/framebuffer size, so on X11 it
         // stays 1.0 and ImGui renders at half the logical resolution. Normalize to the
         // same logical coordinates GW uses for Skia (physical / monitorScale).
+        // The pointer is scaled on ImGui's queued mouse-position events, each one once. Scaling
+        // io.MousePos instead does not work: NewFrame overwrites it from the queue when the mouse
+        // moved, and otherwise keeps last frame's already-scaled value, which was then divided
+        // again. ImGui saw the pointer jump between x, x/2, x/4..., so dragged windows jumped
+        // and a release missed the button that was pressed.
         ImGuiIO& io = ImGui::GetIO();
+        ImGuiContext& g = *ImGui::GetCurrentContext();
+        bool scaleMouse = false;
         if (monitorScale > 1.0f) {
             int win_w = 0, win_h = 0;
             glfwGetWindowSize(window, &win_w, &win_h);
             if (win_w == fb_width && win_h == fb_height && win_w > 0 && win_h > 0) {
                 io.DisplaySize = ImVec2((float)fb_width / monitorScale, (float)fb_height / monitorScale);
                 io.DisplayFramebufferScale = ImVec2(monitorScale, monitorScale);
-                if (ImGui::IsMousePosValid(&io.MousePos)) {
-                    io.MousePos.x /= monitorScale;
-                    io.MousePos.y /= monitorScale;
-                }
+                scaleMouse = true;
             }
         }
+        for (ImGuiInputEvent& e : g.InputEventsQueue) {
+            // Events left in the queue by ImGui's input trickling were scaled in an earlier frame
+            if (!scaleMouse || e.EventId <= lastScaledMouseEvent || e.Type != ImGuiInputEventType_MousePos) continue;
+            ImVec2 pos(e.MousePos.PosX, e.MousePos.PosY);
+            if (ImGui::IsMousePosValid(&pos)) {
+                e.MousePos.PosX /= monitorScale;
+                e.MousePos.PosY /= monitorScale;
+            }
+        }
+        lastScaledMouseEvent = g.InputEventsNextEventId - 1;
 
         ImGui::NewFrame();
         if (undo) undo->beginWidgets();
@@ -2849,6 +3018,9 @@ namespace Manager {
         if (!imageCacheQueue.empty()) {
             syncImageCacheQueue();
             if (imageCacheQueue.empty()) {
+                // Paint the whole frame anyway: the back buffer is undefined after a swap on most
+                // Linux drivers, and ImGui would otherwise draw over stale pixels
+                canvas->drawPaint(opts.theme.bgPaint);
                 return;
             }
             Drawing::drawFrameImage(canvas, imageCacheQueue.back().second);
@@ -2877,7 +3049,6 @@ namespace Manager {
         // draw box when a change in region selection happens via keyboard
         if (regionSelectionTriggered && regions.size() > 1) {
             SkRect rect{};
-            float step = (float)drawingWidth() / (float)regions.size();
             if (std::chrono::duration_cast<std::chrono::milliseconds >(std::chrono::high_resolution_clock::now() - regionTimer) > 500ms) {
                 regionSelectionTriggered = false;
             }
@@ -2889,9 +3060,9 @@ namespace Manager {
             box.setAntiAlias(true);
             box.setStyle(SkPaint::kStroke_Style);
             if (opts.scale_bar) {
-                rect.setXYWH((float)regionSelection * step + gap, gap, step - gap - gap, height + gap);
+                rect.setXYWH(regionLeft(regionSelection) + gap, gap, regionW(regionSelection) - gap - gap, height + gap);
             } else {
-                rect.setXYWH((float)regionSelection * step + gap, y + gap, step - gap - gap, height);
+                rect.setXYWH(regionLeft(regionSelection) + gap, y + gap, regionW(regionSelection) - gap - gap, height);
             }
             canvas->drawRoundRect(rect, 2 * monitorScale, 2 * monitorScale, box);
         }
@@ -3189,13 +3360,13 @@ namespace Manager {
             canvas->save();
             // for now cl.skipDrawingCoverage and cl.skipDrawingReads are almost always the same
             if ((!cl.skipDrawingCoverage && !cl.skipDrawingReads) || imageCacheQueue.empty()) {
-                clip.setXYWH(cl.xOffset, cl.yOffset - covY, cl.regionPixels, trackY + covY - gap);
+                clip.setXYWH(cl.xOffset, cl.yOffset - cl.covH, cl.regionPixels, cl.readH + cl.covH - gap);
                 canvas->clipRect(clip, false);
             } else if (cl.skipDrawingCoverage) {
-                clip.setXYWH(cl.xOffset, cl.yOffset, cl.regionPixels, trackY - gap);
+                clip.setXYWH(cl.xOffset, cl.yOffset, cl.regionPixels, cl.readH - gap);
                 canvas->clipRect(clip, false);
             } else if (cl.skipDrawingReads){
-                clip.setXYWH(cl.xOffset, cl.yOffset - covY, cl.regionPixels, covY);
+                clip.setXYWH(cl.xOffset, cl.yOffset - cl.covH, cl.regionPixels, cl.covH);
                 canvas->clipRect(clip, false);
             }  // else no clip
             canvas->drawPaint(opts.theme.bgPaint);
@@ -3263,6 +3434,7 @@ namespace Manager {
                 col.skipDrawingCoverage = false;
                 col.bamIdx = i;
                 col.slot = slot;
+                col.rows = slot < (int)panes.size() ? panes[slot].rows : 0;
                 col.name = bamLabel(i);
                 if (!col.levelsStart.empty()) {
                     col.clear();
@@ -3288,7 +3460,7 @@ namespace Manager {
             float topH = refSpace + (totalCovY == 0 ? fonts.overlayHeight : 0);
             clip.setXYWH(0, 0, drawingWidth(), topH);
             canvas->drawRect(clip, opts.theme.bgPaint);
-            float bamBottomY = topH + totalCovY + (trackY * (float)shownBams) + bamGap * (float)std::max(0, shownBams - 1);
+            float bamBottomY = panes.empty() ? topH : panes.back().readTop + panes.back().readH;
             clip.setXYWH(0, bamBottomY, drawingWidth(), fb_height);
             canvas->drawRect(clip, opts.theme.bgPaint);
 
@@ -3302,13 +3474,13 @@ namespace Manager {
 
             // for now cl.skipDrawingCoverage and cl.skipDrawingReads are almost always the same
             if ((!cl.skipDrawingCoverage && !cl.skipDrawingReads) || imageCacheQueue.empty()) {
-                clip.setXYWH(cl.xOffset, cl.yOffset - covY, cl.regionPixels, cl.yPixels - gap);
+                clip.setXYWH(cl.xOffset, cl.yOffset - cl.covH, cl.regionPixels, cl.yPixels - gap);
                 canvas->clipRect(clip, false);
             } else if (cl.skipDrawingCoverage) {
-                clip.setXYWH(cl.xOffset, cl.yOffset, cl.regionPixels, trackY - gap);
+                clip.setXYWH(cl.xOffset, cl.yOffset, cl.regionPixels, cl.readH - gap);
                 canvas->clipRect(clip, false);
             } else if (cl.skipDrawingReads){
-                clip.setXYWH(cl.xOffset, cl.yOffset - covY, cl.regionPixels, covY);
+                clip.setXYWH(cl.xOffset, cl.yOffset - cl.covH, cl.regionPixels, cl.covH);
                 canvas->clipRect(clip, false);
             }  // else no clip
 

@@ -137,13 +137,12 @@ std::string positionUnderPointer(const Manager::GwPlot* plot) {
     const float ms = std::max(1.f, plot->monitorScale);
     const float x = io.MousePos.x * ms, y = io.MousePos.y * ms;
     if (x < 0 || x >= plot->drawingWidth() || y < plot->topMenuSpace || y > plot->fb_height - plot->sliderSpace) return "";
-    const float regionWidth = (float)plot->drawingWidth() / (float)plot->regions.size();
-    const int idx = std::clamp((int)(x / regionWidth), 0, (int)plot->regions.size() - 1);
+    const int idx = std::clamp(plot->regionAt(x), 0, (int)plot->regions.size() - 1);
     const Utils::Region& rgn = plot->regions[idx];
     const double span = (double)rgn.end - (double)rgn.start;
-    const double width = regionWidth - plot->gap * 2;
+    const double width = plot->regionW(idx) - plot->gap * 2;
     if (span <= 0 || width <= 0) return "";
-    const double offset = regionWidth * idx + plot->gap;
+    const double offset = plot->regionLeft(idx) + plot->gap;
     if (x < offset || x > offset + width) return "";
     const int pos = (int)((x - offset) / (width / span)) + rgn.start;
     return rgn.chrom + ":" + Utils::formatNum(pos);

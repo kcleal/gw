@@ -1553,7 +1553,7 @@ namespace Segs {
         std::vector<int> &le = rc.levelsEnd;
         if (sortReadsBy == Utils::SortType::NONE) {
             if (ls.empty()) {
-                size_t sz = (size_t)std::max(1, opts.ylim + vScroll);
+                size_t sz = (size_t)std::max(1, rc.rowLimit(opts.ylim) + vScroll);
                 ls.resize(sz, EMPTY_LEVEL_START);
                 le.resize(sz, EMPTY_LEVEL_END);
             }
@@ -1574,13 +1574,13 @@ namespace Segs {
 
             if (sortReadsBy == Utils::SortType::POS) {
                 if (ls.empty()) {
-                    size_t sz = (size_t)std::max(1, opts.ylim + vScroll);
+                    size_t sz = (size_t)std::max(1, rc.rowLimit(opts.ylim) + vScroll);
                     ls.resize(sz, EMPTY_LEVEL_START);
                     le.resize(sz, EMPTY_LEVEL_END);
                 }
                 findYNoSort(rQ, ls, le, joinLeft, vScroll, lm, linkedSeen, linkType);
             } else {
-                findYWithSort(rc, rQ, ls, le, joinLeft, vScroll, lm, linkedSeen, linkType, opts.ylim);
+                findYWithSort(rc, rQ, ls, le, joinLeft, vScroll, lm, linkedSeen, linkType, rc.rowLimit(opts.ylim));
             }
 
             // This is a bit annoying, but the queue must remain pos-sorted for the appending algorithm to work
@@ -1589,17 +1589,17 @@ namespace Segs {
             });
 
         } else {
-            findYWithSort(rc, rQ, ls, le, joinLeft, vScroll, lm, linkedSeen, linkType, opts.ylim);
+            findYWithSort(rc, rQ, ls, le, joinLeft, vScroll, lm, linkedSeen, linkType, rc.rowLimit(opts.ylim));
         }
 
-        samMaxY = opts.ylim;
+        samMaxY = opts.ylim;  // the plot-wide row count that sets row height; rc.rows only adds or culls rows
         return samMaxY;
     }
 
     int placeUnassignedReads(ReadCollection& rc, Themes::IniOptions& opts, int sortReadsBy, int64_t leftBefore) {
         // Visible rows are anchors. Only unplaced reads may fill the holes between
         // them; a single start/end envelope cannot describe those holes.
-        const int visibleRows = std::max(1, opts.ylim);
+        const int visibleRows = std::max(1, rc.rowLimit(opts.ylim));
         const int scroll = std::max(0, rc.vScroll);
         const bool categorical = sortReadsBy != Utils::SortType::NONE && sortReadsBy != Utils::SortType::POS;
         if (categorical) {
@@ -1683,7 +1683,7 @@ namespace Segs {
         std::stable_sort(leftReads.begin(), leftReads.end(),
                          [](const Align* a, const Align* b) { return a->cov_end > b->cov_end; });
         for (auto* a : leftReads) place(*a);
-        return visibleRows;
+        return std::max(1, opts.ylim);  // the plot-wide row count, as findY
     }
 
     void update_A(Mismatches& elem) { elem.A += 1; }

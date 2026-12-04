@@ -18,6 +18,7 @@
 #include "htslib/tbx.h"
 
 #include <chrono>
+#include <cmath>
 #include <future>
 #include <functional>
 #include <filesystem>
@@ -136,6 +137,52 @@ namespace Manager {
         float totalCovY, covY, totalTabixY, tabixY, trackY, regionWidth, bamHeight, refSpace,
               bamGap{0},  // space below the line between alignment files
               sliderSpace, topMenuSpace{0};
+
+        // Layout of the region columns and alignment panes, filled by setScaling(). Columns and
+        // panes are laid out here once; drawing and every hit test read them, so they always agree.
+        struct PaneLayout {
+            float top{0};        // top of the coverage area
+            float readTop{0};    // top of the read area (a collection's yOffset)
+            float covH{0}, readH{0};
+            double yScaling{0};
+            float pH{0}, pointSlop{0}, textDrop{0};
+            int rows{0};  // read rows shown; 0 means opts.ylim
+        };
+        std::vector<float> regionLefts, regionWidths;  // one per region, in framebuffer pixels
+        std::vector<PaneLayout> panes;                 // one per visible alignment file, top to bottom
+        float regionLeft(int i) const { return (i >= 0 && i < (int)regionLefts.size()) ? regionLefts[i] : 0.0f; }
+        float regionW(int i) const { return (i >= 0 && i < (int)regionWidths.size()) ? regionWidths[i] : 0.0f; }
+        int regionAt(float x) const;  // the column under x, clamped to the first and last
+        int paneAt(float y) const;    // the pane whose coverage or reads span y, or -1
+        // Region widths. A region's share of the plot width is its widthWeight over the sum of all
+        // weights; a non-positive or non-finite weight counts as 1.
+        static double regionWeight(const Utils::Region &rgn) {
+            return (std::isfinite(rgn.widthWeight) && rgn.widthWeight > 0) ? (double)rgn.widthWeight : 1.0;
+        }
+        static constexpr float MIN_REGION_PX = 60.0f;  // narrowest column a divider drag allows (x monitorScale)
+        int regionDividerAt(float x, float y) const;   // i when (x, y) is on the line between regions i-1 and i, else -1
+        void dragRegionDivider(int i, float x);        // move that line to x, keeping both columns usable
+        void setRegionWidths(const std::vector<float> &weights);  // empty: equal widths
+        // After a change of column widths: rescale each changed region's span about its centre so
+        // its bases per pixel stay as they were with `widths` and `spans` (one per region).
+        void keepRegionScale(const std::vector<std::pair<int,int>> &spans, const std::vector<float> &widths);
+        std::vector<std::pair<int,int>> dividerBaseSpans;  // regions and column widths when a divider was pressed
+        std::vector<float> dividerBaseWidths;
+        void layoutChanged();                          // re-lay out and redraw after a width or height weight change
+        int regionDividerDrag{-1};                     // the divider being dragged, or -1
+        // Alignment pane heights. A visible file's share of the alignment area is its weight over the
+        // sum for the visible files. Kept by path, like bam_labels, so a weight survives reordering,
+        // hiding and reopening; absent means 1.
+        std::map<std::string, float> bam_height_weights;
+        float bamHeightWeight(int bamIdx) const;
+        int paneDividerAt(float x, float y) const;  // s when (x, y) is on the line between panes s-1 and s, else -1
+        void dragPaneDivider(int s, float y);       // move that line to y, keeping both panes usable
+        void setBamHeights(const std::vector<float> &weights);  // by file index; empty: equal heights
+        int paneDividerDrag{-1};                    // the line being dragged, or -1
+        double lastPaneDividerPress{-1};
+        int lastPaneDividerIdx{-1};
+        double lastDividerPress{-1};                   // seconds, for double-click to reset
+        int lastDividerIdx{-1};
         int boundaryIndex{0};
         // Minimum vertical extents (multiply by monitorScale). Shared by setScaling()
         // and the divider-drag handler so the annotation panel can never squeeze the
@@ -388,6 +435,7 @@ namespace Manager {
         // chip; part of sliderSpace, and 0 unless a variant is open in the alignment view
         float variantChipSpace{0};
         double uiWakeAt{0};
+        unsigned lastScaledMouseEvent{0};  // last ImGui mouse event scaled for HiDPI X11 (prepareImGui)
         void requestUiWake(double atTime) { if (uiWakeAt <= 0 || atTime < uiWakeAt) uiWakeAt = atTime; }
         void addIdeogram(const std::string &path);
         bool loadIdeogramTag();
@@ -548,6 +596,7 @@ namespace Manager {
         sk_sp<SkData> m_encodedPngData, m_encodedJpegData;
 
         GLFWcursor* vCursor;
+        GLFWcursor* hCursor{nullptr};
         GLFWcursor* normalCursor;
 
         Utils::Region clicked;

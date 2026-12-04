@@ -211,7 +211,7 @@ State Session::state() const {
     std::ostringstream bars;
     bars << p.trackY << ' ' << p.gap << ' ' << p.drawLine << ' ' << p.refSpace << ' ' << p.sliderSpace << '\n';
     for (const auto& cl : p.collections) {
-        const int rows = std::max(1, p.opts.ylim);
+        const int rows = std::max(1, cl.rowLimit(p.opts.ylim));
         const int estimate = cl.covArr.empty() ? int(cl.readQueue.size()) : cl.maxCoverage * 2;
         const int maximum = std::max(rows, std::max(estimate - rows, cl.vScroll + rows));
         const bool live = cl.region && cl.region->end - cl.region->start < p.opts.low_memory && cl.readQueue.size() <= 10000;

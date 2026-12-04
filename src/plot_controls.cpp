@@ -1364,8 +1364,7 @@ namespace Manager {
                     } else {
                         opts.translation_frame = (opts.translation_frame + 1) % 3;
                     }
-                    setScaling();
-                    setDrawContext(ctx);
+                    setScaling();  // also refreshes the draw context
                     redraw = true;
                     processed = false;
                     return;
@@ -1819,11 +1818,156 @@ namespace Manager {
         if (undo) undo->commit(Undo::History::CLICK, "open file");
     }
 
-    int GwPlot::getCollectionIdx(float x, float y) {
-        regionSelection = (int)(x / (drawingWidth() / (float)regions.size()));
-        if (!regions.empty()) {
-            regionSelection = std::clamp(regionSelection, 0, (int)regions.size() - 1);
+    int GwPlot::regionAt(float x) const {
+        const int n = (int)regionLefts.size();
+        if (n == 0) return 0;
+        for (int i = 0; i < n - 1; ++i) {
+            if (x < regionLefts[i] + regionWidths[i]) return i;
         }
+        return n - 1;
+    }
+
+    int GwPlot::paneAt(float y) const {
+        for (int i = 0; i < (int)panes.size(); ++i) {
+            const float top = panes[i].readTop - panes[i].covH;
+            if (y > top && y < top + panes[i].readH + panes[i].covH) return i;
+        }
+        return -1;
+    }
+
+    int GwPlot::regionDividerAt(float x, float y) const {
+        if (mode != Manager::SINGLE || regions.size() < 2 || regionLefts.size() != regions.size()) return -1;
+        // Below the reference row (the scale bar above it has its own drag) and above the
+        // chromosome slider
+        if (y <= refSpace || y >= fb_height - sliderSpace) return -1;
+        const float tol = 5 * monitorScale;
+        for (int i = 1; i < (int)regions.size(); ++i) {
+            if (std::fabs(x - regionLefts[i]) < tol) return i;
+        }
+        return -1;
+    }
+
+    void GwPlot::keepRegionScale(const std::vector<std::pair<int,int>> &spans, const std::vector<float> &widths) {
+        bool changed = false;
+        for (size_t j = 0; j < regions.size() && j < spans.size() && j < widths.size(); ++j) {
+            const double px0 = widths[j] - 2.0 * gap, px1 = regionW((int)j) - 2.0 * gap;
+            if (px0 <= 0 || px1 <= 0) continue;
+            const int len0 = spans[j].second - spans[j].first;
+            int len = std::fabs(px1 - px0) < 0.25 ? len0 : (int)std::max(1LL, std::llround(len0 * px1 / px0));
+            Utils::Region &rgn = regions[j];
+            if (rgn.chromLen > 0) len = std::min(len, rgn.chromLen - 1);
+            // Keep the middle where it was
+            int start = (int)std::floor((spans[j].first + (double)spans[j].second - len) * 0.5);
+            if (rgn.chromLen > 0 && start + len > rgn.chromLen) start = rgn.chromLen - len;
+            start = std::max(1, start);
+            if (start == rgn.start && start + len == rgn.end) continue;
+            rgn.start = start;
+            rgn.end = start + len;
+            fetchRefSeq(rgn);
+            changed = true;
+        }
+        if (changed) {
+            processed = false;  // the reads of the new spans are fetched
+            setScaling();
+        }
+    }
+
+    void GwPlot::dragRegionDivider(int i, float x) {
+        const auto &bw = dividerBaseWidths;
+        if (i < 1 || i >= (int)regions.size() || bw.size() != regions.size() || dividerBaseSpans.size() != regions.size()) return;
+        float left = 0;
+        for (int j = 0; j < i - 1; ++j) left += bw[j];
+        const float span = bw[i - 1] + bw[i];
+        const float right = left + span;
+        const float minW = std::fmin(MIN_REGION_PX * monitorScale, span * 0.5f);
+        if (span <= 0) return;
+        x = std::clamp(x, left + minW, right - minW);
+        if (std::fabs(x - regionLefts[i]) < 0.5f) return;
+        // Widths as at the press, with this pair split at x; the other columns keep theirs
+        for (size_t j = 0; j < regions.size(); ++j) regions[j].widthWeight = bw[j];
+        regions[i - 1].widthWeight = x - left;
+        regions[i].widthWeight = right - x;
+        lastDividerPress = -1;  // a press that dragged does not start a double-click
+        setScaling();
+        keepRegionScale(dividerBaseSpans, dividerBaseWidths);
+        layoutChanged();
+    }
+
+    void GwPlot::setRegionWidths(const std::vector<float> &weights) {
+        setScaling();  // the widths now, which the regions' scale is kept against
+        std::vector<std::pair<int,int>> spans;
+        for (const auto &rgn : regions) spans.emplace_back(rgn.start, rgn.end);
+        const std::vector<float> widths = regionWidths;
+        for (size_t i = 0; i < regions.size(); ++i) {
+            const float w = i < weights.size() ? weights[i] : 1.0f;
+            regions[i].widthWeight = (std::isfinite(w) && w > 0) ? w : 1.0f;
+        }
+        setScaling();
+        keepRegionScale(spans, widths);
+        layoutChanged();
+    }
+
+    int GwPlot::paneDividerAt(float x, float y) const {
+        if (mode != Manager::SINGLE || panes.size() < 2 || x < 0 || x >= drawingWidth()) return -1;
+        const float tol = 5 * monitorScale;
+        for (int s = 1; s < (int)panes.size(); ++s) {
+            // The line drawn below the reads of the pane above, the same distance either side
+            const float line = panes[s - 1].readTop + panes[s - 1].readH;
+            if (std::fabs(y - line) < tol) return s;
+        }
+        return -1;
+    }
+
+    void GwPlot::dragPaneDivider(int s, float y) {
+        if (s < 1 || s >= (int)panes.size()) return;
+        int above = -1, below = -1;
+        for (int i = 0, slot = -1; i < (int)bams.size(); ++i) {
+            if (bamHidden(i)) continue;
+            ++slot;
+            if (slot == s - 1) above = i;
+            if (slot == s) below = i;
+        }
+        if (above < 0 || below < 0 || bam_paths[above] == bam_paths[below]) return;  // one weight per path
+        const PaneLayout &a = panes[s - 1], &b = panes[s];
+        const float hA = a.covH + a.readH, hB = b.covH + b.readH;
+        const float pair = hA + hB;
+        if (pair <= 0) return;
+        // Where the line sits relative to the pane's own height (the file-name row when coverage is off)
+        const float offset = (a.readTop + a.readH) - a.top - hA;
+        // Room for the coverage and a couple of rows, as panes keep their row height
+        const float minH = std::fmin(std::fmax(MIN_ALIGN_PX * monitorScale, covY + 2 * (float)yScaling), pair * 0.5f);
+        const float newA = std::clamp(y - a.top - offset, minH, pair - minH);
+        if (std::fabs(newA - hA) < 0.5f) return;
+        const double pairW = (double)bamHeightWeight(above) + bamHeightWeight(below);
+        const double share = newA / pair;
+        bam_height_weights[bam_paths[above]] = (float)(pairW * share);
+        bam_height_weights[bam_paths[below]] = (float)(pairW * (1.0 - share));
+        lastPaneDividerPress = -1;  // a press that dragged does not start a double-click
+        layoutChanged();
+    }
+
+    void GwPlot::setBamHeights(const std::vector<float> &weights) {
+        for (size_t i = 0; i < bam_paths.size(); ++i) {
+            const float w = i < weights.size() ? weights[i] : 1.0f;
+            if (std::isfinite(w) && w > 0 && w != 1.0f) bam_height_weights[bam_paths[i]] = w;
+            else bam_height_weights.erase(bam_paths[i]);
+        }
+        layoutChanged();
+    }
+
+    void GwPlot::layoutChanged() {
+        setScaling();
+        for (auto &cl : collections) {
+            cl.resetDrawState();
+        }
+        imageCache.clear();
+        imageCacheQueue.clear();
+        redraw = true;
+        if (window) glfwPostEmptyEvent();
+    }
+
+    int GwPlot::getCollectionIdx(float x, float y) {
+        regionSelection = regionAt(x);
         if (y <= refSpace) {
             return REFERENCE_TRACK;
         } else if (!tracks.empty() && y > tracksTop() && y < (fb_height - sliderSpace)) {
@@ -1851,9 +1995,7 @@ namespace Manager {
         }
         int i = 0;
         if (visibleBams() == 0) {
-            i = (int)(x / ((float)drawingWidth() / (float)regions.size()));
-            i = (i >= (int)regions.size()) ? (int)regions.size() - 1 : i;
-            return i;
+            return regionAt(x);
         } else if (visibleBams() <= 1) {
             for (auto &cl: collections) {
                 float min_x = cl.xOffset;
@@ -1869,8 +2011,8 @@ namespace Manager {
             for (auto &cl: collections) {
                 float min_x = cl.xOffset;
                 float max_x = cl.xScaling * ((float) (cl.region->end - cl.region->start)) + min_x;
-                float min_y = cl.yOffset - covY;
-                float max_y = min_y + trackY + covY;
+                float min_y = cl.yOffset - cl.covH;
+                float max_y = min_y + cl.readH + cl.covH;
                 if (x > min_x && x < max_x && y > min_y && y < max_y)
                     return i;
                 i += 1;
@@ -1923,7 +2065,7 @@ namespace Manager {
         shiftPress = mods & GLFW_MOD_SHIFT;
         if (kind == "cancel") {
             leftMouseDown = false;
-            scaleBarDragging = false; tabBorderPress=false; boundaryIndex=0;
+            scaleBarDragging = false; tabBorderPress=false; boundaryIndex=0; regionDividerDrag=-1; paneDividerDrag=-1;
             resetDragState();
             return;
         }
@@ -1943,6 +2085,63 @@ namespace Manager {
             bool dragged;
             ~UndoScope() { if (history) history->released(x, y, dragged); }
         } undoScope{action == GLFW_RELEASE ? undo.get() : nullptr, xPos_fb, yPos_fb, mouseDragged};
+        // Dragging the line between two regions resizes them; a double-click makes all regions equal
+        if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_PRESS && !captureText) {
+            const int divider = regionDividerAt(xW, yW);
+            if (divider >= 0) {
+                if (undo) undo->pressed(xPos_fb, yPos_fb, true);  // the resize is recorded on release
+                const double now = std::chrono::duration<double>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count();
+                if (divider == lastDividerIdx && now - lastDividerPress < 0.4) {
+                    setRegionWidths({});
+                    lastDividerPress = -1;
+                    lastDividerIdx = -1;
+                    regionDividerDrag = 0;  // held until release, but there is no line 0 to drag
+                } else {
+                    lastDividerPress = now;
+                    lastDividerIdx = divider;
+                    regionDividerDrag = divider;
+                    dividerBaseSpans.clear();
+                    for (const auto &rgn : regions) dividerBaseSpans.emplace_back(rgn.start, rgn.end);
+                    dividerBaseWidths = regionWidths;
+                }
+                return;
+            }
+        }
+        // The same for the line between two alignment files
+        if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_PRESS && !captureText && regionDividerDrag < 0) {
+            const int divider = paneDividerAt(xW, yW);
+            if (divider >= 0) {
+                if (undo) undo->pressed(xPos_fb, yPos_fb, true);
+                const double now = std::chrono::duration<double>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count();
+                if (divider == lastPaneDividerIdx && now - lastPaneDividerPress < 0.4) {
+                    setBamHeights({});
+                    lastPaneDividerPress = -1;
+                    lastPaneDividerIdx = -1;
+                    paneDividerDrag = 0;  // held until release, but there is no line 0 to drag
+                } else {
+                    lastPaneDividerPress = now;
+                    lastPaneDividerIdx = divider;
+                    paneDividerDrag = divider;
+                }
+                return;
+            }
+        }
+        if (paneDividerDrag >= 0) {
+            if (action == GLFW_RELEASE) {
+                paneDividerDrag = -1;
+                resetDragState();
+            }
+            return;
+        }
+        if (regionDividerDrag >= 0) {
+            if (action == GLFW_RELEASE) {
+                regionDividerDrag = -1;
+                resetDragState();
+            }
+            return;
+        }
         if (undo && action == GLFW_PRESS) {
             // Dragging the view is not recorded, but jumping along the chromosome or selecting on the
             // scale bar is, when the button is released
@@ -1997,8 +2196,7 @@ namespace Manager {
                     translation_row_locked = true;
                     translation_hover_active = false;
                 }
-                setScaling();
-                setDrawContext(ctx);
+                setScaling();  // also refreshes the draw context
                 redraw = true;
                 for (auto& cl : collections) cl.resetDrawState();
                 resetDragState();
@@ -2035,8 +2233,7 @@ namespace Manager {
             const float arrowY = refSpace - boxHeight - gap * 0.25f - ctx.translationTrackHeight + (boxHeight - arrowSize) * 0.5f;
             if (xW >= arrowX && xW < arrowX + arrowSize && yW >= arrowY && yW < arrowY + arrowSize) {
                 opts.forward_strand = !opts.forward_strand;
-                setScaling();
-                setDrawContext(ctx);
+                setScaling();  // also refreshes the draw context
                 redraw = true;
                 processed = false;
                 return;
@@ -2208,8 +2405,7 @@ namespace Manager {
         if (y < topMenuSpace || y > bottom || x < 0 || x >= drawingWidth()) return false;
         scaleBarDragging = true;
         scaleBarDragStartX = x;
-        const float column = float(drawingWidth()) / regions.size();
-        scaleBarDragRegionIdx = std::clamp(int(x / column), 0, int(regions.size()) - 1);
+        scaleBarDragRegionIdx = regionAt(x);
         xDrag = DRAG_UNSET; yDrag = DRAG_UNSET;
         return true;
     }
@@ -2229,8 +2425,8 @@ namespace Manager {
                 scaleBarDragging = false;
                 // xW is in framebuffer coords (same as scaleBarDragStartX)
                 if (std::abs(xW - (float)scaleBarDragStartX) >= 5) {
-                    float colWidth = (float)drawingWidth() / (float)regions.size();
-                    float xOffset = gap + colWidth * (float)scaleBarDragRegionIdx;
+                    float colWidth = regionW(scaleBarDragRegionIdx);
+                    float xOffset = gap + regionLeft(scaleBarDragRegionIdx);
                     float scaleWidth = colWidth - gap - gap;
                     Utils::Region& region = regions[scaleBarDragRegionIdx];
                     double xScaling = scaleWidth / (double)(region.end - region.start);
@@ -2354,9 +2550,9 @@ namespace Manager {
             }
         };
         if (collections.empty()) {
-            float xScaling = (float)((regionWidth - gap - gap) /
+            float xScaling = (float)((regionW(regionSelection) - gap - gap) /
                               ((double)(regions[regionSelection].end - regions[regionSelection].start)));
-            float xOffset = (regionWidth * (float)regionSelection) + gap;
+            float xOffset = regionLeft(regionSelection) + gap;
             Term::printRefSeq(&regions[regionSelection], xW, xOffset, xScaling, out);
             pushSeqPopup(&regions[regionSelection], xOffset, xScaling);
         } else {
@@ -2446,13 +2642,10 @@ namespace Manager {
 
     void GwPlot::printTrackInformation(int idx, float xW, float yW) {
         std::ostream& out = (terminalOutput) ? std::cout : outStr;
-        float rS = ((float)drawingWidth() / (float)regions.size());
-        int tIdx = (int)((xW) / rS);
+        int tIdx = regionAt(xW);
         if (tIdx < (int)regions.size()) {
-            float relX = xW - gap;
-            if (tIdx > 0) {
-                relX -= (float)tIdx * rS;
-            }
+            const float rS = regionW(tIdx);
+            float relX = xW - gap - regionLeft(tIdx);
             relX /= (rS - gap - gap);
             if (relX < 0 || relX > 1) {
                 return;
@@ -2873,7 +3066,7 @@ namespace Manager {
                 yDrag = DRAG_UNSET;
                 return;
             }
-            level = ((yW - (float)cl.yOffset) / yScaling);
+            level = ((yW - (float)cl.yOffset) / cl.yScaling);
             if (level < 0) {
                 out << std::endl;
                 xDrag = DRAG_UNSET;
@@ -2886,7 +3079,7 @@ namespace Manager {
             }
         } else {
             int max_bound = opts.max_tlen;
-            level = (int)((yW - (float)cl.yOffset) / (((trackY - gap) * 0.95) / (float)(max_bound)));
+            level = (int)((yW - (float)cl.yOffset) / (((cl.readH - gap) * 0.95) / (float)(max_bound)));
             slop = (int)(max_bound * 0.025);
             slop = (slop <= 0) ? 25 : slop;
         }
@@ -2979,7 +3172,8 @@ namespace Manager {
         if (xDrag == DRAG_UNSET || regions.empty() || windowW <= 0) return;
         if ((!mouseDragged && std::fabs(xDrag) < 5) || std::fabs(yDrag) > std::fabs(xDrag)) return;
         Utils::Region &region = regions[regionSelection];
-        auto w = (float)(clicked.end - clicked.start) * (float)regions.size();
+        // The drag spans the clicked column, so its width sets how far the region moves
+        auto w = (float)(clicked.end - clicked.start) * ((float)drawingWidth() / std::fmax(1.0f, regionW(regionSelection)));
         int travel = (int)(w * (xDrag / (windowW * (double)drawingWidth() / fb_width)));
         int start = std::max(0, clicked.start - travel);
         int end = start + (clicked.end - clicked.start);
@@ -3352,6 +3546,30 @@ namespace Manager {
             redraw = true;
         }
 
+        // Resizing two regions or two alignment panes
+        if (regionDividerDrag >= 0) {
+            if (state == GLFW_PRESS) {
+                dragRegionDivider(regionDividerDrag, (float)xPos_fb);
+            } else {
+                regionDividerDrag = -1;
+            }
+            if (wind) glfwSetCursor(wind, hCursor);
+            return;
+        }
+        if (paneDividerDrag >= 0) {
+            if (state == GLFW_PRESS) {
+                dragPaneDivider(paneDividerDrag, (float)yPos_fb);
+            } else {
+                paneDividerDrag = -1;
+            }
+            if (wind) glfwSetCursor(wind, vCursor);
+            return;
+        }
+        const bool nearDivider = state != GLFW_PRESS && !tabBorderPress &&
+                                 regionDividerAt((float)xPos_fb, (float)yPos_fb) >= 0;
+        const bool nearPaneDivider = !nearDivider && state != GLFW_PRESS && !tabBorderPress &&
+                                     paneDividerAt((float)xPos_fb, (float)yPos_fb) >= 0;
+
         std::vector<float> trackBoundaries;
         bool nearBoundary = false;
         if (!tracks.empty()) {
@@ -3382,6 +3600,13 @@ namespace Manager {
             if (!nearBoundary) {
                 if (wind) glfwSetCursor(wind, normalCursor);
             }
+        }
+        if (nearDivider) {
+            if (wind) glfwSetCursor(wind, hCursor);
+        } else if (nearPaneDivider) {
+            if (wind) glfwSetCursor(wind, vCursor);
+        } else if (tracks.empty() && state != GLFW_PRESS && wind) {
+            glfwSetCursor(wind, normalCursor);
         }
 
         if (state == GLFW_PRESS) {
@@ -3520,7 +3745,7 @@ namespace Manager {
                 if (std::fabs(xDrag) > std::fabs(yDrag) && region.end - region.start < 75000) {
                     regionSelection = dragRegionSelection;  // restore before updating reads
                     printRegionInfo();
-                    auto w = (float) (region.end - region.start) * (float) regions.size();
+                    auto w = (float) (region.end - region.start) * ((float)drawingWidth() / std::fmax(1.0f, regionW(regionSelection)));
                     int travel = (int) (w * (xDrag / (windowW * (double)drawingWidth() / fb_width)));
                     if (region.start - travel < 1) {
                         return;
@@ -3562,7 +3787,7 @@ namespace Manager {
                     if (std::fabs(yDrag) > std::fabs(xDrag) && std::fabs(yDrag) > 1) {
                         float travel_y;
                         if (!opts.tlen_yscale) {
-                            travel_y = ((yDrag / monitorScale) /  (windowH / (trackY / fb_height)) ) * windowH;
+                            travel_y = ((yDrag / monitorScale) /  (windowH / (cl.readH / fb_height)) ) * windowH;
                         } else {
                             travel_y = yDrag /
                                        ((float) ((windowH * (1 - opts.tab_track_height)) / (float) std::max(visibleBams(), 1)) /
@@ -3613,13 +3838,10 @@ namespace Manager {
                     if (tracks.empty()) {
                         return;
                     }
-		            float rgS = ((float)drawingWidth() / (float)regions.size());
-		            int tIdx = (int)((xPos_fb) / rgS);
+		            int tIdx = regionAt((float)xPos_fb);
 		            if (tIdx < (int)regions.size()) {
-			            float relX = xPos_fb - gap;
-			            if (tIdx > 0) {
-				            relX -= (float)tIdx * rgS;
-			            }
+			            const float rgS = regionW(tIdx);
+			            float relX = (float)xPos_fb - gap - regionLeft(tIdx);
 			            relX /= (rgS - gap - gap);
 						if (relX < 0 || relX > 1) {
 							return;
@@ -3642,8 +3864,8 @@ namespace Manager {
                     if (regionSelection >= (int)regions.size()) {
                         return;
                     }
-                    float xScaling = (float)((regionWidth - gap - gap) / ((double)(regions[regionSelection].end -regions[regionSelection].start)));
-                    float xOffset = (regionWidth * (float)regionSelection) + gap;
+                    float xScaling = (float)((regionW(regionSelection) - gap - gap) / ((double)(regions[regionSelection].end -regions[regionSelection].start)));
+                    float xOffset = regionLeft(regionSelection) + gap;
                     if (collections.empty()) {
                         Term::updateRefGenomeSeq(&regions[regionSelection], (float) xPos_fb, xOffset, xScaling, out);
                     } else {
@@ -3668,7 +3890,7 @@ namespace Manager {
                 assert (cl.region != nullptr);
                 regionSelection = cl.regionIdx;
 	            int pos = (int) ((((double)xPos_fb - (double)cl.xOffset) / (double)cl.xScaling) + (double)cl.region->start);
-                float f_level = ((yPos_fb - (float) cl.yOffset) / (trackY / (float)(cl.levelsStart.size() - cl.vScroll )));
+                float f_level = ((yPos_fb - (float) cl.yOffset) / (cl.readH / (float)(cl.levelsStart.size() - cl.vScroll )));
 	            int level = (f_level < 0) ? -1 : (int)(f_level);
 	            if (level < 0 && cl.region->end - cl.region->start < 75000) {
 		            Term::clearLine(out);

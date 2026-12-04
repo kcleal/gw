@@ -69,8 +69,8 @@ namespace Drawing {
     void drawCoverage(const Themes::IniOptions &opts, std::vector<Segs::ReadCollection> &collections,
                       SkCanvas * const canvas, const Themes::Fonts &fonts,
                       std::vector<std::string> &bam_paths, const drawContext& ctx) {
-        const float covYh = ctx.covYh;
         const float refSpace = ctx.refSpace;
+        (void)refSpace;
         // const float gap = ctx.gap;
         const float monitorScale = ctx.monitorScale;
 
@@ -82,8 +82,6 @@ namespace Drawing {
         std::vector<sk_sp<SkTextBlob> > text_ins;
         std::vector<float> textX, textY;
         std::vector<float> textX_ins, textY_ins;
-        const float covY = covYh * 0.95;
-        const float covY_f = covY * 0.3;
         float yOffsetAll;
 
         for (auto &cl: collections) {
@@ -91,7 +89,10 @@ namespace Drawing {
                 continue;
             }
             cl.skipDrawingCoverage = true;
-            yOffsetAll = ((cl.yPixels + ctx.bamGap) * cl.slot) + refSpace;
+            // Each pane has its own coverage height
+            yOffsetAll = cl.paneTop;
+            const float covY = cl.covH * 0.95;
+            const float covY_f = covY * 0.3;
 
             float xScaling = cl.xScaling;
             float xOffset = cl.xOffset;
@@ -288,7 +289,7 @@ namespace Drawing {
 
             auto drawTriangle = [&](int pos) {
                 // Nudged down so the top edge stays inside the panel's clip area
-                const float top = refSpace + (cl.slot * (cl.yPixels + ctx.bamGap)) + 4 * monitorScale;
+                const float top = cl.paneTop + 4 * monitorScale;
                 const float half = fonts.overlayHeight * 0.5f;
                 const float x = (cl.xScaling * (float)(pos - cl.region->start)) + cl.xOffset;
                 // No clip is set here, and only the panel is cleared between redraws, so a
@@ -877,7 +878,8 @@ namespace Drawing {
                   const Themes::Fonts &fonts,
                   const int regionBegin, const int Y, const int regionLen, const int starti, int const lastEndi,
                   const float regionPixels, const float xScaling, const float yScaling, const float xOffset, const float yOffset,
-                  std::vector<TextItem> &text, const bool indelTextFits, const float halfPolygonHeight) {
+                  std::vector<TextItem> &text, const bool indelTextFits, const float halfPolygonHeight,
+                  const float monitorScale) {
         const int isize = starti - lastEndi;
         const int lastEnd = lastEndi - regionBegin;
         const int startRelative = starti - regionBegin;
@@ -907,7 +909,12 @@ namespace Drawing {
                 }
             } else { // Draw dot or line without text
                 if (delEnd - delBegin < 2) {
-                    canvas->drawPoint(delBegin + xOffset, yh, opts.theme.lcBright);
+                    // A filled dot, a little wider than the line width, so large deletions stand out
+                    SkPaint dotPaint = opts.theme.fcDelDot;
+                    dotPaint.setStyle(SkPaint::kFill_Style);
+                    dotPaint.setAntiAlias(true);
+                    const float r = std::fmin(halfPolygonHeight, 1.5f * std::fmax(1.0f, monitorScale));
+                    canvas->drawCircle(delBegin + xOffset, yh, r, dotPaint);
                 } else {
                     drawHLine(canvas, path, opts.theme.lcGap, delBegin + xOffset, yh, delEnd + xOffset);
                 }
@@ -917,7 +924,9 @@ namespace Drawing {
         }
     }
 
-    void drawMods(SkCanvas *const canvas, SkRect &rect, const Themes::BaseTheme &theme, const Utils::Region *region,
+    // modPaints: the theme's ModPaints with the dot size set for this pane (see drawCollection)
+    void drawMods(SkCanvas *const canvas, SkRect &rect, const std::array<std::array<SkPaint, 4>, 4> &modPaints,
+                  const Utils::Region *region,
                   const Segs::Align &align,
                   const float width, const float xScaling, const float xOffset, const float mmPosOffset, const float yScaledOffset,
                   const float pH, const int l_qseq, const float monitorScale, const bool as_dots,
@@ -943,10 +952,10 @@ namespace Drawing {
         auto mod_it = align.any_mods.begin();
         auto mod_end = align.any_mods.end();
 
-        auto mc_paint = &theme.ModPaints[0];
-        auto hmc_paint = &theme.ModPaints[1];
-        auto other_paint = &theme.ModPaints[2];
-        auto unmod_paint = &theme.ModPaints[3];
+        auto mc_paint = &modPaints[0];
+        auto hmc_paint = &modPaints[1];
+        auto other_paint = &modPaints[2];
+        auto unmod_paint = &modPaints[3];
         // Each paint row holds four opacities; a call's probability (0-255) picks one, >> 6 giving 0-3
         // Unmodified bases sit in the row of the modification they were called against
         auto unmodY = [&](char type) { return type == 'm' ? top : (type == 'h' ? bottom : middle); };
@@ -1037,12 +1046,24 @@ namespace Drawing {
     void drawCollection(const Themes::IniOptions &opts, Segs::ReadCollection &cl,
                   SkCanvas *const canvas, const Themes::Fonts &fonts,
                   std::vector<std::string> &bam_paths, const drawContext& ctx) {
-        const float yScaling = ctx.yScaling;
+        // Row pitch, read height and arrow length belong to this collection's pane
+        const float yScaling = cl.yScaling;
         const int linkOp = ctx.linkOp;
-        const float pointSlop = ctx.pointSlop;
-        const float textDrop = ctx.textDrop;
-        const float pH = ctx.pH;
+        const float pointSlop = cl.pointSlop;
+        const float textDrop = cl.textDrop;
+        const float pH = cl.pH;
         const float monitorScale = ctx.monitorScale;
+        // Mod dots scale with this pane's read height, but stay big enough to see when rows are thin
+        std::array<std::array<SkPaint, 4>, 4> modPaints;
+        if (opts.parse_mods) {
+            modPaints = opts.theme.ModPaints;
+            const float sw = std::fmax(std::fmin(pH * 0.333f, 6 * monitorScale), 2.5f * monitorScale);
+            for (auto &row : modPaints) {
+                for (auto &paint : row) {
+                    paint.setStrokeWidth(sw);
+                }
+            }
+        }
 
         const Themes::BaseTheme &theme = opts.theme;
         // Pointers into the theme: avoids copy-assigning an SkPaint per read
@@ -1189,7 +1210,8 @@ namespace Drawing {
                             }
                         }
                         drawDeletionLine(canvas, path, opts, fonts, regionBegin, Y, regionLen, starti, lastEnd,
-                            regionPixels, xScaling, yScaling, xOffset, yOffset, text_del, indelTextFits, halfPolygonHeight);
+                            regionPixels, xScaling, yScaling, xOffset, yOffset, text_del, indelTextFits, halfPolygonHeight,
+                            monitorScale);
                     }
                 }
 
@@ -1340,7 +1362,7 @@ namespace Drawing {
             }
             // Add modifications
             if (opts.parse_mods && regionLen <= opts.mod_threshold) {
-                drawMods(canvas, rect, theme, cl.region, a, (float) width, xScaling, xOffset, mmPosOffset,
+                drawMods(canvas, rect, modPaints, cl.region, a, (float) width, xScaling, xOffset, mmPosOffset,
                          yScaledOffset, pH, l_qseq, monitorScale, regionLen <= 20000, opts.mods_unmodified);
             }
         }
@@ -1444,17 +1466,18 @@ namespace Drawing {
             SkPaint label = theme.tcLabels;
             label.setAlphaf(0.7f);
             for (int group = 0; group < groups; ++group) {
-                const int row = group * opts.ylim / groups;
+                const int rowsShown = cl.rowLimit(opts.ylim);
+                const int row = group * rowsShown / groups;
                 const float top = yOffset + row * yScaling;
                 if (group > 0) {
-                    const int previous = (group - 1) * opts.ylim / groups;
+                    const int previous = (group - 1) * rowsShown / groups;
                     const bool gap = row - previous >= 3;
                     const float lineY = top - (gap ? yScaling * 0.5f : (yScaling - pH) * 0.5f);
                     canvas->drawLine(xOffset, lineY, xOffset + regionPixels, lineY, separator);
                 }
                 const std::string text = Utils::sortGroupLabel(sortGroup, cl.sortLevels[group]);
                 // Omit labels when the group is too short to fit the text.
-                const int endRow = (group + 1) * opts.ylim / groups;
+                const int endRow = (group + 1) * rowsShown / groups;
                 if ((endRow - row) * yScaling < fonts.overlayHeight + 4 * monitorScale) continue;
                 const float width = fonts.overlay.measureText(text.data(), text.size(), SkTextEncoding::kUTF8);
                 if (width + 8 * monitorScale > regionPixels) continue;
@@ -1528,7 +1551,6 @@ namespace Drawing {
     void drawRef(const Themes::IniOptions &opts,
                  std::vector<Utils::Region> &regions,
                  SkCanvas *const canvas, const Themes::Fonts &fonts, const drawContext& ctx) {
-        const int fb_width = (int)ctx.fb_width;
         const float refSpace = ctx.refSpace;
         const float gap = ctx.gap;
         if (regions.empty()) {
@@ -1538,10 +1560,7 @@ namespace Drawing {
         static const SkPaint defaultPaint;
         const SkPaint *faceColor = &defaultPaint;  // pointer into the theme: no SkPaint copy per base
         const Themes::BaseTheme &theme = opts.theme;
-        const double regionW = (double) fb_width / (double) regions.size();
-        const double xPixels = regionW - gap - gap;
         const float textW = fonts.overlayWidth;
-        const float minLetterSize = (textW > 0) ? ((float) fb_width / (float) regions.size()) / textW : 0;
         int index = 0;
         const float refBaselineShift = ctx.show_translation ? ctx.translationTrackHeight : 0.0f;
         const double mmPosOffset = refSpace - fonts.overlayHeight - (gap*0.25) - refBaselineShift;
@@ -1554,6 +1573,9 @@ namespace Drawing {
             if (size <= 0) {
                 continue;
             }
+            const double regionW = (double) ctx.colWidth((size_t) index);
+            const double xPixels = regionW - gap - gap;
+            const float minLetterSize = (textW > 0) ? ctx.colWidth((size_t) index) / textW : 0;
             const double xScaling = xPixels / size;
             const char *ref = rgn.refSeq;
             if (ref == nullptr) {
@@ -1566,7 +1588,7 @@ namespace Drawing {
             } else {
                 mmScaling = 1 * xScaling;
             }
-            double i = regionW * index;
+            double i = (double) ctx.colLeft((size_t) index);
             i += gap;
             if (textW > 0 && (float) size < minLetterSize && fonts.overlayHeight <= refSpace * 1.35) {
                 const double v = (xScaling - textW) * 0.5;
@@ -1719,8 +1741,6 @@ namespace Drawing {
         SkPaint mutedPaint = theme.fcCodonOther;
         SkPaint activeBg   = theme.bgCodonSelected;
 
-        const double regionW = (double)ctx.fb_width / (double)regions.size();
-        const double xPixels = std::max(0.0, regionW - gap - gap);
         const float minCodonTextWidth = fonts.overlayWidth * 1.2f;
 
         int activeFrame = opts.translation_frame;
@@ -1735,6 +1755,8 @@ namespace Drawing {
         const float textBaseline = textTop + textRowHeight * 0.8f + 2.5f * monitorScale;
         const float tickY = laneAreaTop - gap * 0.5f;
         const float tickLen = monitorScale * 5.0f;
+        SkPaint tickPaint = theme.lcCodonTick;
+        tickPaint.setStrokeWidth(3.0f * monitorScale);
 
         SkRect rect;
         char triplet[4];
@@ -1750,9 +1772,10 @@ namespace Drawing {
                 regionIdx += 1;
                 continue;
             }
+            const double xPixels = std::max(0.0, (double) ctx.colWidth((size_t) regionIdx) - gap - gap);
             const double xScaling = xPixels / size;
             const double codonW = xScaling * 3.0;
-            const double regionX = regionW * regionIdx + gap;
+            const double regionX = (double) ctx.colLeft((size_t) regionIdx) + gap;
             const float laneW = (float)xPixels;
 
             // Clip to this pane, so codons straddling the right edge don't bleed into the next pane
@@ -1810,7 +1833,9 @@ namespace Drawing {
                 rect.setXYWH((float)(regionX + (selectedCodon - rgn.start) * xScaling), laneY, (float)codonW, laneHeight);
                 rect.outset(monitorScale, monitorScale);
                 canvas->drawRect(rect, theme.fcSelectedCodon);
-                canvas->drawRect(rect, theme.lcSelectedBase);
+                SkPaint outline = theme.lcSelectedBase;
+                outline.setStrokeWidth(1.5f * monitorScale);
+                canvas->drawRect(rect, outline);
             }
 
             // Active text row (only for the selected frame) plus small codon tick
@@ -1836,7 +1861,7 @@ namespace Drawing {
                     // Draw a tick at each interior codon boundary (between nucleotides),
                     // so the marks read like TTA|CCT|TGT.
                     if (!firstCodon) {
-                        canvas->drawLine(bx, tickY, bx, tickY + tickLen, theme.lcCodonTick);
+                        canvas->drawLine(bx, tickY, bx, tickY + tickLen, tickPaint);
                     }
                     firstCodon = false;
                 }
@@ -1861,12 +1886,8 @@ namespace Drawing {
         const float fb_height = ctx.fb_height;
         const size_t nRegions = ctx.nRegions;
         const size_t nbams = ctx.nbams;
-        const float trackY = ctx.trackY;
-        const float covY = ctx.covY;
         const int nTracks = (int)ctx.nTracks;
-        const float refSpace = ctx.refSpace;
         const float gap = ctx.gap;
-        const float totalCovY = ctx.totalCovY;
         if (nRegions == 0) {
             return;  // nothing is plotted yet, so there are no panels to separate
         }
@@ -1880,28 +1901,20 @@ namespace Drawing {
         //     path.reset();
         // }
         if (nRegions > 1) {
-            float x = fb_width / nRegions;
-            float step = x;
             path.reset();
-            for (int i = 0; i < (int) nRegions - 1; ++i) {
+            for (size_t i = 0; i + 1 < nRegions; ++i) {
+                const float x = ctx.colLeft(i) + ctx.colWidth(i);
                 path.moveTo(x, 0);
                 path.lineTo(x, fb_height);
-                x += step;
             }
             canvas->drawPath(path.snapshot(), opts.theme.lcLightJoins);
         }
         if (nbams > 1) {
-            float y = trackY + covY;
-            float step = y + ctx.bamGap;  // the gap sits below each line
-            y += refSpace;
-            // When coverage is off, cl.yOffset includes fonts.overlayHeight as a header gap;
-            // separators must match the actual bottom of each BAM's read area.
-            if (totalCovY == 0) y += ctx.overlayHeight;
+            // One line at the bottom of each pane's reads (GwPlot::panes); the gap sits below it
             path.reset();
-            for (int i = 0; i < (int) nbams - 1; ++i) {
+            for (const float y : ctx.paneSeparators) {
                 path.moveTo(gap, y);
                 path.lineTo(fb_width - gap, y);
-                y += step;
             }
             canvas->drawPath(path.snapshot(), opts.theme.lcLightJoins);
         }
@@ -2618,8 +2631,6 @@ namespace Drawing {
         float gap2 = 2 * gap;
         float padX = gap;
 
-        float stepX = fb_width / (float) regions.size();
-
         // start of tracks on canvas (GwPlot::tracksTop). Floored at refSpace: drawRef()
         // paints the reference bases before this runs, so an oversized panel would
         // otherwise cover that row.
@@ -2635,8 +2646,12 @@ namespace Drawing {
         int regionIdx = 0;
         for (auto &rgn: regions) {
             if (rgn.end <= rgn.start) {
+                regionIdx += 1;
                 continue;
             }
+            // This region's column (GwPlot::regionLefts / regionWidths)
+            const float stepX = ctx.colWidth((size_t) regionIdx);
+            padX = ctx.colLeft((size_t) regionIdx) + gap;
             bool any_text = true;
             float xScaling = (stepX - gap2) / (float) (rgn.end - rgn.start);
             float trackTop = y;  // top of the current track
@@ -2835,7 +2850,6 @@ namespace Drawing {
 
                 canvas->restore();
             }
-            padX += stepX;
             regionIdx += 1;
         }
         opts.theme.lcLightJoins.setAntiAlias(false);
@@ -2955,7 +2969,6 @@ namespace Drawing {
                            std::vector<Utils::Region> &regions,
                            const std::unordered_map<std::string, std::vector<Ideo::Band>> &ideogram,
                            SkCanvas *const canvas, const drawContext& ctx) {
-        const float fb_width = ctx.fb_width;
         const float fb_height = ctx.fb_height - ctx.commandBarSpace;
         const float monitorScale = ctx.monitorScale;
         const float plot_gap = ctx.gap;
@@ -2988,9 +3001,6 @@ namespace Drawing {
 
         float yh = std::fmax((float) (fb_height * 0.0175), 10 * monitorScale);
 
-        float colWidth = (float) fb_width / (float) regions.size();
-
-
         float chrom_name_text_bottom = fb_height - plot_gap - plot_gap + (fonts.overlayHeight / 2);
         float regionIdx = 0;
         for (auto& region: regions) {
@@ -3000,8 +3010,11 @@ namespace Drawing {
                 continue;
             }
 
+            // This region's column (GwPlot::regionLefts / regionWidths)
+            const float colLeftX = ctx.colLeft((size_t) regionIdx);
+            const float colWidth = ctx.colWidth((size_t) regionIdx);
             sk_sp<SkTextBlob> blob = SkTextBlob::MakeFromString(region.chrom.c_str(), fonts.overlay);
-            canvas->drawTextBlob(blob, (regionIdx * colWidth) + plot_gap, chrom_name_text_bottom, opts.theme.tcDel);
+            canvas->drawTextBlob(blob, colLeftX + plot_gap, chrom_name_text_bottom, opts.theme.tcDel);
 
             region.chromNameWidth = fonts.measureTextWidth(region.chrom);
 
@@ -3022,7 +3035,7 @@ namespace Drawing {
             if (w < 3) {
                 w = 3;
             }
-            float xp = (regionIdx * colWidth) + h_gap;
+            float xp = colLeftX + h_gap;
 
             region.ideogramStart = xp;
             region.ideogramEnd = xp + drawWidth;
@@ -3073,7 +3086,7 @@ namespace Drawing {
                 }
 
                 canvas->save();
-                clip.setXYWH(plot_gap + (regionIdx * colWidth), ctx.topMenuSpace + 1, scaleWidth, fonts.overlayHeight * 2 + plot_gap);
+                clip.setXYWH(plot_gap + colLeftX, ctx.topMenuSpace + 1, scaleWidth, fonts.overlayHeight * 2 + plot_gap);
                 canvas->clipRect(clip, SkClipOp::kIntersect );
 
                 int position = (region.start / (int)nice_tick) * (int)nice_tick;
@@ -3084,7 +3097,7 @@ namespace Drawing {
                 SkPathBuilder path;
                 double xScaling = (scaleWidth / (double)region.regionLen);
 
-                float xOffset = plot_gap + (colWidth * regionIdx);
+                float xOffset = plot_gap + colLeftX;
                 float last_x = -1;
 
                 for (int i = 0; i <= num_divisions; ++i) {

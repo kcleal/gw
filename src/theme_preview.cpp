@@ -102,6 +102,9 @@ sk_sp<SkImage> renderThemePreview(const Themes::IniOptions& source, int width, i
     ctx.covYh = ctx.covY = 60; ctx.monitorScale = 1; ctx.gap = 10;
     ctx.trackY = 350; ctx.yScaling = 28; ctx.pH = 20; ctx.pointSlop = 5;
     ctx.nRegions = ctx.nbams = 1; ctx.overlayHeight = fonts.overlayHeight;
+    // The collection's pane, as GwPlot::setScaling would set it
+    cl.paneTop = ctx.refSpace; cl.covH = ctx.covY; cl.readH = ctx.trackY;
+    cl.yScaling = ctx.yScaling; cl.pH = ctx.pH; cl.pointSlop = ctx.pointSlop; cl.textDrop = ctx.textDrop;
     auto refCtx = ctx; refCtx.fb_width = 700;
     canvas->save(); canvas->translate(180, 0);
     Drawing::drawRef(opts, regions, canvas, fonts, refCtx);

@@ -807,7 +807,11 @@ namespace Commands {
         }
         if (p->regionSelection >= 0 && p->regionSelection < (int)p->regions.size()) {
             if (command == "mate") {
-                p->regions[p->regionSelection] = Utils::parseRegion(mate);
+                {  // a new locus in the same column keeps the column's width
+                    const float keepWidth = p->regions[p->regionSelection].widthWeight;
+                    p->regions[p->regionSelection] = Utils::parseRegion(mate);
+                    p->regions[p->regionSelection].widthWeight = keepWidth;
+                }
                 p->fetchRefSeq(p->regions[p->regionSelection]);
                 p->processed = false;
                 for (auto &cl: p->collections) {
@@ -1098,7 +1102,11 @@ namespace Commands {
                         if (p->regions[index].chrom == rgn.chrom) {
                             rgn.markers = p->regions[index].markers;
                         }
-                        p->regions[index] = rgn;
+                        {  // a new locus in the same column keeps the column's width
+                            const float keepWidth = p->regions[index].widthWeight;
+                            p->regions[index] = rgn;
+                            p->regions[index].widthWeight = keepWidth;
+                        }
                         p->fetchRefSeq(p->regions[index]);
                     }
                 }
@@ -1113,7 +1121,11 @@ namespace Commands {
                             p->fetchRefSeq(p->regions.back());
                         } else {
                             if (index < (int)p->regions.size()) {
-                                p->regions[index] = rgn;
+                                {  // a new locus in the same column keeps the column's width
+                                    const float keepWidth = p->regions[index].widthWeight;
+                                    p->regions[index] = rgn;
+                                    p->regions[index].widthWeight = keepWidth;
+                                }
                                 p->fetchRefSeq(p->regions[index]);
                             }
                         }
@@ -1794,7 +1806,11 @@ namespace Commands {
             p->regions.push_back(rgn);
             p->fetchRefSeq(p->regions.back());
         } else if (p->regionSelection < (int)p->regions.size()) {
-            p->regions[p->regionSelection] = rgn;
+            {  // a new locus in the same column keeps the column's width
+                const float keepWidth = p->regions[p->regionSelection].widthWeight;
+                p->regions[p->regionSelection] = rgn;
+                p->regions[p->regionSelection].widthWeight = keepWidth;
+            }
             p->fetchRefSeq(p->regions[p->regionSelection]);
         }
         return Err::NONE;
@@ -1847,7 +1863,11 @@ namespace Commands {
                     rgn.sortPos = old.sortPos;
                     rgn.refBaseAtPos = old.refBaseAtPos;
                 }
-                p->regions[p->regionSelection] = rgn;
+                {  // a new locus in the same column keeps the column's width
+                    const float keepWidth = p->regions[p->regionSelection].widthWeight;
+                    p->regions[p->regionSelection] = rgn;
+                    p->regions[p->regionSelection].widthWeight = keepWidth;
+                }
                 p->fetchRefSeq(p->regions[p->regionSelection]);
                 if (p->fai != nullptr) {
                     p->regions[p->regionSelection].chromLen = faidx_seq_len(p->fai, p->regions[p->regionSelection].chrom.c_str());
@@ -1953,6 +1973,7 @@ namespace Commands {
                 alpha += 64;
             }
         }
+        else if (c == "fcDelDot") { e = Themes::GwPaint::fcDelDot; }
         else if (c == "fcUnmod") {
             e = Themes::GwPaint::fcUnmod;
             alpha = 63;
@@ -2558,6 +2579,198 @@ namespace Commands {
         return Err::NONE;
     }
 
+    static void regionWidthUsage(std::ostream& out) {
+        out << "Usage:\n"
+            << "    region-width                     list region widths\n"
+            << "    region-width <index> <frac>      give one region a fraction of the width (0.05-0.95)\n"
+            << "    region-width <w0>,<w1>,...       relative widths, one per region e.g. 2,1,1\n"
+            << "    region-width equal               make all regions the same width\n";
+    }
+
+    Err set_region_width(Plot* p, const std::vector<std::string>& parts, std::ostream& out) {
+        const size_t n = p->regions.size();
+        if (n == 0) {
+            out << "No regions open\n";
+            return Err::NONE;
+        }
+        double total = 0;
+        for (const auto& rgn : p->regions) total += Plot::regionWeight(rgn);
+        if (parts.size() < 2) {
+            out << "Index  Fraction  Width(px)  Region\n";
+            for (size_t i = 0; i < n; ++i) {
+                out << std::setw(5) << std::left << i << "  "
+                    << std::setw(8) << std::fixed << std::setprecision(3)
+                    << Plot::regionWeight(p->regions[i]) / total << "  "
+                    << std::setw(9) << (int)p->regionW((int)i) << "  "
+                    << p->regions[i].toString() << "\n";
+            }
+            out << std::defaultfloat;
+            return Err::NONE;
+        }
+        if (n < 2) {
+            out << "Only one region is open; it uses the full width\n";
+            return Err::NONE;
+        }
+        std::string arg = parts[1];
+        std::transform(arg.begin(), arg.end(), arg.begin(), [](unsigned char c){ return std::tolower(c); });
+        if (arg == "equal" || arg == "reset") {
+            p->setRegionWidths({});
+            return Err::NONE;
+        }
+        if (parts.size() == 2) {  // a comma-separated list of relative widths
+            std::vector<float> weights;
+            for (const auto& item : Utils::split(parts[1], ',')) {
+                try {
+                    size_t used = 0;
+                    const float w = std::stof(item, &used);
+                    if (used != item.size() || !std::isfinite(w) || w <= 0) throw std::invalid_argument(item);
+                    weights.push_back(w);
+                } catch (...) {
+                    out << termcolor::red << "Error:" << termcolor::reset << " '" << item
+                        << "' is not a positive number\n";
+                    regionWidthUsage(out);
+                    return Err::SILENT;
+                }
+            }
+            if (weights.size() != n) {
+                out << termcolor::red << "Error:" << termcolor::reset << " " << weights.size()
+                    << " widths given for " << n << " regions\n";
+                regionWidthUsage(out);
+                return Err::SILENT;
+            }
+            p->setRegionWidths(weights);
+            return Err::NONE;
+        }
+        int index;
+        double frac;
+        try {
+            size_t used = 0;
+            index = std::stoi(parts[1], &used);
+            if (used != parts[1].size()) throw std::invalid_argument(parts[1]);
+            frac = std::stod(parts[2], &used);
+            if (used != parts[2].size() || !std::isfinite(frac)) throw std::invalid_argument(parts[2]);
+        } catch (...) {
+            regionWidthUsage(out);
+            return Err::SILENT;
+        }
+        if (index < 0 || index >= (int)n) {
+            out << termcolor::red << "Error:" << termcolor::reset << " region index must be 0-" << n - 1 << "\n";
+            return Err::SILENT;
+        }
+        const double clamped = std::clamp(frac, 0.05, 0.95);
+        if (clamped != frac) out << "Clamped region fraction to " << clamped << "\n";
+        // The others share the rest of the width in their current proportions
+        const double others = total - Plot::regionWeight(p->regions[index]);
+        std::vector<float> weights(n);
+        for (size_t i = 0; i < n; ++i) {
+            weights[i] = (int)i == index ? (float)clamped
+                                         : (float)((1.0 - clamped) * Plot::regionWeight(p->regions[i]) / others);
+        }
+        p->setRegionWidths(weights);
+        return Err::NONE;
+    }
+
+    static void bamHeightUsage(std::ostream& out) {
+        out << "Usage:\n"
+            << "    bam-height                       list alignment pane heights\n"
+            << "    bam-height <index> <frac>        give one file a fraction of the alignment area (0.05-0.95)\n"
+            << "    bam-height <w0>,<w1>,...         relative heights, one per file e.g. 2,1\n"
+            << "    bam-height equal                 make all panes the same height\n";
+    }
+
+    Err set_bam_height(Plot* p, const std::vector<std::string>& parts, std::ostream& out) {
+        const int n = (int)p->bams.size();
+        if (n == 0) {
+            out << "No alignment files open\n";
+            return Err::NONE;
+        }
+        double total = 0;
+        for (int i = 0; i < n; ++i) if (!p->bamHidden(i)) total += p->bamHeightWeight(i);
+        if (parts.size() < 2) {
+            out << "Index  Fraction  Height(px)  File\n";
+            for (int i = 0, slot = -1; i < n; ++i) {
+                out << std::setw(5) << std::left << i << "  ";
+                if (p->bamHidden(i)) {
+                    out << std::setw(8) << "hidden" << "  " << std::setw(10) << "-" << "  ";
+                } else {
+                    ++slot;
+                    const auto& pane = p->panes[(size_t)slot < p->panes.size() ? slot : 0];
+                    out << std::setw(8) << std::fixed << std::setprecision(3) << p->bamHeightWeight(i) / total << "  "
+                        << std::setw(10) << (int)(pane.covH + pane.readH) << "  ";
+                }
+                out << p->bamLabel(i) << "\n";
+            }
+            out << std::defaultfloat;
+            return Err::NONE;
+        }
+        std::string arg = parts[1];
+        std::transform(arg.begin(), arg.end(), arg.begin(), [](unsigned char c){ return std::tolower(c); });
+        if (arg == "equal" || arg == "reset") {
+            p->setBamHeights({});
+            return Err::NONE;
+        }
+        if (parts.size() == 2) {  // a comma-separated list of relative heights
+            std::vector<float> weights;
+            for (const auto& item : Utils::split(parts[1], ',')) {
+                try {
+                    size_t used = 0;
+                    const float w = std::stof(item, &used);
+                    if (used != item.size() || !std::isfinite(w) || w <= 0) throw std::invalid_argument(item);
+                    weights.push_back(w);
+                } catch (...) {
+                    out << termcolor::red << "Error:" << termcolor::reset << " '" << item
+                        << "' is not a positive number\n";
+                    bamHeightUsage(out);
+                    return Err::SILENT;
+                }
+            }
+            if ((int)weights.size() != n) {
+                out << termcolor::red << "Error:" << termcolor::reset << " " << weights.size()
+                    << " heights given for " << n << " alignment files\n";
+                bamHeightUsage(out);
+                return Err::SILENT;
+            }
+            p->setBamHeights(weights);
+            return Err::NONE;
+        }
+        int index;
+        double frac;
+        try {
+            size_t used = 0;
+            index = std::stoi(parts[1], &used);
+            if (used != parts[1].size()) throw std::invalid_argument(parts[1]);
+            frac = std::stod(parts[2], &used);
+            if (used != parts[2].size() || !std::isfinite(frac)) throw std::invalid_argument(parts[2]);
+        } catch (...) {
+            bamHeightUsage(out);
+            return Err::SILENT;
+        }
+        if (index < 0 || index >= n) {
+            out << termcolor::red << "Error:" << termcolor::reset << " file index must be 0-" << n - 1 << "\n";
+            return Err::SILENT;
+        }
+        if (p->bamHidden(index)) {
+            out << termcolor::red << "Error:" << termcolor::reset << " bam" << index << " is hidden\n";
+            return Err::SILENT;
+        }
+        if (p->visibleBams() < 2) {
+            out << "Only one alignment file is shown; it uses the full height\n";
+            return Err::NONE;
+        }
+        const double clamped = std::clamp(frac, 0.05, 0.95);
+        if (clamped != frac) out << "Clamped height fraction to " << clamped << "\n";
+        // The other shown files share the rest in their current proportions; hidden ones keep theirs
+        const double others = total - p->bamHeightWeight(index);
+        std::vector<float> weights((size_t)n);
+        for (int i = 0; i < n; ++i) {
+            if (i == index) weights[i] = (float)clamped;
+            else if (p->bamHidden(i)) weights[i] = p->bamHeightWeight(i);
+            else weights[i] = (float)((1.0 - clamped) * p->bamHeightWeight(i) / others);
+        }
+        p->setBamHeights(weights);
+        return Err::NONE;
+    }
+
     static void trackHeightUsage(std::ostream& out) {
         out << "Usage:\n"
             << "    track-height                     list current heights\n"
@@ -2965,6 +3178,8 @@ namespace Commands {
                 {"move-track", PARAMS { return move_track(p, parts, out); }},
                 {"introns",  PARAMS { return add_introns(p, command, parts, out); }},
                 {"track-height", PARAMS { return set_track_height(p, command, parts, out); }},
+                {"region-width", PARAMS { return set_region_width(p, parts, out); }},
+                {"bam-height", PARAMS { return set_bam_height(p, parts, out); }},
                 {"track-labels", PARAMS { return set_track_labels(p, parts, out); }},
                 {"sort",     PARAMS { return sort_command(p, command, parts, out); }},
                 {"header",   PARAMS { return header_command(p, command, parts, out); }},

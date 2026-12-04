@@ -13,6 +13,7 @@
 #include <GLES3/gl3.h>
 #include <emscripten.h>
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <iomanip>
@@ -51,6 +52,7 @@ static void drawLocalCommandBox() {
 static bool busy = true, hasImage = false;
 static std::string error;
 static float remoteTrackY=0, remoteGap=0, remoteRefSpace=0, remoteSliderSpace=0;
+static std::vector<float> remoteColumns, remotePaneLines;  // server pixels: column widths, lines between panes
 
 extern "C" {
 EMSCRIPTEN_KEEPALIVE void remote_files(const char* names) {
@@ -127,12 +129,28 @@ EMSCRIPTEN_KEEPALIVE void remote_state(int rev, int width, int height, int selec
     std::istringstream trackInput(tracks); Manager::GwPlot::RemoteTrack track;
     while (trackInput>>track.top>>track.height>>std::quoted(track.name)) ui->remoteTracks.push_back(track);
     ui->remoteScrollbars.clear();
+    remoteColumns.clear(); remotePaneLines.clear();
     std::istringstream barInput(scrollbars);
+    std::string barLine;
     bool serverLine=false; // Cursor guides are a client-local display preference.
-    barInput >> remoteTrackY >> remoteGap >> serverLine >> remoteRefSpace >> remoteSliderSpace;
-    Manager::GwPlot::RemoteScrollbar bar;
-    while (barInput >> bar.xOffset >> bar.yOffset >> bar.regionPixels >> bar.maximum >> bar.value >> bar.live)
-        ui->remoteScrollbars.push_back(bar);
+    if (std::getline(barInput, barLine))
+        std::istringstream(barLine) >> remoteTrackY >> remoteGap >> serverLine >> remoteRefSpace >> remoteSliderSpace;
+    while (std::getline(barInput, barLine)) {
+        std::istringstream record(barLine);
+        std::string word; float value;
+        if (barLine.rfind("columns", 0) == 0) {
+            record >> word; while (record >> value) remoteColumns.push_back(value);
+        } else if (barLine.rfind("panes", 0) == 0) {
+            record >> word; while (record >> value) remotePaneLines.push_back(value);
+        } else {
+            Manager::GwPlot::RemoteScrollbar bar;
+            if (record >> bar.xOffset >> bar.yOffset >> bar.regionPixels >> bar.maximum >> bar.value >> bar.live)
+                ui->remoteScrollbars.push_back(bar);
+        }
+    }
+    // The server's column widths, so the region boxes sit over the columns drawn
+    if (remoteColumns.size() == ui->regions.size())
+        for (size_t i = 0; i < remoteColumns.size(); ++i) ui->regions[i].widthWeight = std::max(remoteColumns[i], 1.0f);
     acceptedSettings = GwViewer::renderSettings(ui->opts);
     acceptedTheme = ui->opts.theme_str;
     applyingState = false;
@@ -280,6 +298,24 @@ EM_JS(void, requestSize, (int width, int height, double dpr), {
 EM_JS(void, sendPointer, (const char* value), {
     if (Module.remote && Module.remote.state) Module.remote.input(UTF8ToString(value));
 });
+EM_JS(void, setCanvasCursor, (int kind), {
+    var c = Module.canvas; if (c) c.style.cursor = ['', 'ew-resize', 'ns-resize'][kind] || '';
+});
+static int canvasCursor = 0;
+// The server resizes columns and alignment panes when their dividing lines are dragged; show the
+// same resize cursor it would. 1: a line between regions, 2: a line between alignment panes.
+static int dividerAt(float x, float y) {
+    const float tol = 5 * std::max(ui->monitorScale, 1.0f);
+    if (y > remoteRefSpace && y < view.height - remoteSliderSpace && remoteColumns.size() > 1) {
+        float left = 0;
+        for (size_t i = 0; i + 1 < remoteColumns.size(); ++i) {
+            left += remoteColumns[i];
+            if (std::fabs(x - left) < tol) return 1;
+        }
+    }
+    for (float line : remotePaneLines) if (std::fabs(y - line) < tol) return 2;
+    return 0;
+}
 static bool remoteDrag = false;
 static void pointerInput() {
     auto& io=ImGui::GetIO();
@@ -302,6 +338,10 @@ static void pointerInput() {
         if (ImGui::IsMouseReleased(0)) { send("release"); ui->endScaleBarSelection(); remoteDrag=false; }
         else if (!ui->scaleBarSelectionActive() && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0)) send("move");
     } else if (remoteDrag) { send("cancel"); ui->endScaleBarSelection(); remoteDrag=false; }
+    if (!remoteDrag) {  // keep the cursor a drag started with until it ends
+        const int kind = (!captured && ui->fb_width == view.width) ? dividerAt(x, y) : 0;
+        if (kind != canvasCursor) { setCanvasCursor(kind); canvasCursor = kind; }
+    }
     if (!captured && !remoteDrag && ui->fb_width == view.width && ui->fb_height == view.height) {
         if (!busy && ImGui::IsMouseClicked(0)) { ui->beginScaleBarSelection(x,y); send("press"); remoteDrag=true; }
         // A discrete wheel step must cause one native zoom, even when the

@@ -133,6 +133,7 @@ namespace Themes {
 
         fcOther.setARGB(127, 255, 0, 0);
         fcUnmod.setARGB(255, 0, 175, 185);  // light themes; dark themes set their own
+        fcDelDot.setARGB(255, 80, 80, 80);  // dot marking a large deletion when zoomed out
         fcRoi.setARGB(180, 230, 10, 45);
         fcRoi.setStyle(SkPaint::kStrokeAndFill_Style);
 
@@ -319,6 +320,7 @@ namespace Themes {
             case GwPaint::fc5hmc: this->fc5hmc.setARGB(a, r, g, b); break;
             case GwPaint::fcOther: this->fcOther.setARGB(a, r, g, b); break;
             case GwPaint::fcUnmod: this->fcUnmod.setARGB(a, r, g, b); break;
+            case GwPaint::fcDelDot: this->fcDelDot.setARGB(a, r, g, b); break;
             case GwPaint::fcCoverage: this->fcCoverage.setARGB(a, r, g, b); break;
             case GwPaint::fcTrack: this->fcTrack.setARGB(a, r, g, b); break;
             case GwPaint::fcNormal0: this->fcNormal0.setARGB(a, r, g, b); break;
@@ -382,6 +384,7 @@ namespace Themes {
             case GwPaint::fc5hmc: p = this->fc5hmc; break;
             case GwPaint::fcOther: p = this->fcOther; break;
             case GwPaint::fcUnmod: p = this->fcUnmod; break;
+            case GwPaint::fcDelDot: p = this->fcDelDot; break;
             case GwPaint::fcCoverage: p = this->fcCoverage; break;
             case GwPaint::fcTrack: p = this->fcTrack; break;
             case GwPaint::fcNormal0: p = this->fcNormal0; break;
@@ -453,6 +456,7 @@ namespace Themes {
         lcGTFJoins.setARGB(255, 145, 172, 190);
         lcLabel.setARGB(255, 80, 80, 80);
         lcBright.setColor(SK_ColorBLACK);
+        fcDelDot.setARGB(255, 80, 80, 80);
         lcGap.setARGB(255, 202, 202, 202);
         tcDel.setARGB(255, 80, 80, 80);
         tcLabels.setARGB(255, 0, 0, 0);
@@ -499,12 +503,13 @@ namespace Themes {
         fc5mc.setARGB(227, 30, 176, 230);
 //        fc5hmc.setARGB(127, 52, 255, 96);
         fc5hmc.setARGB(227, 215, 85, 23);
-        fcUnmod.setARGB(227, 235, 235, 235);
+        fcUnmod.setARGB(227, 120, 205, 110);  // green, clear of the mod, insertion and deletion-dot colours
         lcJoins.setARGB(255, 142, 142, 142);
         lcLightJoins.setARGB(255, 82, 82, 82);
         lcGTFJoins.setARGB(255, 140, 140, 170);
         lcLabel.setARGB(255, 182, 182, 182);
         lcBright.setColor(SK_ColorWHITE);
+        fcDelDot.setARGB(255, 200, 200, 200);
         lcGap.setARGB(255, 90, 90, 95);
         tcDel.setARGB(255, 227, 227, 227);
         tcLabels.setARGB(255, 255, 255, 255);
@@ -551,12 +556,13 @@ namespace Themes {
         fc5mc.setARGB(227, 30, 176, 230);
 //        fc5hmc.setARGB(127, 52, 255, 96);
         fc5hmc.setARGB(227, 215, 85, 23);
-        fcUnmod.setARGB(227, 235, 235, 235);
+        fcUnmod.setARGB(227, 120, 205, 110);  // green, clear of the mod, insertion and deletion-dot colours
         lcJoins.setARGB(255, 142, 142, 142);
         lcLightJoins.setARGB(255, 82, 82, 82);
         lcGTFJoins.setARGB(255, 140, 140, 170);
         lcLabel.setARGB(255, 182, 182, 182);
         lcBright.setColor(SK_ColorWHITE);
+        fcDelDot.setARGB(255, 200, 200, 200);
         lcGap.setARGB(255, 93, 92, 99);
         tcDel.setARGB(255, 255, 255, 255);
         tcLabels.setARGB(255, 255, 255, 255);
@@ -601,12 +607,13 @@ namespace Themes {
         fcN.setARGB(255, 120, 134, 150);
         fc5mc.setARGB(227, 64, 200, 232);
         fc5hmc.setARGB(227, 242, 134, 58);
-        fcUnmod.setARGB(227, 235, 235, 235);
+        fcUnmod.setARGB(227, 120, 205, 110);  // green, clear of the mod, insertion and deletion-dot colours
         lcJoins.setARGB(255, 132, 152, 172);
         lcLightJoins.setARGB(255, 66, 86, 106);
         lcGTFJoins.setARGB(255, 112, 150, 184);
         lcLabel.setARGB(255, 172, 192, 210);
         lcBright.setARGB(255, 234, 242, 248);
+        fcDelDot.setARGB(255, 190, 200, 210);
         lcGap.setARGB(255, 58, 78, 98);
         tcDel.setARGB(255, 240, 246, 250);
         tcLabels.setARGB(255, 234, 242, 248);
@@ -656,6 +663,7 @@ namespace Themes {
         lcGTFJoins.setARGB(255, 120, 140, 190);
         lcLabel.setARGB(255, 78, 88, 110);
         lcBright.setARGB(255, 20, 26, 44);
+        fcDelDot.setARGB(255, 70, 76, 94);
         lcGap.setARGB(255, 208, 215, 227);
         tcDel.setARGB(255, 44, 52, 74);
         tcLabels.setARGB(255, 20, 26, 44);
@@ -1276,6 +1284,19 @@ namespace Themes {
         for (auto& item: regions) {
             seshIni["show"]["region" + std::to_string(count)] = item.toString();
             count += 1;
+        }
+        // Relative column widths, when not all equal. Not named region*: those keys are loci.
+        bool equalWidths = true;
+        for (auto& item: regions) equalWidths = equalWidths && item.widthWeight == regions.front().widthWeight;
+        if (!equalWidths) {
+            std::string widths;
+            for (auto& item: regions) {
+                if (!widths.empty()) widths += ",";
+                char buf[32];
+                std::snprintf(buf, sizeof(buf), "%.4g", (double)item.widthWeight);
+                widths += buf;
+            }
+            seshIni["show"]["column_widths"] = widths;
         }
         seshIni["show"]["mode"] = (mode == 1) ? "tiled" : "single";
 

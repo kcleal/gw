@@ -40,6 +40,12 @@ File-name labels (for example `demo1.bam`) can be clicked to rename them.
 Add regions with the `+` button (4) to view several loci side-by-side. Several alignment files
 stack vertically.
 
+Drag the line between two regions to make one column wider. Drag the line between two alignment
+files to make one pane taller. The data keeps its scale: a wider column shows more bases around the
+same centre, and a taller pane shows more rows of reads at the same height. Double-click a line
+to make the sizes equal again. The [`region-width`]({{ site.baseurl }}/guide/commands.html#region-width)
+and [`bam-height`]({{ site.baseurl }}/guide/commands.html#bam-height) commands set them exactly.
+
 ![Two regions side by side]({{ site.baseurl }}/assets/images/v2/regions.png)
 
 ## Main menu

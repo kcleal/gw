@@ -74,6 +74,8 @@ namespace Term {
         out << termcolor::green << "settings                         " << termcolor::reset << "Open the settings menu'\n";
 		out << termcolor::green << "snapshot, s      path?           " << termcolor::reset << "Save current window as image e.g. 's', or 's view.png',\n                                 or vcf columns can be used 's {pos}_{info.SU}.png'\n";
         out << termcolor::green << "soft-clips, sc                   " << termcolor::reset << "Toggle soft-clips\n";
+        out << termcolor::green << "bam-height       index? number?  " << termcolor::reset << "Resize alignment panes e.g. 'bam-height 0 0.7', '2,1',\n                                 or 'equal'. Use 'bam-height' alone to list heights\n";
+        out << termcolor::green << "region-width     index? number?  " << termcolor::reset << "Resize region columns e.g. 'region-width 0 0.7', '2,1',\n                                 or 'equal'. Use 'region-width' alone to list widths\n";
         out << termcolor::green << "sort             strand/hap/pos  " << termcolor::reset << "Sort reads by strand, haplotype, and/or pos\n";
         out << termcolor::green << "strand           +/-?            " << termcolor::reset << "Toggle or set the strand shown: on - the reference is\n                                 complemented and the - strand translated (or click the triangle)\n";
         out << termcolor::green << "tab-track-height number          " << termcolor::reset << "Fraction of the window used by all tabix tracks\n";
@@ -163,6 +165,7 @@ namespace Term {
                    "          fc5hmc         - face-colour of 5-Hydroxymethylcytosine\n"
                    "          fcOther        - face-colour of other base modifications\n"
                    "          fcUnmod        - face-colour of bases called as unmodified\n"
+                   "          fcDelDot       - face-colour of the dot marking a large deletion when zoomed out\n"
                    "          ecMateUnmapped - edge-colour mate unmapped reads\n"
                    "          ecSplit        - edge-colour split reads\n"
                    "          ecSelected     - edge-colour selected reads\n"
@@ -428,6 +431,31 @@ namespace Term {
                    "        tab-track-height 0.25\n\n";
         } else if (s == "tags") {
             out << "    Print selected sam tags.\n        This will print all the tags of the selected read\n\n";
+        } else if (s == "bam-height") {
+            out << "    Resize the alignment panes when several alignment files are shown.\n"
+                   "        With one index, that file gets the fraction of the alignment area given and the\n"
+                   "        other shown files share the rest in their current proportions. A comma-separated\n"
+                   "        list gives every file a relative height. Reads keep their height: a taller pane\n"
+                   "        shows more rows and a shorter one fewer ('ylim' rows at the default height).\n"
+                   "        The lines between panes can also be dragged; double-click a line to make all\n"
+                   "        panes equal.\n"
+                   "    Examples:\n"
+                   "        bam-height                       # list heights\n"
+                   "        bam-height 0 0.7                 # bam0 takes 70% of the alignment area\n"
+                   "        bam-height 2,1                   # the first of two files is twice as tall\n"
+                   "        bam-height equal                 # all the same height\n\n";
+        } else if (s == "region-width") {
+            out << "    Resize the region columns.\n"
+                   "        With one index, that region gets the fraction of the plot width given and the\n"
+                   "        other regions share the rest in their current proportions. A comma-separated\n"
+                   "        list gives every region a relative width. Each region keeps its scale and its\n"
+                   "        centre: a wider column shows more bases. The lines between regions can also be\n"
+                   "        dragged with the mouse; double-click a line to make all regions equal.\n"
+                   "    Examples:\n"
+                   "        region-width                     # list widths\n"
+                   "        region-width 0 0.7               # region 0 takes 70% of the width\n"
+                   "        region-width 2,1,1               # the first of three regions is twice as wide\n"
+                   "        region-width equal               # all the same width\n\n";
         } else if (s == "track-height") {
             out << "    Resize a single track, or the alignment panel.\n"
                    "        Fractions are of the drawing area (the window minus the reference\n"

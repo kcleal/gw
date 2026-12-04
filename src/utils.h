@@ -160,6 +160,7 @@ namespace Utils {
         const faidx_t* refBufferIndex{nullptr};
         SortType sortOption{NONE};
         int sortPos{-1};
+        float widthWeight{1};  // share of the plot width relative to the other regions
         char refBaseAtPos{'\0'};
         float chromNameWidth{0};  // This is set at draw time
         float ideogramStart{0};  // In frameBuffer coordinates

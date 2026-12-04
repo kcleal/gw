@@ -222,6 +222,11 @@ uses `frame.layout.encoding: "gw-ui-text-1"`:
   geometry in these codec-specific strings is **physical pixels**. Popup records
   are likewise the existing quoted GW UI records. `deps/protocol/viewer/native/viewer_interface.cpp`
   defines their generation, and `deps/wasm_remote/main.cpp` their reader.
+* `layout.scrollbars` ends with two records after the per-collection lines:
+  `columns w0 w1 ...` (each region column's width) and `panes y1 y2 ...` (the y of each line
+  between alignment panes). The client uses them for the region boxes and the resize cursors;
+  the server does the resizing from the forwarded pointer input. A reader that stops at the
+  first line it cannot parse as a scrollbar ignores them.
 
 These legacy UI records are isolated from action/viewport/frame envelopes. Future
 structured UI codecs should advertise a different encoding/capability, leaving

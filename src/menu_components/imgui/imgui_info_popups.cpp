@@ -1979,6 +1979,58 @@ void drawImGuiTrackPopup(Manager::GwPlot* plot) {
 // Reference sequence popup
 // ─────────────────────────────────────────────────────────────────────────────
 
+// Complement (and optionally reverse) an ANSI-coloured base sequence. Each base keeps the colour
+// code its new letter has elsewhere in the sequence, so A/C/G/T stay their usual colours.
+static std::string complementAnsiSeq(const std::string& ansi, bool reverse) {
+    std::vector<std::pair<std::string, char>> bases;  // colour code in effect, base
+    std::unordered_map<char, std::string> codeFor;
+    std::string code;
+    for (size_t i = 0; i < ansi.size(); ) {
+        if (ansi[i] == '\033' && i + 1 < ansi.size() && ansi[i + 1] == '[') {
+            size_t j = i + 2;
+            while (j < ansi.size() && ansi[j] != 'm') ++j;
+            const size_t len = (j < ansi.size()) ? j - i + 1 : j - i;
+            code = ansi.substr(i, len);
+            i += len;
+        } else if (ansi[i] == '\n' || ansi[i] == '\r') {
+            ++i;
+        } else {
+            const char b = (char)std::toupper((unsigned char)ansi[i]);
+            bases.emplace_back(code, b);
+            codeFor.emplace(b, code);
+            ++i;
+        }
+    }
+    auto comp = [](char b) {
+        switch (b) {
+            case 'A': return 'T'; case 'T': return 'A'; case 'C': return 'G'; case 'G': return 'C';
+            case 'R': return 'Y'; case 'Y': return 'R'; case 'K': return 'M'; case 'M': return 'K';
+            case 'B': return 'V'; case 'V': return 'B'; case 'D': return 'H'; case 'H': return 'D';
+            default: return b;  // N, S, W and anything else
+        }
+    };
+    // Colours for bases the sequence never shows, matching Term::printRefSeq
+    const std::unordered_map<char, std::string> fallback = {
+        {'A', "\033[32m"}, {'C', "\033[34m"}, {'G', "\033[33m"}, {'T', "\033[31m"}, {'N', "\033[90m"}};
+    const bool coloured = !codeFor.empty() && !codeFor.begin()->second.empty();
+    if (reverse) std::reverse(bases.begin(), bases.end());
+    std::string out;
+    out.reserve(ansi.size());
+    std::string last;
+    for (auto& [oldCode, b] : bases) {
+        const char c = comp(b);
+        std::string want = oldCode;
+        if (coloured) {
+            auto it = codeFor.find(c);
+            if (it != codeFor.end()) want = it->second;
+            else if (fallback.count(c)) want = fallback.at(c);
+        }
+        if (want != last) { out += want; last = want; }
+        out += c;
+    }
+    return out;
+}
+
 // Displays the colored, wrapped reference sequence when the user clicks the
     // reference track (< 20 kb region).  Each wrapped line is rendered using the
     // same technique as the 'seq' row in drawImGuiInfoPopup: ANSI-colored text
@@ -1997,6 +2049,7 @@ void drawImGuiTrackPopup(Manager::GwPlot* plot) {
             std::vector<LineCache>   lines;
             std::vector<std::string> plainLines;  // plain text per wrapped line
             int                      charsPerLine{0};
+            int                      strand{-1};  // strand the lines were built for
         };
         struct SelectionState {
             int  startLine{-1}, startCol{0};
@@ -2006,6 +2059,8 @@ void drawImGuiTrackPopup(Manager::GwPlot* plot) {
         };
         static std::unordered_map<int, RefCache>       cache;
         static std::unordered_map<int, SelectionState> selStates;
+        // Reference popups only: 0 = sequence as in the reference, 1 = complement, 2 = reverse complement
+        static std::unordered_map<int, int> strandModes;
 
         auto& style    = ImGui::GetStyle();
         ImFont* font   = plot->monoFont ? plot->monoFont : ImGui::GetFont();
@@ -2018,6 +2073,15 @@ void drawImGuiTrackPopup(Manager::GwPlot* plot) {
             auto& sel = selStates[rp.uid];
 
             const bool isAA = (rp.kind == Manager::GwPlot::SeqPopup::AminoAcid);
+            int& strand = strandModes[rp.uid];
+            if (isAA) strand = 0;
+            const char* strandNote = strand == 1 ? " complement" : strand == 2 ? " reverse complement" : "";
+            // Length of the whole sequence, for mapping reverse-complement offsets back to the reference
+            auto seqLength = [&]() {
+                int n = 0;
+                for (const auto& row : rc.plainLines) n += (int)row.size();
+                return n;
+            };
             const char* winSuffix = isAA ? "##aapopup" : "##refpopup";
             const char* defaultTitle = isAA ? "Amino Acids" : "Sequence";
 
@@ -2038,18 +2102,24 @@ void drawImGuiTrackPopup(Manager::GwPlot* plot) {
             };
             auto formatHeader = [&](int selStart, int selEnd) -> std::string {
                 if (!isAA) {
+                    if (strand == 2) {  // reversed: the first base shown is the last reference base
+                        const int n = seqLength();
+                        const int a = n - selEnd, b = n - selStart;
+                        selStart = a; selEnd = b;
+                    }
                     std::string chrom;
                     int regionStart = 0;
                     parseRefRegion(regionStart, chrom);
                     if (!chrom.empty()) {
-                        return ">" + chrom + ":" + std::to_string(regionStart + selStart) + "-" + std::to_string(regionStart + selEnd);
+                        return ">" + chrom + ":" + std::to_string(regionStart + selStart) + "-" + std::to_string(regionStart + selEnd) + strandNote;
                     }
-                    return ">" + rc.region + ":" + std::to_string(selStart) + "-" + std::to_string(selEnd);
+                    return ">" + rc.region + ":" + std::to_string(selStart) + "-" + std::to_string(selEnd) + strandNote;
                 }
                 return ">" + rc.region + ":" + std::to_string(selStart) + "-" + std::to_string(selEnd);
             };
             auto formatTooltip = [&](int offset) -> std::string {
                 if (!isAA) {
+                    if (strand == 2) offset = seqLength() - 1 - offset;
                     std::string chrom;
                     int regionStart = 0;
                     parseRefRegion(regionStart, chrom);
@@ -2148,6 +2218,7 @@ void drawImGuiTrackPopup(Manager::GwPlot* plot) {
             // ── Dynamic title-bar text (drawn over the stable title) ──────────
             {
                 std::string displayRegion = rc.region.empty() ? defaultTitle : rc.region;
+                if (!isAA && strand != 0) displayRegion += strand == 2 ? "  reverse complement" : "  complement";
                 if (sel.active && sel.startLine >= 0) {
                     int nSL = sel.startLine, nSC = sel.startCol;
                     int nEL = sel.endLine,   nEC = sel.endCol;
@@ -2180,6 +2251,43 @@ void drawImGuiTrackPopup(Manager::GwPlot* plot) {
                     ImVec2(winPos.x + padL + ImGui::CalcTextSize(winTitle.c_str()).x + 20, winPos.y + titleBarH - 1),
                     ImGui::GetColorU32(ImGuiCol_TitleBgActive));
                 dl->AddText(ImVec2(winPos.x + padL, textY), titleCol, displayRegion.c_str());
+            }
+
+            // ── Complement / reverse-complement toggles in the title bar ──────
+            // Left of the clipboard icon. Clicking the active one goes back to the reference strand.
+            if (!isAA) {
+                float titleBarH = ImGui::GetFrameHeight();
+                float iconSide  = titleBarH - 4.f;
+                ImVec2 winPos   = ImGui::GetWindowPos();
+                float  winWidth = ImGui::GetWindowWidth();
+                float  right    = winPos.x + winWidth - titleBarH * 2.f - 4.f;
+                ImVec2 mp       = ImGui::GetIO().MousePos;
+                PopupTitleIconClip titleIconClip;
+                ImDrawList* fgDl = titleIconClip.drawList;
+                struct Toggle { const char* text; int mode; const char* tip; };
+                const Toggle toggles[2] = {{"RC", 2, "Reverse complement"}, {"C", 1, "Complement"}};
+                for (const auto& t : toggles) {
+                    const float w = std::max(iconSide, ImGui::CalcTextSize(t.text).x + 8.f);
+                    ImVec2 bMin(right - w, winPos.y + 2.f), bMax(right, winPos.y + 2.f + iconSide);
+                    right = bMin.x - 3.f;
+                    const bool on  = strand == t.mode;
+                    const bool hov = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)
+                                  && mp.x >= bMin.x && mp.x <= bMax.x && mp.y >= bMin.y && mp.y <= bMax.y;
+                    if (on || hov) {
+                        fgDl->AddRectFilled(bMin, bMax, ImGui::GetColorU32(on ? ImGuiCol_ButtonActive : ImGuiCol_ButtonHovered),
+                                            style.FrameRounding);
+                    }
+                    const ImVec2 ts = ImGui::CalcTextSize(t.text);
+                    fgDl->AddText(ImVec2((bMin.x + bMax.x - ts.x) * 0.5f, (bMin.y + bMax.y - ts.y) * 0.5f),
+                                  ImGui::GetColorU32(ImGuiCol_Text, on || hov ? 1.0f : 0.7f), t.text);
+                    if (hov) {
+                        ImGui::SetTooltip("%s", on ? "Show the reference strand" : t.tip);
+                        if (ImGui::IsMouseClicked(0)) {
+                            strand = on ? 0 : t.mode;
+                            strandNote = strand == 1 ? " complement" : strand == 2 ? " reverse complement" : "";
+                        }
+                    }
+                }
             }
 
             // Block key events (e.g. Cmd+C) from reaching GwPlot while this window is focused
@@ -2238,8 +2346,9 @@ void drawImGuiTrackPopup(Manager::GwPlot* plot) {
             }
 
             // ── Build (or rebuild) line cache ──────────────────────────────────
-            if (rc.charsPerLine != newCharsPerLine || rc.lines.empty()) {
+            if (rc.charsPerLine != newCharsPerLine || rc.lines.empty() || rc.strand != strand) {
                 rc.charsPerLine = newCharsPerLine;
+                rc.strand = strand;
                 rc.lines.clear();
                 rc.plainLines.clear();
 
@@ -2271,6 +2380,7 @@ void drawImGuiTrackPopup(Manager::GwPlot* plot) {
                     if (s != std::string::npos) ansiSeq = ansiSeq.substr(s);
                     size_t e = ansiSeq.find_last_not_of("\n\r ");
                     if (e != std::string::npos) ansiSeq = ansiSeq.substr(0, e + 1);
+                    if (strand != 0) ansiSeq = complementAnsiSeq(ansiSeq, strand == 2);
                     plainSeq = stripAnsiCodes(ansiSeq);
                 }
                 {

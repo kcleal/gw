@@ -84,7 +84,7 @@ namespace Themes {
         lcJoins, lcCoverage, lcLightJoins, lcGTFJoins, lcLabel, lcBright, lcGap, tcDel, tcIns, tcLabels, tcBackground,
         fcMarkers, fc5mc, fc5hmc, fcOther,
         fcCodonStart, fcCodonStop, fcCodonOther, bgCodonSelected,
-        fcSelectedBase, fcSelectedCodon, lcSelectedBase, lcCodonTick, fcUnmod
+        fcSelectedBase, fcSelectedCodon, lcSelectedBase, lcCodonTick, fcUnmod, fcDelDot
     };
 
     class EXPORT BaseTheme {
@@ -96,7 +96,7 @@ namespace Themes {
         // face colours
         SkPaint bgPaint, bgPaintTiled, bgMenu, fcNormal, fcDel, fcDup, fcInvF, fcInvR, fcTra, fcIns, fcSoftClip, \
                 fcA, fcT, fcC, fcG, fcN, fcCoverage, fcTrack, fcRoi;
-        SkPaint fcNormal0, fcDel0, fcDup0, fcInvF0, fcInvR0, fcTra0, fcSoftClip0, fcBigWig, fc5mc, fc5hmc, fcOther, fcUnmod;
+        SkPaint fcNormal0, fcDel0, fcDup0, fcInvF0, fcInvR0, fcTra0, fcSoftClip0, fcBigWig, fc5mc, fc5hmc, fcOther, fcUnmod, fcDelDot;
 
         // translation track colours
         SkPaint fcCodonStart, fcCodonStop, fcCodonOther, bgCodonSelected;

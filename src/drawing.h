@@ -59,6 +59,19 @@ namespace Drawing {
         float textDrop;
         float pH;
         size_t nRegions;
+        // Region columns from GwPlot::regionLefts / regionWidths. When unset (a hand-built context),
+        // columns split fb_width equally.
+        const std::vector<float> *regionLefts{nullptr};
+        const std::vector<float> *regionWidths{nullptr};
+        std::vector<float> paneSeparators;  // y of the line below each alignment pane but the last
+        float colLeft(size_t i) const {
+            if (regionLefts && i < regionLefts->size()) return (*regionLefts)[i];
+            return nRegions ? fb_width / (float)nRegions * (float)i : 0.0f;
+        }
+        float colWidth(size_t i) const {
+            if (regionWidths && i < regionWidths->size()) return (*regionWidths)[i];
+            return nRegions ? fb_width / (float)nRegions : fb_width;
+        }
         size_t nbams;
         size_t nTracks;
         bool scale_bar;

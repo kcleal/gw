@@ -1060,8 +1060,8 @@ namespace HGW {
         std::vector<Segs::Align>& readQueue = col.readQueue;
 
         if (col.levelsStart.empty()) {
-            col.levelsStart.resize(opts.ylim + col.vScroll, Segs::EMPTY_LEVEL_START);
-            col.levelsEnd.resize(opts.ylim + col.vScroll, Segs::EMPTY_LEVEL_END);
+            col.levelsStart.resize(col.rowLimit(opts.ylim) + col.vScroll, Segs::EMPTY_LEVEL_START);
+            col.levelsEnd.resize(col.rowLimit(opts.ylim) + col.vScroll, Segs::EMPTY_LEVEL_END);
         }
 
         if (!readQueue.empty()) {
@@ -1162,8 +1162,8 @@ namespace HGW {
             return;
         }
         if (col.levelsStart.empty()) {
-            col.levelsStart.resize(opts.ylim + col.vScroll, Segs::EMPTY_LEVEL_START);
-            col.levelsEnd.resize(opts.ylim + col.vScroll, Segs::EMPTY_LEVEL_END);
+            col.levelsStart.resize(col.rowLimit(opts.ylim) + col.vScroll, Segs::EMPTY_LEVEL_START);
+            col.levelsEnd.resize(col.rowLimit(opts.ylim) + col.vScroll, Segs::EMPTY_LEVEL_END);
         }
         std::vector<Segs::Align>& readQueue = col.readQueue;
         if (!readQueue.empty()) {

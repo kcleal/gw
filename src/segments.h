@@ -207,6 +207,17 @@ namespace Segs {
         std::vector<int> sortLevels;
         float xScaling, xOffset, yOffset, yPixels, xPixels;
         float regionPixels;
+        // Geometry of this collection's alignment pane, copied from GwPlot::panes by setScaling().
+        // Panes may differ in height, so drawing and hit tests must use these, not plot-wide values.
+        float paneTop{0};    // top of the coverage area
+        int rows{0};         // read rows this collection packs and shows; 0 means opts.ylim
+        int rowLimit(int ylim) const { return rows > 0 ? rows : ylim; }
+        float covH{0};       // coverage height
+        float readH{0};      // height of the read area
+        double yScaling{0};  // row pitch (double, like GwPlot::yScaling, for hit tests)
+        float pH{0};         // read height
+        float pointSlop{0};  // length of the strand arrow
+        float textDrop{0};
 
         bool collection_processed{false};
         bool skipDrawingReads{false};
