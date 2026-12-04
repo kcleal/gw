@@ -2792,7 +2792,57 @@ namespace Manager {
         }
         lastScaledMouseEvent = g.InputEventsNextEventId - 1;
 
+        // GW_DEBUG_MOUSE=1 logs what ImGui receives from GLFW each frame, and what it makes of it
+        static const bool debugMouse = std::getenv("GW_DEBUG_MOUSE") != nullptr;
+        static long debugFrame = 0;
+        std::string debugEvents;
+        if (debugMouse) {
+            ++debugFrame;
+            if (debugFrame == 1) {
+                std::cerr << "[mouse] glfw " << glfwGetVersionString();
+#if !defined(__EMSCRIPTEN__) && defined(GLFW_VERSION_MINOR) && (GLFW_VERSION_MAJOR > 3 || GLFW_VERSION_MINOR >= 4)
+                const int platform = glfwGetPlatform();
+                std::cerr << " platform " << (platform == GLFW_PLATFORM_X11 ? "x11" : platform == GLFW_PLATFORM_WAYLAND ? "wayland" :
+                                              platform == GLFW_PLATFORM_COCOA ? "cocoa" : platform == GLFW_PLATFORM_WIN32 ? "win32" : "other");
+#endif
+                const char* session = std::getenv("XDG_SESSION_TYPE");
+                std::cerr << " session " << (session ? session : "?") << " imgui " << IMGUI_VERSION << "\n";
+            }
+            for (const ImGuiInputEvent& e : g.InputEventsQueue) {
+                char buf[96];
+                if (e.Type == ImGuiInputEventType_MousePos) {
+                    snprintf(buf, sizeof(buf), " pos#%u(%.1f,%.1f)", e.EventId, e.MousePos.PosX, e.MousePos.PosY);
+                } else if (e.Type == ImGuiInputEventType_MouseButton) {
+                    snprintf(buf, sizeof(buf), " btn#%u(%d,%s)", e.EventId, e.MouseButton.Button, e.MouseButton.Down ? "down" : "up");
+                } else {
+                    continue;
+                }
+                debugEvents += buf;
+            }
+        }
+
         ImGui::NewFrame();
+        if (debugMouse) {
+            static ImVec2 lastPos(-1, -1);
+            static std::string lastState;
+            int win_w = 0, win_h = 0;
+            if (window) glfwGetWindowSize(window, &win_w, &win_h);
+            double cx = -1, cy = -1;
+            if (window) glfwGetCursorPos(window, &cx, &cy);
+            char buf[512];
+            snprintf(buf, sizeof(buf), "win %dx%d fb %dx%d ms %.2f disp %.0fx%.0f fbscale %.2f | down %d hovered %s moving %s active 0x%08X capture %d",
+                     win_w, win_h, fb_width, fb_height, monitorScale, io.DisplaySize.x, io.DisplaySize.y,
+                     io.DisplayFramebufferScale.x, io.MouseDown[0] ? 1 : 0,
+                     g.HoveredWindow ? g.HoveredWindow->Name : "-", g.MovingWindow ? g.MovingWindow->Name : "-",
+                     g.ActiveId, io.WantCaptureMouse ? 1 : 0);
+            // Only frames where something changed, so the log stays readable
+            if (!debugEvents.empty() || lastPos.x != io.MousePos.x || lastPos.y != io.MousePos.y || lastState != buf) {
+                std::cerr << "[mouse] f" << debugFrame << " glfw(" << cx << "," << cy << ") imgui(" << io.MousePos.x << ","
+                          << io.MousePos.y << ")" << " events:" << (debugEvents.empty() ? " none" : debugEvents) << " | " << buf << "\n";
+                lastPos = io.MousePos;
+                lastState = buf;
+            }
+        }
         if (undo) undo->beginWidgets();
         if (background) background();
         io.FontGlobalScale = std::max(0.5f, opts.font_size / 14.0f);
