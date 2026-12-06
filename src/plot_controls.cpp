@@ -1887,10 +1887,22 @@ namespace Manager {
         for (size_t j = 0; j < regions.size(); ++j) regions[j].widthWeight = bw[j];
         regions[i - 1].widthWeight = x - left;
         regions[i].widthWeight = right - x;
+        normalizeRegionWeights();
         lastDividerPress = -1;  // a press that dragged does not start a double-click
         setScaling();
         keepRegionScale(dividerBaseSpans, dividerBaseWidths);
         layoutChanged();
+    }
+
+    void GwPlot::normalizeRegionWeights() {
+        // Weights only matter relative to each other, but a region added later starts at 1, so
+        // keep their mean at 1: weights left in pixels would give it a column a pixel or so wide
+        if (regions.empty()) return;
+        double sum = 0;
+        for (const auto &rgn : regions) sum += regionWeight(rgn);
+        if (!(sum > 0) || !std::isfinite(sum)) return;
+        const double k = (double)regions.size() / sum;
+        for (auto &rgn : regions) rgn.widthWeight = (float)(regionWeight(rgn) * k);
     }
 
     void GwPlot::setRegionWidths(const std::vector<float> &weights) {
@@ -1902,6 +1914,7 @@ namespace Manager {
             const float w = i < weights.size() ? weights[i] : 1.0f;
             regions[i].widthWeight = (std::isfinite(w) && w > 0) ? w : 1.0f;
         }
+        normalizeRegionWeights();
         setScaling();
         keepRegionScale(spans, widths);
         layoutChanged();

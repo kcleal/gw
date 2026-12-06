@@ -17,13 +17,22 @@ installers below, or head over to the GitHub [Releases page](https://github.com/
 [GW Apple arm64 mac dmg installer](https://github.com/kcleal/gw/releases/download/v1.2.6/gw_macos_m1.dmg)
 
 
-To install the desktop app, open one of the dmg files above then drop GW into your Applications folder, then perform the
-following:
+To install the desktop app, open one of the dmg files above and drag GW into your Applications folder.
 
-- In the Finder on your Mac, locate the app you want to open.
-Don’t use Launchpad to locate the app.
-- Control-click the GW app icon, then choose Open from the shortcut menu.
-- Click Open.
+GW is not notarized by Apple, so the first time you open it macOS says *"Apple could not verify “gw.app” is free of
+malware"* and refuses to open it. Allow it once, in either of these ways:
+
+- **System Settings:** double-click GW and dismiss the warning (click Done, not Move to Bin). Open
+  **System Settings → Privacy & Security**, scroll down to **Security**, and click **Open Anyway** next to the message
+  about gw.app. Confirm with **Open Anyway** again (and your password or Touch ID). On macOS 15 (Sequoia) and later,
+  Control-click → Open no longer skips this step.
+- **Terminal:** remove the quarantine flag that macOS adds to downloads, then open GW normally:
+
+```shell
+xattr -dr com.apple.quarantine /Applications/gw.app
+```
+
+After that, GW opens like any other app.
 
 
 GW can also be copied to your bin directory if needs be to make it available as a command-line tool:

@@ -1333,6 +1333,7 @@ namespace Manager {
                         regions[i].widthWeight = 1.0f;
                     }
                 }
+                normalizeRegionWeights();  // sessions saved with pixel widths
             }
         }
 

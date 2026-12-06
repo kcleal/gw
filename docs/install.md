@@ -54,6 +54,24 @@ On Apple Silicon you may need:
 make -j4 LDFLAGS="-L/opt/homebrew/lib" CPPFLAGS="-I/opt/homebrew/include"
 ```
 
+#### Opening the macOS app
+
+If you have the `gw.app` desktop app (from a `.dmg`), drag it into Applications. GW is not notarized by Apple, so the
+first time you open it macOS says *"Apple could not verify “gw.app” is free of malware"* and refuses to open it.
+Allow it once, in either of these ways:
+
+- **System Settings:** double-click GW and dismiss the warning (click Done, not Move to Bin). Open
+  **System Settings → Privacy & Security**, scroll down to **Security**, and click **Open Anyway** next to the message
+  about gw.app. Confirm with **Open Anyway** again (and your password or Touch ID). On macOS 15 (Sequoia) and later,
+  Control-click → Open no longer skips this step.
+- **Terminal:** remove the quarantine flag that macOS adds to downloads, then open GW normally:
+
+```shell
+xattr -dr com.apple.quarantine /Applications/gw.app
+```
+
+A `gw` binary you build yourself is not quarantined, so this only applies to the downloaded app.
+
 ### Linux
 
 ```shell

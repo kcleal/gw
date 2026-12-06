@@ -163,6 +163,7 @@ namespace Manager {
         int regionDividerAt(float x, float y) const;   // i when (x, y) is on the line between regions i-1 and i, else -1
         void dragRegionDivider(int i, float x);        // move that line to x, keeping both columns usable
         void setRegionWidths(const std::vector<float> &weights);  // empty: equal widths
+        void normalizeRegionWeights();  // rescale widthWeights to average 1, so a new region (weight 1) gets an average width
         // After a change of column widths: rescale each changed region's span about its centre so
         // its bases per pixel stay as they were with `widths` and `spans` (one per region).
         void keepRegionScale(const std::vector<std::pair<int,int>> &spans, const std::vector<float> &widths);

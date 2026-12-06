@@ -79,6 +79,7 @@ namespace Menu {
     // Cached settings preview uses a file-independent example and production drawing.
     sk_sp<SkImage> renderThemePreview(const Themes::IniOptions& opts, int width, int height);
     void clearThemePreview();
+    void clearGenomeLogo();  // frees the reference chooser's logo texture; call before ImGui shuts down
 
     // p_open is set to false when the window is closed. The caller restores the view.
     // plot also supplies the context for loading genomes in the Genomes tab.

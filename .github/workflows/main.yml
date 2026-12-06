@@ -122,6 +122,10 @@ jobs:
 
           osacompile -o gw.app deps/gw_applescript_prog.txt
           cp deps/gw_droplet.icns gw.app/Contents/Resources/droplet.icns
+          # Recent osacompile adds an Assets.car icon named by CFBundleIconName, which takes
+          # priority over droplet.icns; remove both so Finder and the Dock show the GW icon
+          plutil -remove CFBundleIconName gw.app/Contents/Info.plist || true
+          rm -f gw.app/Contents/Resources/Assets.car
 
           echo "BUILDING GW"
 

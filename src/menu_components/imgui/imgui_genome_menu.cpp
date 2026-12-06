@@ -21,6 +21,10 @@
 #include "online/downloads.h"
 #include "imgui.h"
 #include "imgui_internal.h"
+#include "imgui_impl_opengl3.h"
+#include "include/core/SkData.h"
+#include "include/core/SkImage.h"
+#include "gw_logo.h"
 
 namespace Menu {
 
@@ -442,9 +446,63 @@ void openGenomeSelector(const std::string& previousSession) {
     previousSessionSummary = sum;
 }
 
+// The GW logo for the chooser's header, decoded once into an ImGui texture
+namespace {
+struct GenomeLogo {
+    ImTextureData texture;
+    bool tried = false;
+};
+std::unique_ptr<GenomeLogo> genomeLogo;
+}
+
+void clearGenomeLogo() {
+    if (!genomeLogo) return;
+    auto& tex = genomeLogo->texture;
+    if (tex.GetTexID() != ImTextureID_Invalid) {
+        tex.WantDestroyNextFrame = true;
+        tex.UnusedFrames = 1;
+        tex.SetStatus(ImTextureStatus_WantDestroy);
+        ImGui_ImplOpenGL3_UpdateTexture(&tex);
+    }
+    tex.DestroyPixels();
+    genomeLogo.reset();
+}
+
+// Draws the logo at size x size, or reserves the space when it can't be shown (no GL backend)
+static void drawGenomeLogo(float size) {
+    if (!genomeLogo) genomeLogo = std::make_unique<GenomeLogo>();
+    auto& logo = *genomeLogo;
+    if (!logo.tried) {
+        logo.tried = true;
+        sk_sp<SkData> data = SkData::MakeWithoutCopy(GwLogo::png, sizeof(GwLogo::png));
+#if !defined(OLD_SKIA) || OLD_SKIA == 0
+        sk_sp<SkImage> image = SkImages::DeferredFromEncodedData(data);
+#else
+        sk_sp<SkImage> image = SkImage::MakeFromEncoded(data);
+#endif
+        if (image) image = image->makeRasterImage(SkImage::kAllow_CachingHint);
+        if (image) {
+            const int w = image->width(), h = image->height();
+            auto& tex = logo.texture;
+            tex.SetStatus(ImTextureStatus_Destroyed);
+            tex.Create(ImTextureFormat_RGBA32, w, h);
+            const auto info = SkImageInfo::Make(w, h, kRGBA_8888_SkColorType, kUnpremul_SkAlphaType);
+            if (!image->readPixels(info, tex.Pixels, tex.GetPitch(), 0, 0)) tex.DestroyPixels();
+        }
+    }
+    if (logo.texture.Pixels && ImGui::GetIO().BackendRendererUserData) {
+        ImGui_ImplOpenGL3_UpdateTexture(&logo.texture);
+        ImGui::Image(logo.texture.GetTexRef(), ImVec2(size, size));
+    } else {
+        ImGui::Dummy(ImVec2(size, size));
+    }
+}
+
 // Reference chooser in the middle of the window, shown when GW starts without a reference.
-// It lists the same genomes as the Genome menu and opens them the same way; the window stays
-// usable behind it, so files can still be dropped in or opened from the menu.
+// Tabs: Local (genomes in .gw.ini or the downloads folder; only when there are any), Online
+// (the bundled and IGV catalogues) and Session (the last session; only when there is one).
+// Genomes open the same way as from the Genome menu. The window stays usable behind it, so
+// files can still be dropped in or opened from the menu.
 static void drawGenomeSelector(Manager::GwPlot* plot, bool& redraw) {
     if (!genomeSelectorOpen) return;
     auto& s = genomeMenuState();
@@ -467,7 +525,7 @@ static void drawGenomeSelector(Manager::GwPlot* plot, bool& redraw) {
     static char filter[128] = {};
     const ImGuiIO& io = ImGui::GetIO();
     const ImGuiStyle& style = ImGui::GetStyle();
-    const float width = std::min(420.0f, io.DisplaySize.x - 32.0f);
+    const float width = std::min(440.0f, io.DisplaySize.x - 32.0f);
     // Centre again whenever the display changes size: the browser canvas is sized after the first frame
     static ImVec2 centredFor(0, 0);
     const bool recentre = centredFor.x != io.DisplaySize.x || centredFor.y != io.DisplaySize.y;
@@ -480,83 +538,131 @@ static void drawGenomeSelector(Manager::GwPlot* plot, bool& redraw) {
     if (!ImGui::Begin("Reference genome###genome_selector", &genomeSelectorOpen, flags)) { ImGui::End(); return; }
     if (closeOnEscape(&genomeSelectorOpen)) { ImGui::End(); return; }
 
+    // Header: logo beside a title and a one-line hint
+    const float logoSize = std::round(ImGui::GetTextLineHeight() * 2 + style.ItemSpacing.y);
+    drawGenomeLogo(logoSize);
+    ImGui::SameLine(0, style.ItemSpacing.x * 1.5f);
+    ImGui::BeginGroup();
     ImGui::TextUnformatted("Choose a reference genome");
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    ImGui::InputTextWithHint("##genome_filter", "Filter", filter, sizeof(filter));
-    const std::string needle = genomeLower(filter);
+    ImGui::TextDisabled("Pick one below, or open a FASTA file");
+    ImGui::EndGroup();
+    ImGui::Spacing();
 
-    std::vector<int> shown;
+    // Which list each genome belongs to
     bool anyLocal = false;
-    for (int i = 0; i < (int)s.items.size(); ++i) {
-        const auto& item = s.items[i];
-        if (blockedInBrowser(item)) continue;
-        if (!needle.empty() && genomeLower(item.label).find(needle) == std::string::npos &&
-            genomeLower(item.key).find(needle) == std::string::npos) continue;
-        anyLocal = anyLocal || item.local;
-        shown.push_back(i);
-    }
+    for (const auto& item : s.items) anyLocal = anyLocal || item.iniTag || item.local;
+    const bool haveSession = !genomeSelectorSession.empty();
 
-    int pick = -1;
+    // Every tab's body is the same height, so switching tabs doesn't resize the window
     const float rowH = ImGui::GetTextLineHeightWithSpacing();
     const float maxRows = std::max(4.0f, std::min(12.0f, (io.DisplaySize.y * 0.45f) / rowH));
-    ImGui::BeginChild("##genome_list", ImVec2(0, maxRows * rowH + style.WindowPadding.y * 2), ImGuiChildFlags_Borders);
-    const float dotR = ImGui::GetFontSize() * 0.16f;
-    const ImU32 dotCol = ImGui::GetColorU32(ImGuiCol_CheckMark);
-    ImGuiListClipper clipper;
-    clipper.Begin((int)shown.size());
-    while (clipper.Step()) {
-        for (int r = clipper.DisplayStart; r < clipper.DisplayEnd; ++r) {
-            const auto& item = s.items[shown[r]];
-            ImGui::PushID(shown[r]);
-            if (ImGui::Selectable(item.label.c_str())) pick = shown[r];
-            if (item.local) {  // a file on disk, as in the Genome menu
-                const ImVec2 lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
-                ImGui::GetWindowDrawList()->AddCircleFilled(
-                    ImVec2(lo.x + ImGui::CalcTextSize(item.label.c_str()).x + style.ItemInnerSpacing.x + dotR,
-                           (lo.y + hi.y) * 0.5f), dotR, dotCol);
-            }
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("%s", item.entry.url.c_str());
-            ImGui::PopID();
-        }
+    const float listH = maxRows * rowH + style.WindowPadding.y * 2;
+    const float bodyH = ImGui::GetFrameHeightWithSpacing() + listH;
+
+    int pick = -1;
+    // An online genome is only selected by a click (it may be a large download); the footer
+    // button opens it. Kept by URL, as the list is re-sorted when the IGV catalogue arrives.
+    static std::string onlineSelected;
+    int onlineIndex = -1;
+    for (int i = 0; i < (int)s.items.size() && !onlineSelected.empty(); ++i) {
+        const auto& item = s.items[i];
+        if (!item.iniTag && !item.local && item.entry.url == onlineSelected) { onlineIndex = i; break; }
     }
-    if (shown.empty() && !s.loading) ImGui::TextDisabled(s.items.empty() ? "No genomes listed" : "No match");
-    if (s.loading) ImGui::TextDisabled("Loading IGV genomes...");
-    ImGui::EndChild();
-    if (anyLocal) {
-        ImGui::TextDisabled("Local file");
-        const ImVec2 lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
-        ImGui::GetWindowDrawList()->AddCircleFilled(
-            ImVec2(hi.x + style.ItemInnerSpacing.x + dotR, (lo.y + hi.y) * 0.5f), dotR, dotCol);
+    enum class Tab { Local, Online, Session } tab = Tab::Online;
+    auto genomeList = [&](bool local, const char* empty) {
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::InputTextWithHint("##genome_filter", "Filter", filter, sizeof(filter));
+        const std::string needle = genomeLower(filter);
+        std::vector<int> shown;
+        for (int i = 0; i < (int)s.items.size(); ++i) {
+            const auto& item = s.items[i];
+            if ((item.iniTag || item.local) != local || blockedInBrowser(item)) continue;
+            if (!needle.empty() && genomeLower(item.label).find(needle) == std::string::npos &&
+                genomeLower(item.key).find(needle) == std::string::npos) continue;
+            shown.push_back(i);
+        }
+        ImGui::BeginChild("##genome_list", ImVec2(0, listH), ImGuiChildFlags_Borders);
+        ImGuiListClipper clipper;
+        clipper.Begin((int)shown.size());
+        while (clipper.Step()) {
+            for (int r = clipper.DisplayStart; r < clipper.DisplayEnd; ++r) {
+                const auto& item = s.items[shown[r]];
+                ImGui::PushID(shown[r]);
+                if (local) {
+                    if (ImGui::Selectable(item.label.c_str())) pick = shown[r];
+                } else if (ImGui::Selectable(item.label.c_str(), shown[r] == onlineIndex)) {
+                    onlineSelected = item.entry.url;
+                    onlineIndex = shown[r];
+                }
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("%s", item.entry.url.c_str());
+                ImGui::PopID();
+            }
+        }
+        if (!local && s.loading) ImGui::TextDisabled("Loading IGV genomes...");
+        else if (shown.empty()) ImGui::TextDisabled("%s", needle.empty() ? empty : "No match");
+        ImGui::EndChild();
+    };
+
+    bool loadSession = false;
+    if (ImGui::BeginTabBar("##genome_tabs")) {
+        if (anyLocal && ImGui::BeginTabItem("Local")) {
+            tab = Tab::Local;
+            genomeList(true, "No local genomes");
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Online")) {
+            tab = Tab::Online;
+            genomeList(false, "No online genomes listed");
+            ImGui::EndTabItem();
+        }
+        if (haveSession && ImGui::BeginTabItem("Session")) {
+            tab = Tab::Session;
+            ImGui::BeginChild("##session_body", ImVec2(0, bodyH), ImGuiChildFlags_None);
+            const auto& sum = previousSessionSummary;
+            ImGui::TextUnformatted("Pick up where you left off");
+            ImGui::Spacing();
+            // Labels keep their width; values take the rest of the row and wrap within it
+            if (ImGui::BeginTable("##session_summary", 2, ImGuiTableFlags_None)) {
+                ImGui::TableSetupColumn("key", ImGuiTableColumnFlags_WidthFixed);
+                ImGui::TableSetupColumn("value", ImGuiTableColumnFlags_WidthStretch);
+                auto row = [](const char* key, const std::string& value) {
+                    if (value.empty()) return;
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn();
+                    ImGui::TextDisabled("%s", key);
+                    ImGui::TableNextColumn();
+                    ImGui::TextWrapped("%s", value.c_str());
+                };
+                row("Genome", sum.genome);
+                row("Files", sum.files);
+                row("Region", sum.region);
+                ImGui::EndTable();
+            }
+            ImGui::EndChild();
+            ImGui::EndTabItem();
+        }
+        ImGui::EndTabBar();
     }
 
-    ImGui::Spacing();
-    if (ImGui::Button("Open file")) plot->openDialogOpen = true;
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("Open a FASTA, or a BAM/CRAM/VCF to match a reference to it");
-    ImGui::SameLine();
-    if (ImGui::Button("Online genomes")) {
-        onlineState().showReferenceTab = true;
-        onlineFileDialogOpen = true;
+    // The footer's button acts on the open tab
+    ImGui::Separator();
+    if (tab == Tab::Local) {
+        if (ImGui::Button("Open local file...")) plot->openDialogOpen = true;
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("Open a FASTA, or a BAM/CRAM/VCF to match a reference to it");
+    } else if (tab == Tab::Online) {
+        ImGui::BeginDisabled(onlineIndex < 0);
+        if (ImGui::Button("Open online file")) pick = onlineIndex;
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal | ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s", onlineIndex < 0 ? "Select a genome first" : s.items[onlineIndex].entry.url.c_str());
+    } else {
+        if (ImGui::Button("Open session file")) loadSession = true;
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("%s", genomeSelectorSession.c_str());
     }
-    // The last session is offered quietly at the end of the row; its details open in a small popup
-    bool loadSession = false;
-    if (!genomeSelectorSession.empty()) {
+    if (tab == Tab::Local) {
         ImGui::SameLine();
-        if (ImGui::Button("Previous session...")) ImGui::OpenPopup("##previous_session");
-        if (ImGui::BeginPopup("##previous_session")) {
-            const auto& sum = previousSessionSummary;
-            ImGui::TextUnformatted("Previous session");
-            ImGui::Separator();
-            ImGui::PushTextWrapPos(ImGui::GetFontSize() * 24.0f);
-            if (!sum.genome.empty()) ImGui::Text("Genome: %s", sum.genome.c_str());
-            if (!sum.files.empty()) ImGui::Text("Files: %s", sum.files.c_str());
-            if (!sum.region.empty()) ImGui::Text("Region: %s", sum.region.c_str());
-            ImGui::PopTextWrapPos();
-            ImGui::Spacing();
-            if (ImGui::Button("Open")) { loadSession = true; ImGui::CloseCurrentPopup(); }
-            ImGui::SameLine();
-            if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
-            ImGui::EndPopup();
-        }
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("or drop a file on the window");
     }
     ImGui::End();
 
