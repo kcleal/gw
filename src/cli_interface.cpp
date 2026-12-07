@@ -227,7 +227,10 @@ CLIOptions CLIInterface::parseArguments(int argc, char* argv[], Themes::IniOptio
             .help("Apply command before drawing e.g. -c 'sort strand'");
     program.add_argument("--delay")
             .default_value(0).append().scan<'i', int>()
-            .help("Delay in milliseconds before each update, useful for remote connections");
+            .help("Minimum time in milliseconds between frames, for slow remote (ssh -X/-Y) connections");
+    program.add_argument("--scale")
+            .default_value(1.0f).scan<'g', float>()
+            .help("Scale the interface (menus, buttons, text and spacing) by this factor, e.g. 1.5");
     program.add_argument("--config")
             .default_value(false).implicit_value(true)
             .help("Display path of loaded .gw.ini config");

@@ -160,6 +160,14 @@ int main(int argc, char *argv[]) try {
         }
 
         // initialize graphics window
+        {
+            float uiScale = program.get<float>("--scale");
+            if (!(uiScale >= 0.5f && uiScale <= 4.0f)) {
+                std::cerr << "Warning: --scale must be between 0.5 and 4, using 1\n";
+                uiScale = 1;
+            }
+            plotter.uiScale = uiScale;
+        }
         plotter.init(iopts.dimensions.x, iopts.dimensions.y);
         int fb_height, fb_width;
         glfwGetFramebufferSize(plotter.window, &fb_width, &fb_height);
@@ -311,8 +319,8 @@ int main(int argc, char *argv[]) try {
         // In WASM, init() updates plotter.opts.dimensions to the browser viewport;
         // use plotter.opts.dimensions so the raster surface matches what was created.
         auto imageInfo = SkImageInfo::MakeN32Premul(
-                (int)(plotter.opts.dimensions.x * plotter.monitorScale),
-                (int)(plotter.opts.dimensions.y * plotter.monitorScale));
+                (int)(plotter.opts.dimensions.x * plotter.displayScale),
+                (int)(plotter.opts.dimensions.y * plotter.displayScale));
         sk_sp<SkSurface> rasterSurface = SkSurfaces::Raster(imageInfo);
         if (!rasterSurface) {
             std::cerr << "ERROR: could not create raster surface\n";
@@ -360,8 +368,8 @@ int main(int argc, char *argv[]) try {
             std::exit(-1);
         }
         sk_sp<SkSurface> rasterSurface = SkSurface::MakeRasterN32Premul(
-                (int)(plotter.opts.dimensions.x * plotter.monitorScale),
-                (int)(plotter.opts.dimensions.y * plotter.monitorScale));
+                (int)(plotter.opts.dimensions.x * plotter.displayScale),
+                (int)(plotter.opts.dimensions.y * plotter.displayScale));
         if (!rasterSurface) {
             std::cerr << "ERROR: could not create raster surface\n";
             std::exit(-1);
@@ -376,6 +384,9 @@ int main(int argc, char *argv[]) try {
         IMGUI_CHECKVERSION();
         ImGui::CreateContext();
         ImGui::GetIO().IniFilename = nullptr;  // disable imgui.ini
+        // Over 'ssh -X/-Y' every frame crosses the network; a blinking text cursor would keep
+        // redrawing the window while a text box has focus
+        if (plotter.remoteDisplay) ImGui::GetIO().ConfigInputTextCursorBlink = false;
         // TAB is a GW hotkey (TILED/SINGLE toggle). Stop ImGui from stealing it for nav.
         ImGui::GetCurrentContext()->ConfigNavEnableTabbing = false;
         Themes::applyImGuiTheme(plotter.opts.theme_str);

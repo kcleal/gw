@@ -229,7 +229,14 @@ jobs:
 
           printf "usr/bin/gw\nusr/share/icons/gw_icon.png\nusr/share/applications/gw.desktop\nusr/lib/gwhts/\nusr/lib/x86_64-linux-gnu/libglfw.so.3\nusr/lib/x86_64-linux-gnu/libglfw.so.3.3" > debian/install
 
-          export LDFLAGS="$LDFLAGS -L./lib/skia/out/Release-x64 -L/usr/local/lib -L/usr/lib -L./usr/lib/gwhts -Wl,-rpath,'$ORIGIN/../lib/gwhts'"
+          # The packaged htslib lives in /usr/lib/gwhts. The rpath is an absolute path: a '$ORIGIN'
+          # passed through make's environment loses its '$O'. DEB_LDFLAGS_APPEND carries the same
+          # flags in case dpkg-buildflags replaces LDFLAGS for the build.
+          export LDFLAGS="$LDFLAGS -L/usr/local/lib -L/usr/lib -L./usr/lib/gwhts -Wl,-rpath,/usr/lib/gwhts"
+          export DEB_LDFLAGS_APPEND="-L/usr/local/lib -L./usr/lib/gwhts -Wl,-rpath,/usr/lib/gwhts"
+          # Ubuntu's default build flags add -flto=auto; GW's final link then fails with
+          # "write jobserver: Bad file descriptor". Skia is pre-built, so LTO gains little anyway.
+          export DEB_BUILD_MAINT_OPTIONS="optimize=-lto"
 
           sed -i '/^Section/c\Section: Bioinformatics' debian/control
           sed -i '/^Homepage/c\Homepage: https://github.com/kcleal/gw' debian/control
@@ -242,6 +249,11 @@ jobs:
           chmod +x debian/rules
 
           dpkg-buildpackage -us -uc
+
+          # Fail here, not on users' machines, if the binary can't find its libraries
+          readelf -d debian/gw/usr/bin/gw | grep -E 'RPATH|RUNPATH' | grep -q /usr/lib/gwhts
+          ldd debian/gw/usr/bin/gw
+          ! ldd debian/gw/usr/bin/gw | grep "not found"
 
       - name: upload
         uses: actions/upload-artifact@v4

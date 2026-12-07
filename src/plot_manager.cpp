@@ -2,6 +2,7 @@
 #include "online/online_files.h"
 
 #include <algorithm>
+#include <iomanip>
 #include <array>
 #include <chrono>
 #include <cstdlib>
@@ -299,8 +300,8 @@ namespace Manager {
 
     int GwPlot::makeRasterSurface() {
 #if !defined(OLD_SKIA) || OLD_SKIA == 0
-        SkImageInfo imageInfo = SkImageInfo::MakeN32Premul(opts.dimensions.x * monitorScale,
-                                                           opts.dimensions.y * monitorScale);
+        SkImageInfo imageInfo = SkImageInfo::MakeN32Premul(opts.dimensions.x * displayScale,
+                                                           opts.dimensions.y * displayScale);
         size_t rowBytes = imageInfo.minRowBytes();
         size_t size = imageInfo.computeByteSize(rowBytes);
         this->pixelMemory.resize(size);
@@ -310,8 +311,8 @@ namespace Manager {
                 &pixelMemory[0],
                 rowBytes);
 #else
-        SkImageInfo info = SkImageInfo::MakeN32Premul(opts.dimensions.x * monitorScale,
-                                                      opts.dimensions.y * monitorScale);
+        SkImageInfo info = SkImageInfo::MakeN32Premul(opts.dimensions.x * displayScale,
+                                                      opts.dimensions.y * displayScale);
         size_t rowBytes = info.minRowBytes();
         size_t size = info.computeByteSize(rowBytes);
         this->pixelMemory.resize(size);
@@ -409,6 +410,12 @@ namespace Manager {
     // Detect at runtime whether we should use EGL or GLX
     // EGL fails over X11 forwarding - need to use GLX in that case
     bool forceGL = use_gl;  // existing GW_USE_GL env var
+    {
+        // An X display on another machine, e.g. "localhost:10.0" under 'ssh -X/-Y'
+        const char* display = getenv("DISPLAY");
+        const char* wayland = getenv("WAYLAND_DISPLAY");
+        remoteDisplay = display && display[0] && display[0] != ':' && !(wayland && wayland[0]);
+    }
     
     if (!forceGL) {
         // Detect X11 forwarding: DISPLAY set but not Wayland
@@ -443,36 +450,35 @@ namespace Manager {
     forceGL = true;  // compile-time flag still works as override
     #endif
 
-    if (forceGL) {
-        // Use desktop OpenGL via GLX - works over X11 forwarding
-        glfwWindowHint(GLFW_CLIENT_API, GLFW_OPENGL_API);
-        glfwWindowHint(GLFW_CONTEXT_CREATION_API, GLFW_NATIVE_CONTEXT_API);  // forces GLX on Linux
-        major_v = (major_v == -1) ? 3 : major_v;
-        minor_v = (minor_v == -1) ? 3 : minor_v;
+    // Desktop GL through GLX, or OpenGL ES through EGL. Whichever is tried first, the other is
+    // the fallback when its window can't be made (see glfwCreateWindow below).
+    const int userMajor = major_v, userMinor = minor_v;
+    auto useGLX = [&](bool glx) {
+        if (glx) {
+            glfwWindowHint(GLFW_CLIENT_API, GLFW_OPENGL_API);
+            glfwWindowHint(GLFW_CONTEXT_CREATION_API, GLFW_NATIVE_CONTEXT_API);  // forces GLX on Linux
+            major_v = (userMajor == -1) ? 3 : userMajor;
+            minor_v = (userMinor == -1) ? 3 : userMinor;
+            glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+            glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);
+        } else {
+            glfwWindowHint(GLFW_CLIENT_API, GLFW_OPENGL_ES_API);
+            glfwWindowHint(GLFW_CONTEXT_CREATION_API, GLFW_EGL_CONTEXT_API);
+            major_v = (userMajor == -1) ? 2 : userMajor;
+            minor_v = (userMinor == -1) ? 0 : userMinor;
+            glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_ANY_PROFILE);
+            glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_FALSE);
+        }
         glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, major_v);
         glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, minor_v);
-        glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-        glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);
-        opengl_es_loader = false;
+        opengl_es_loader = !glx;
         if (debug) {
-            std::cerr << "Using desktop OpenGL " << major_v << "." 
-                      << minor_v << " via GLX\n";
+            std::cerr << (glx ? "Using desktop OpenGL " : "Using OpenGL ES ") << major_v << "."
+                      << minor_v << (glx ? " via GLX\n" : " via EGL\n");
         }
-    } else {
-        // Native display (Wayland or direct): use EGL + OpenGL ES as before
-        glfwWindowHint(GLFW_CLIENT_API, GLFW_OPENGL_ES_API);
-        glfwWindowHint(GLFW_CONTEXT_CREATION_API, GLFW_EGL_CONTEXT_API);
-        major_v = (major_v == -1) ? 2 : major_v;
-        minor_v = (minor_v == -1) ? 0 : minor_v;
-        glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, major_v);
-        glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, minor_v);
-        opengl_es_loader = true;
-        if (debug) {
-            std::cerr << "Using OpenGL ES " << major_v << "." 
-                      << minor_v << " via EGL\n";
-        }
-    }
-
+    };
+    useGLX(forceGL);
+    const bool triedGLX = forceGL;
     // #ifdef USE_GL
     //     // Use OpenGL 4.1 context
     //     glfwWindowHint(GLFW_CLIENT_API, GLFW_OPENGL_API);
@@ -535,10 +541,28 @@ namespace Manager {
         }
 
         window = glfwCreateWindow(width, height, "GW", NULL, NULL);
+#if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+        if (!window) {
+            // Over 'ssh -X/-Y' the X server (e.g. XQuartz with indirect GLX off) may offer no GLX
+            // at all, while EGL still works there with Mesa's software renderer; and a Wayland
+            // session without EGL may still have GLX through XWayland. Try the other one.
+            std::cerr << "GW: could not create an OpenGL window with " << (triedGLX ? "GLX" : "EGL")
+                      << ", trying " << (triedGLX ? "EGL" : "GLX") << std::endl;
+            useGLX(!triedGLX);
+            window = glfwCreateWindow(width, height, "GW", NULL, NULL);
+        }
+#endif
 
         if (!window) {
             glfwTerminate();
             std::cerr << "Error: glfwCreateWindow failed\n";
+#if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+            if (getenv("DISPLAY") && getenv("DISPLAY")[0] != ':') {
+                std::cerr << "Over 'ssh -X/-Y', GW draws with Mesa's EGL software renderer when the X server has no GLX.\n"
+                             "Check that Mesa's EGL is installed on this machine (e.g. 'sudo apt install libegl-mesa0'),\n"
+                             "or see https://kcleal.github.io/gw/guide/remote.html#graphics-troubleshooting\n";
+            }
+#endif
             std::exit(-1);
         }
 #if defined(_WIN32) || defined(_WIN64)
@@ -622,8 +646,9 @@ namespace Manager {
         glfwSetMouseButtonCallback(window, func_mouse);
 
         auto func_pos = [](GLFWwindow *w, double x, double y) {
-            if (ImGui::GetIO().WantCaptureMouse) return;
             auto* plot=static_cast<GwPlot *>(glfwGetWindowUserPointer(w));
+            plot->cursorX = x; plot->cursorY = y; plot->cursorKnown = true;
+            if (ImGui::GetIO().WantCaptureMouse) return;
 #ifdef __EMSCRIPTEN__
             queueWasmInput({plot,3,glfwGetMouseButton(w,GLFW_MOUSE_BUTTON_LEFT),0,0,0,x,y});
 #else
@@ -654,7 +679,9 @@ namespace Manager {
         glfwSetWindowFocusCallback(window, func_focus);
 
         auto func_resize = [](GLFWwindow *w, int x, int y) {
-            static_cast<GwPlot *>(glfwGetWindowUserPointer(w))->windowResize(x, y);
+            auto* plot = static_cast<GwPlot *>(glfwGetWindowUserPointer(w));
+            plot->winW = x; plot->winH = y;
+            plot->windowResize(x, y);
         };
         glfwSetWindowSizeCallback(window, func_resize);
 
@@ -1533,7 +1560,14 @@ namespace Manager {
             }
 
             if (delay > 0) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(delay));
+                // --delay: frames start at least this many ms apart, so a slow remote link is not
+                // sent frames faster than it can carry them. Input that arrives meanwhile is
+                // handled together in the next frame. (Sleeping the full delay on every pass,
+                // as before, delayed each of the frames a click needs, without capping anything.)
+                static double lastFrameStart = 0;
+                const double wait = lastFrameStart + delay / 1000.0 - glfwGetTime();
+                if (wait > 0) std::this_thread::sleep_for(std::chrono::duration<double>(wait));
+                lastFrameStart = glfwGetTime();
             }
 
             if (resizeTriggered && std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -1698,18 +1732,53 @@ namespace Manager {
             sContext->resetContext();
             redraw = uiRedraw;
             glfwSwapBuffers(window);
+            if (remoteDisplay) {
+                // Over 'ssh -X/-Y' a swap just queues the whole frame for the X server and returns.
+                // Without waiting, frames drawn for mouse motion pile up in the ssh and X buffers
+                // faster than they reach the screen, and the window lags further and further
+                // behind until it looks frozen. Asking the X server for the pointer is a round
+                // trip, answered only after the frame ahead of it, so one frame is in flight at most.
+                double cx, cy;
+                glfwGetCursorPos(window, &cx, &cy);
+            }
             if (redraw) {
                 glfwPostEmptyEvent();
             }
-            // Keep the render loop awake while ImGui is capturing mouse or keyboard
-            // input (hovering over a popup, clicking a button, etc.) so that hover
-            // highlights and clipboard actions take effect without waiting for the
-            // next OS event (e.g. mouse move).
-            if (ImGui::GetIO().WantCaptureMouse || ImGui::GetIO().WantCaptureKeyboard) {
-                glfwPostEmptyEvent();
+            // While ImGui has the mouse or keyboard, draw a couple more frames after each input so
+            // clicks, hover highlights and popups settle, then keep waking briefly for a second for
+            // hover tooltips, and after that wait for the next event. Redrawing nonstop instead
+            // kept a CPU busy, and over 'ssh -X/-Y' sent the whole window across the network
+            // several times a second, so input lagged by seconds.
+            {
+                const ImGuiIO& io = ImGui::GetIO();
+                const double now = ImGui::GetTime();
+                if (uiHadInput) {
+                    uiLastInput = now;
+                    uiSettleFrames = 2;
+                }
+                if (io.WantCaptureMouse || io.WantCaptureKeyboard) {
+                    double wake = 0;
+                    if (uiSettleFrames > 0) {
+                        --uiSettleFrames;
+                        glfwPostEmptyEvent();
+                    } else if (now - uiLastInput < 1.0 && !remoteDisplay) {
+                        // hover delays and tooltips. Not over 'ssh -X/-Y', where each of these
+                        // frames sends the whole window and the next click waits behind them:
+                        // tooltips there appear with the next pointer move instead.
+                        wake = now + 0.15;
+                    } else if (io.WantTextInput && !remoteDisplay) {
+                        wake = now + 0.6;   // the text cursor's blink
+                    }
+                    if (wake > 0 && (uiWakeAt == 0 || wake < uiWakeAt)) uiWakeAt = wake;
+                }
             }
 
-            if (frameId == 1) {  // This is a fix for wayland, not sure why its needed
+            // One extra frame after the first scene is drawn (needed on Wayland). Only once:
+            // frameId stays 1 until the scene is redrawn, so posting on every pass kept the loop
+            // spinning until the first interaction (and, over 'ssh -X', the network busy).
+            static bool wokeAfterFirstScene = false;
+            if (frameId == 1 && !wokeAfterFirstScene) {
+                wokeAfterFirstScene = true;
                 glfwPostEmptyEvent();
             }
 
@@ -2082,18 +2151,30 @@ namespace Manager {
         }
     }
 
+    void GwPlot::windowSize(int &w, int &h) {
+        if (remoteDisplay && winW > 0 && winH > 0) { w = winW; h = winH; return; }
+        glfwGetWindowSize(window, &w, &h);
+        winW = w; winH = h;
+    }
+
+    void GwPlot::cursorPos(double &x, double &y) {
+        if (remoteDisplay && cursorKnown) { x = cursorX; y = cursorY; return; }
+        glfwGetCursorPos(window, &x, &y);
+    }
+
     void GwPlot::setGlfwFrameBufferSize() {
         if (!drawToBackWindow) {
             float xscale = 1;
             float yscale = 1;
             glfwGetWindowContentScale(window, &xscale, &yscale);
-            monitorScale = std::fmax(xscale, (float)1);  // we assume xscale and yscale are the same
+            displayScale = std::fmax(xscale, (float)1);  // we assume xscale and yscale are the same
+            monitorScale = displayScale * uiScale;
             glfwGetFramebufferSize(window, &fb_width, &fb_height);
             if (monitorScale > 1) {
                 opts.theme.lcBright.setStrokeWidth(monitorScale);
             }
         } else {
-            monitorScale = 1;
+            monitorScale = displayScale = 1;
 //            glfwGetFramebufferSize(window, &fb_width, &fb_height);
         }
         gap = monitorScale * 10;
@@ -2758,7 +2839,26 @@ namespace Manager {
 
     void GwPlot::prepareImGui(bool& pending_settings_close, void (*background)(), void (*input)()) {
         ImGui_ImplOpenGL3_NewFrame();
-        ImGui_ImplGlfw_NewFrame();
+        if (remoteDisplay && window) {
+            // ImGui_ImplGlfw_NewFrame asks the X server for the window size, framebuffer size,
+            // focus and sometimes the pointer: four round trips a frame, a good part of a second
+            // over 'ssh -X/-Y'. Size and time are all ImGui needs from it here; the pointer,
+            // buttons, keys and focus arrive through the backend's callbacks. (Cursor shapes
+            // are not updated over a remote display.)
+            ImGuiIO& io = ImGui::GetIO();
+            int w = 0, h = 0;
+            windowSize(w, h);
+            if (w > 0 && h > 0) {
+                io.DisplaySize = ImVec2((float)w, (float)h);
+                io.DisplayFramebufferScale = ImVec2((float)fb_width / (float)w, (float)fb_height / (float)h);
+            }
+            static double lastTime = 0;
+            double now = glfwGetTime();
+            io.DeltaTime = lastTime > 0 ? (float)std::max(now - lastTime, 1e-5) : 1.0f / 60.0f;
+            lastTime = now;
+        } else {
+            ImGui_ImplGlfw_NewFrame();
+        }
 
         // X11 with GLFW_SCALE_TO_MONITOR reports window size in physical pixels while
         // glfwGetWindowContentScale reflects the monitor DPI scale. ImGui's GLFW backend
@@ -2772,14 +2872,21 @@ namespace Manager {
         // and a release missed the button that was pressed.
         ImGuiIO& io = ImGui::GetIO();
         ImGuiContext& g = *ImGui::GetCurrentContext();
+        // The same applies whenever monitorScale differs from framebuffer/window size, e.g. with
+        // --scale: ImGui works in fb / monitorScale units and the pointer, reported in window
+        // coordinates, is divided by mouseDiv = monitorScale * window / framebuffer.
         bool scaleMouse = false;
-        if (monitorScale > 1.0f) {
+        float mouseDiv = 1.0f;
+        {
             int win_w = 0, win_h = 0;
-            glfwGetWindowSize(window, &win_w, &win_h);
-            if (win_w == fb_width && win_h == fb_height && win_w > 0 && win_h > 0) {
-                io.DisplaySize = ImVec2((float)fb_width / monitorScale, (float)fb_height / monitorScale);
-                io.DisplayFramebufferScale = ImVec2(monitorScale, monitorScale);
-                scaleMouse = true;
+            windowSize(win_w, win_h);
+            if (win_w > 0 && win_h > 0 && fb_width > 0 && fb_height > 0 && monitorScale > 0) {
+                mouseDiv = monitorScale * (float)win_w / (float)fb_width;
+                if (std::fabs(mouseDiv - 1.0f) > 1e-3f) {
+                    io.DisplaySize = ImVec2((float)fb_width / monitorScale, (float)fb_height / monitorScale);
+                    io.DisplayFramebufferScale = ImVec2(monitorScale, monitorScale);
+                    scaleMouse = true;
+                }
             }
         }
         for (ImGuiInputEvent& e : g.InputEventsQueue) {
@@ -2787,11 +2894,45 @@ namespace Manager {
             if (!scaleMouse || e.EventId <= lastScaledMouseEvent || e.Type != ImGuiInputEventType_MousePos) continue;
             ImVec2 pos(e.MousePos.PosX, e.MousePos.PosY);
             if (ImGui::IsMousePosValid(&pos)) {
-                e.MousePos.PosX /= monitorScale;
-                e.MousePos.PosY /= monitorScale;
+                e.MousePos.PosX /= mouseDiv;
+                e.MousePos.PosY /= mouseDiv;
             }
         }
         lastScaledMouseEvent = g.InputEventsNextEventId - 1;
+
+        // Some widgets (tabs, selectable rows) take a click only if the pointer was over them on
+        // the previous frame. Locally, motion events always arrive before a click, but over
+        // 'ssh -X/-Y' the move and the press often come in one batch, ImGui handles both in one
+        // frame, and the click is lost. So a press that follows a pointer move in this frame is
+        // held back, with everything after it, and handed to ImGui at the start of the next frame.
+        // (Held events have old ids, so the mouse scaling above leaves them alone.)
+        {
+            static ImVector<ImGuiInputEvent> held;
+            if (!held.empty()) {
+                // Events ImGui left queued last frame came before the held ones: merge by id
+                for (const ImGuiInputEvent& e : g.InputEventsQueue) held.push_back(e);
+                std::stable_sort(held.begin(), held.end(), [](const ImGuiInputEvent& x, const ImGuiInputEvent& y) {
+                    return x.EventId < y.EventId; });
+                g.InputEventsQueue.swap(held);
+                held.clear();
+            }
+            ImVec2 pos = io.MousePos;
+            bool moved = false;
+            for (int i = 0; i < g.InputEventsQueue.Size; ++i) {
+                const ImGuiInputEvent& e = g.InputEventsQueue[i];
+                if (e.Type == ImGuiInputEventType_MousePos) {
+                    if (e.MousePos.PosX != pos.x || e.MousePos.PosY != pos.y) moved = true;
+                    pos = ImVec2(e.MousePos.PosX, e.MousePos.PosY);
+                } else if (e.Type == ImGuiInputEventType_MouseButton && e.MouseButton.Down && moved) {
+                    held.reserve(g.InputEventsQueue.Size - i);
+                    for (int j = i; j < g.InputEventsQueue.Size; ++j) held.push_back(g.InputEventsQueue[j]);
+                    g.InputEventsQueue.resize(i);
+                    if (window) glfwPostEmptyEvent();
+                    break;
+                }
+            }
+        }
+        uiHadInput = !g.InputEventsQueue.empty();
 
         // GW_DEBUG_MOUSE=1 logs what ImGui receives from GLFW each frame, and what it makes of it
         static const bool debugMouse = std::getenv("GW_DEBUG_MOUSE") != nullptr;
@@ -2827,9 +2968,9 @@ namespace Manager {
             static ImVec2 lastPos(-1, -1);
             static std::string lastState;
             int win_w = 0, win_h = 0;
-            if (window) glfwGetWindowSize(window, &win_w, &win_h);
+            if (window) windowSize(win_w, win_h);
             double cx = -1, cy = -1;
-            if (window) glfwGetCursorPos(window, &cx, &cy);
+            if (window) cursorPos(cx, cy);
             char buf[512];
             snprintf(buf, sizeof(buf), "win %dx%d fb %dx%d ms %.2f disp %.0fx%.0f fbscale %.2f | down %d hovered %s moving %s active 0x%08X capture %d",
                      win_w, win_h, fb_width, fb_height, monitorScale, io.DisplaySize.x, io.DisplaySize.y,
@@ -2838,7 +2979,8 @@ namespace Manager {
                      g.ActiveId, io.WantCaptureMouse ? 1 : 0);
             // Only frames where something changed, so the log stays readable
             if (!debugEvents.empty() || lastPos.x != io.MousePos.x || lastPos.y != io.MousePos.y || lastState != buf) {
-                std::cerr << "[mouse] f" << debugFrame << " glfw(" << cx << "," << cy << ") imgui(" << io.MousePos.x << ","
+                std::cerr << "[mouse] f" << debugFrame << " t" << std::fixed << std::setprecision(2) << glfwGetTime()
+                          << std::defaultfloat << " glfw(" << cx << "," << cy << ") imgui(" << io.MousePos.x << ","
                           << io.MousePos.y << ")" << " events:" << (debugEvents.empty() ? " none" : debugEvents) << " | " << buf << "\n";
                 lastPos = io.MousePos;
                 lastState = buf;
@@ -3121,9 +3263,9 @@ namespace Manager {
         // icon information for vcf-file
 
         double xposm, yposm;
-        glfwGetCursorPos(window, &xposm, &yposm);
+        cursorPos(xposm, yposm);
         int windowW, windowH;  // convert screen coords to frame buffer coords
-        glfwGetWindowSize(window, &windowW, &windowH);
+        windowSize(windowW, windowH);
         if (fb_width > windowW) {
             xposm *= (float) fb_width / (float) windowW;
             yposm *= (float) fb_height / (float) windowH;

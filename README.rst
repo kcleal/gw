@@ -33,16 +33,26 @@ allows you to view and annotate variants from vcf/bcf files.
 📄 Paper: `<https://www.nature.com/articles/s41592-025-02749-5>`_
 
 .. note::
-   **GW v2 is in beta** — build it from source as described below. The last v1
-   release (1.2.6) remains available through conda, Homebrew and the Releases page. New in v2:
-   ImGui user interface, an expanded command set, and a stable API with a remote viewer protocol.
+   **GW v2 is here.** New in v2: a point-and-click ImGui interface, GW in the web browser,
+   undo/redo, resizable regions and panes, online genomes and data, an expanded command set, and a
+   stable API with a remote viewer protocol. See the `release notes
+   <https://github.com/kcleal/gw/releases>`_.
 
 
 
 ⚙️ Install
 ----------
 
-GW v2 must currently be built from source:
+Download GW from the `Releases page <https://github.com/kcleal/gw/releases/latest>`_:
+
+- **macOS (Apple silicon):** ``gw_macos_m1.dmg``. Drag GW into Applications. GW is not notarized
+  by Apple, so the first time you open it, allow it in **System Settings → Privacy & Security →
+  Open Anyway**, or run ``xattr -dr com.apple.quarantine /Applications/gw.app``.
+- **Linux (Debian/Ubuntu, x86-64):** the ``.deb`` package, installed with
+  ``sudo apt install ./gw_*.deb``.
+- **Windows:** the ``.exe`` (built with MSYS2 UCRT64).
+
+Intel Macs and other platforms: build from source.
 
 .. code-block:: shell
 
@@ -55,8 +65,8 @@ GW v2 must currently be built from source:
 See the `install section of the documentation <https://kcleal.github.io/gw/install.html>`_ for
 platform-specific details.
 
-For the stable GW v1 packages, see the `v1 install docs
-<https://kcleal.github.io/gw/v1/install/Install.html>`_:
+The conda and Homebrew packages still install GW v1.2.6 (see the `v1 install docs
+<https://kcleal.github.io/gw/v1/install/Install.html>`_):
 
 ``conda install -c bioconda -c conda-forge gw``
 

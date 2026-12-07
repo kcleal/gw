@@ -28,6 +28,6 @@ For large files, [install GW locally]({{ site.baseurl }}/install.html). New to G
 
 
 {: .note }
-**GW v2 is in beta.** It must be [built from source]({{ site.baseurl }}/install.html) — it is not
-yet on conda or Homebrew. GW v1 packages remain available from the
-[v1 install docs]({{ site.baseurl }}/v1/install/Install.html).
+**GW v2 is released.** Download it for macOS (Apple silicon), Linux (.deb) or Windows from the
+[Releases page](https://github.com/kcleal/gw/releases/latest), or [build it from source]({{ site.baseurl }}/install.html).
+conda and Homebrew still install v1.2.6 (see the [v1 install docs]({{ site.baseurl }}/v1/install/Install.html)).

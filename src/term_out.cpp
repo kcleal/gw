@@ -1,3 +1,4 @@
+#include <array>
 //
 // Created by Kez Cleal on 07/12/2022.
 // Collection of terminal printing functions
@@ -1756,13 +1757,20 @@ namespace Term {
     void checkVersion() {
         std::string latestVersion = getLatestVersion();
         if (!latestVersion.empty()) {
-            std::vector<std::string> partsLatest = Utils::split(latestVersion, '.');
-            std::vector<std::string> partsCurrent = Utils::split(GW_VERSION, '.');
-            if (partsLatest.size() >= 3 && partsCurrent.size() >= 3) {
-                if ( std::stoi(partsLatest[1]) > std::stoi(partsCurrent[1]) ||
-                     std::stoi(partsLatest[2]) > std::stoi(partsCurrent[2]) ) {
-                    std::cout << "\nA new update is available: https://github.com/kcleal/gw/releases/tag/" << latestVersion << std::endl;
+            // "v1.2.6" or "2.0.0" -> {major, minor, patch}; trailing text such as "beta" is ignored
+            auto parse = [](std::string v, std::array<int, 3>& out) {
+                if (!v.empty() && (v[0] == 'v' || v[0] == 'V')) v.erase(0, 1);
+                std::vector<std::string> parts = Utils::split(v, '.');
+                if (parts.size() < 3) return false;
+                for (int i = 0; i < 3; ++i) {
+                    if (parts[i].empty() || !std::isdigit((unsigned char)parts[i][0])) return false;
+                    out[i] = std::atoi(parts[i].c_str());
                 }
+                return true;
+            };
+            std::array<int, 3> latest{}, current{};
+            if (parse(latestVersion, latest) && parse(GW_VERSION, current) && latest > current) {
+                std::cout << "\nA new update is available: https://github.com/kcleal/gw/releases/tag/" << latestVersion << std::endl;
             }
         }
     }

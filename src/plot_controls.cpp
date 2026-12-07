@@ -1285,9 +1285,7 @@ namespace Manager {
         pool.reset(opts.threads);
     }
 
-    void convertScreenCoordsToFrameBufferCoords(GLFWwindow *wind, double *xPos, double *yPos, int fb_width, int fb_height) {
-        int windowW, windowH;
-        glfwGetWindowSize(wind, &windowW, &windowH);
+    void convertScreenCoordsToFrameBufferCoords(int windowW, int windowH, double *xPos, double *yPos, int fb_width, int fb_height) {
         if (fb_width > windowW) {
             *xPos *= (double) fb_width / (double) windowW;
             *yPos *= (double) fb_height / (double) windowH;
@@ -2277,8 +2275,8 @@ namespace Manager {
         bool windowlessMode = window == nullptr;
         if (!windowlessMode) {
             if (replayingInput) { x = replayX; y = replayY; }
-            else glfwGetCursorPos(window, &x, &y);
-            glfwGetWindowSize(window, &windowW, &windowH);
+            else cursorPos(x, y);
+            windowSize(windowW, windowH);
             if (fb_width > windowW) {
                 float ratio = (float) fb_width / (float) windowW;
                 xW = (float)x * ratio;
@@ -2378,7 +2376,9 @@ namespace Manager {
         if (commandToolTipIndex >= 0 && captureText && !showUIOverlay && mode != SETTINGS && button == GLFW_MOUSE_BUTTON_LEFT) {
             double xPos_fb_local = xPos_fb;
             double yPos_fb_local = yPos_fb;
-            convertScreenCoordsToFrameBufferCoords(window, &xPos_fb_local, &yPos_fb_local, fb_width, fb_height);
+            int ww = 0, wh = 0;
+            windowSize(ww, wh);
+            convertScreenCoordsToFrameBufferCoords(ww, wh, &xPos_fb_local, &yPos_fb_local, fb_width, fb_height);
             xDrag = DRAG_UNSET;
             yDrag = DRAG_UNSET;
             if (xPos_fb_local > 50 && xPos_fb_local < 50 + fonts.overlayWidth * 20 && action == GLFW_RELEASE) {
@@ -3475,7 +3475,7 @@ namespace Manager {
         std::ostream& out = (terminalOutput) ? std::cout : outStr;
         GLFWwindow* wind = window;
         int windX = fb_width, windY = fb_height;
-        if (wind) glfwGetWindowSize(wind, &windX, &windY);
+        if (wind) windowSize(windX, windY);
         if (yPos < 0 || xPos < 0 || xPos > windX || yPos > windY) {
             return;
         }
@@ -3496,8 +3496,8 @@ namespace Manager {
         double xPosOri_fb = xOri;
         double yPosOri_fb = yOri;
         if (wind) {
-            convertScreenCoordsToFrameBufferCoords(wind, &xPos_fb, &yPos_fb, fb_width, fb_height);
-            convertScreenCoordsToFrameBufferCoords(wind, &xPosOri_fb, &yPosOri_fb, fb_width, fb_height);
+            convertScreenCoordsToFrameBufferCoords(windX, windY, &xPos_fb, &yPos_fb, fb_width, fb_height);
+            convertScreenCoordsToFrameBufferCoords(windX, windY, &xPosOri_fb, &yPosOri_fb, fb_width, fb_height);
         }
         // register popup toolbar
         if (captureText && !showUIOverlay && mode != SETTINGS && xPos_fb < (50 + fonts.overlayWidth * 20)) {

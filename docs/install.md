@@ -2,16 +2,24 @@
 title: Install
 layout: default
 nav_order: 3
-description: Build GW version 2 from source
+description: Install GW version 2, or build it from source
 ---
 
 # Installing GW version 2
 {: .no_toc }
 
-{: .warning }
-**GW v2 is in beta.** It is not available from package managers (conda, Homebrew) or as a
-downloadable app — you must build it from source. The v1 packages remain available from the
-[v1 install docs]({{ site.baseurl }}/v1/install/Install.html).
+## Downloads
+
+Pre-built GW v2 packages are on the [Releases page](https://github.com/kcleal/gw/releases/latest):
+
+| Platform | File | Install |
+| -------- | ---- | ------- |
+| macOS, Apple silicon | `gw_macos_m1.dmg` | Drag GW into Applications, then see [Opening the macOS app](#opening-the-macos-app) |
+| Linux, Debian/Ubuntu x86-64 | `gw_*.deb` | `sudo apt install ./gw_*.deb` |
+| Windows | `.exe` | Built with MSYS2 UCRT64 |
+
+Intel Macs and other platforms need to [build from source](#build). conda and Homebrew still
+install v1.2.6 (see the [v1 install docs]({{ site.baseurl }}/v1/install/Install.html)).
 
 ## Requirements
 

@@ -96,6 +96,9 @@ namespace Manager {
         int fb_width, fb_height;  // frame buffer size
         double xPos_fb, yPos_fb;  // mouse position in frame buffer coords
         float monitorScale, gap;
+        // monitorScale is the screen's content scale times uiScale (--scale). displayScale is the
+        // content scale alone: window size x displayScale = framebuffer size where the OS scales.
+        float uiScale{1}, displayScale{1};
         int samMaxY;
         int regionSelection, variantFileSelection;
         bool drawToBackWindow;
@@ -436,7 +439,20 @@ namespace Manager {
         // chip; part of sliderSpace, and 0 unless a variant is open in the alignment view
         float variantChipSpace{0};
         double uiWakeAt{0};
-        unsigned lastScaledMouseEvent{0};  // last ImGui mouse event scaled for HiDPI X11 (prepareImGui)
+        unsigned lastScaledMouseEvent{0};
+        bool uiHadInput{false};     // ImGui had input events this frame
+        double uiLastInput{-10};    // ImGui time of the last frame with input
+        int uiSettleFrames{0};      // frames still to draw after that input
+        bool remoteDisplay{false};  // an X display reached over the network ('ssh -X/-Y')
+        // Window size and pointer position. On a remote display each glfwGetWindowSize or
+        // glfwGetCursorPos is a round trip to the X server (tens of ms over ssh), so these keep
+        // the values the window-size and cursor callbacks last reported, and ask the server only
+        // locally or before the first callback.
+        int winW{0}, winH{0};
+        double cursorX{0}, cursorY{0};
+        bool cursorKnown{false};
+        void windowSize(int &w, int &h);
+        void cursorPos(double &x, double &y);
         void requestUiWake(double atTime) { if (uiWakeAt <= 0 || atTime < uiWakeAt) uiWakeAt = atTime; }
         void addIdeogram(const std::string &path);
         bool loadIdeogramTag();

@@ -1,8 +1,10 @@
 [Desktop Entry]
-Encoding=UTF-8
-Version=2.0.0
+Version=1.0
 Type=Application
-Terminal=true
-Exec=bash -c "/usr/bin/gw"
-Name=gw
+Name=GW
+GenericName=Genome browser
+Comment=Fast browser for genomic sequencing data
+Exec=/usr/bin/gw
 Icon=/usr/share/icons/gw_icon.png
+Terminal=false
+Categories=Science;Biology;

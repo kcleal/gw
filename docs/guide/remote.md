@@ -55,11 +55,28 @@ macOS: install [macFuse](https://macfuse.github.io). Linux/Windows: [SSHFS guide
 ### X11 forwarding
 
 ```shell
-ssh -X username@remote-server
-gw --delay 100   # add delay (ms) to handle latency
+ssh -X -C username@remote-server   # from a Mac with XQuartz: ssh -Y -C
+gw ref.fa -b your.bam
 ```
 
-Best between Linux systems; Mac-to-Linux mostly does not work.
+GW sends its whole window across the network for every frame it draws, about 4 MB for a typical
+window. `-C` turns on ssh's compression, which shrinks a GW frame around 80 times. On a home or
+other slow connection this is the difference between a usable GW and one that seems to freeze, so
+use it unless the server is on your local network.
+
+From a Mac, use XQuartz and `ssh -Y`. XQuartz offers no OpenGL to remote programs, so GW draws
+with the server's software renderer (Mesa llvmpipe, through EGL) and sends the window as images.
+This needs no setup, but it uses the server's CPU and the network, so it is slower than a local GW.
+
+If GW still lags, `--delay` sets the minimum time between frames in milliseconds, e.g.
+`gw --delay 200`, so a slow link isn't sent frames faster than it can carry them.
+
+If the menus and buttons look too small (common over X11, where your screen's scaling isn't passed
+on), enlarge the whole interface with `--scale`, from 0.5 to 4:
+
+```shell
+gw ref.fa -b your.bam --scale 1.5
+```
 
 ### Xpra
 
@@ -97,7 +114,12 @@ Check OpenGL with `glxinfo | grep "direct rendering"` (install `mesa-utils` if m
 `direct rendering: Yes` and OpenGL 2.0+. Test rendering with `glxgears`.
 
 - **Blank/black window**: `export LIBGL_ALWAYS_SOFTWARE=1`
-- **Slow over X11**: increase the delay, e.g. `gw --delay 200`
+- **`GLXBadFBConfig` or "No matching fbConfigs" over `ssh -X/-Y`**: the X server on your
+  computer has no GLX. GW then retries with EGL. If that also fails, install Mesa's EGL on the
+  server (`sudo apt install libegl-mesa0`)
+- **Slow or frozen over X11**: connect with compression (`ssh -X -C`, or `ssh -Y -C` from a Mac).
+  If it still lags, limit the frame rate with `--delay`, e.g. `gw --delay 200`
+- **Menus and text too small**: start GW with `--scale`, e.g. `gw --scale 1.5`
 - **Connection refused**: check `ssh -v username@remote-server` and `X11Forwarding yes` in
   `/etc/ssh/sshd_config`
 - **Display export errors**: check `echo $DISPLAY`; set `export DISPLAY=:0` if missing
