@@ -536,7 +536,7 @@ static void drawGenomeSelector(Manager::GwPlot* plot, bool& redraw) {
     ImGui::SetNextWindowSize(ImVec2(width, 0.0f), ImGuiCond_Always);
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize |
                                    ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar;
-    if (!ImGui::Begin("Reference genome###genome_selector", &genomeSelectorOpen, flags)) { ImGui::End(); return; }
+    if (!Themes::UI::begin("Reference genome###genome_selector", &genomeSelectorOpen, flags)) { ImGui::End(); return; }
     if (closeOnEscape(&genomeSelectorOpen)) { ImGui::End(); return; }
 
     // Header: logo beside a title and a one-line hint

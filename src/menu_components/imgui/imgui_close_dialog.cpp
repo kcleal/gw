@@ -14,6 +14,7 @@
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
 #include "imfilebrowser.h"
+#include "ui_style.h"
 
 namespace Menu {
 
@@ -29,7 +30,7 @@ bool confirmItemClose(const char* title, const char* what, std::string& pending,
         ImGui::OpenPopup(title);
     ImVec2 center = ImGui::GetMainViewport()->GetCenter();
     ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    if (ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoNav)) {
+    if (Themes::UI::beginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoNav)) {
         ImGui::Text("Close %s '%s'?", what, pending.c_str());
         ImGui::Separator();
         if (ImGui::Button("Close", ImVec2(120, 0))) {
@@ -70,7 +71,7 @@ void drawImGuiCloseDialog(Manager::GwPlot* plot, bool* p_open, bool& redraw)
         ImGuiCond_FirstUseEver,
         ImVec2(0.5f, 0.5f));
 
-    bool visible = ImGui::Begin("Close File", p_open, ImGuiWindowFlags_NoCollapse);
+    bool visible = Themes::UI::begin("Close File", p_open, ImGuiWindowFlags_NoCollapse);
     if (closeOnEscape(p_open)) redraw = true;
     if (!visible)
     {

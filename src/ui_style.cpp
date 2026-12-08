@@ -59,9 +59,24 @@ namespace Themes {
             ImGui::PushStyleColor(ImGuiCol_HeaderHovered, p.hover);
             ImGui::PushStyleColor(ImGuiCol_HeaderActive, p.hover);
             ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
+            ImGui::PushStyleColor(ImGuiCol_Text, p.textStrong);
             const bool open = ImGui::CollapsingHeader(label, flags);
             ImGui::PopStyleVar();
-            ImGui::PopStyleColor(3);
+            ImGui::PopStyleColor(4);
+            return open;
+        }
+
+        bool begin(const char* name, bool* p_open, ImGuiWindowFlags flags) {
+            ImGui::PushStyleColor(ImGuiCol_Text, g_palette.textStrong);
+            const bool visible = ImGui::Begin(name, p_open, flags);
+            ImGui::PopStyleColor();
+            return visible;
+        }
+
+        bool beginPopupModal(const char* name, bool* p_open, ImGuiWindowFlags flags) {
+            ImGui::PushStyleColor(ImGuiCol_Text, g_palette.textStrong);
+            const bool open = ImGui::BeginPopupModal(name, p_open, flags);
+            ImGui::PopStyleColor();
             return open;
         }
 
@@ -101,6 +116,8 @@ namespace Themes {
             ImVec4 text = fromSk(theme.tcLabels.getColor());
             if (p.light != (luma(text) < 0.5f)) text = p.light ? ImVec4(0.10f, 0.11f, 0.18f, 1) : ImVec4(0.89f, 0.90f, 0.94f, 1);
             p.text = mix(text, base, 0.08f);  // soften pure white/black a touch
+            // Titles stand out: brighter on dark themes, darker (stronger) on light ones
+            p.textStrong = p.light ? mix(text, kBlack, 0.55f) : mix(text, kWhite, 0.70f);
 
             if (p.light) {
                 p.panel  = mix(base, p.text, 0.035f);
@@ -238,7 +255,7 @@ namespace Themes {
             const ImVec2 pos = ImGui::GetCursorScreenPos();
             const float y = pos.y + (lineH - size) * 0.5f;
             ImDrawList* dl = window->DrawList;
-            const ImU32 col = u32(g_palette.textMuted);
+            const ImU32 col = u32(g_palette.textStrong);
 
             float x = pos.x;
             const char* s = upper.c_str();

@@ -415,7 +415,7 @@ static void renderNamePathTable(
     if (!pendingDelete.empty()) {
         ImVec2 center = ImGui::GetMainViewport()->GetCenter();
         ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-        if (ImGui::BeginPopupModal("Delete entry?", nullptr,
+        if (Themes::UI::beginPopupModal("Delete entry?", nullptr,
                                    ImGuiWindowFlags_AlwaysAutoResize |
                                    ImGuiWindowFlags_NoNav)) {
             ImGui::Text("Delete '%s' from %s?", pendingDelete.c_str(), section.c_str());
@@ -444,7 +444,7 @@ static void renderNamePathTable(
     if (!genomeLoadError.empty()) {
         ImVec2 center = ImGui::GetMainViewport()->GetCenter();
         ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-        if (ImGui::BeginPopupModal("Genome Load Error", nullptr,
+        if (Themes::UI::beginPopupModal("Genome Load Error", nullptr,
                                    ImGuiWindowFlags_AlwaysAutoResize |
                                    ImGuiWindowFlags_NoNav)) {
             ImGui::TextUnformatted(genomeLoadError.c_str());
@@ -532,7 +532,7 @@ void drawImGuiSettings(
     ImGui::SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always);
     ImGui::SetNextWindowSize(io.DisplaySize, ImGuiCond_Always);
 
-    bool visible = ImGui::Begin("Settings", p_open, ImGuiWindowFlags_NoCollapse |
+    bool visible = Themes::UI::begin("Settings", p_open, ImGuiWindowFlags_NoCollapse |
             ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
             ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar |
             ImGuiWindowFlags_NoScrollWithMouse);
@@ -674,7 +674,7 @@ static void drawOnlineGenomesDialog(
     ImGui::SetNextWindowSize(ImVec2(520, 420), ImGuiCond_Appearing);
 
     bool popupOpen = true;
-    if (!ImGui::BeginPopupModal("Online Genomes", &popupOpen,
+    if (!Themes::UI::beginPopupModal("Online Genomes", &popupOpen,
                                 ImGuiWindowFlags_NoCollapse))
         return;
 

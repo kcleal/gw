@@ -311,7 +311,7 @@ static void drawImGuiOnlineFileDialog(Manager::GwPlot* plot, bool& redraw) {
     }
     auto display = ImGui::GetIO().DisplaySize;
     ImGui::SetNextWindowSize(ImVec2(std::min(740.f, display.x-16), std::min(450.f, display.y-16)), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin("Online file", &onlineFileDialogOpen, ImGuiWindowFlags_NoCollapse)) { ImGui::End(); return; }
+    if (!Themes::UI::begin("Online file", &onlineFileDialogOpen, ImGuiWindowFlags_NoCollapse)) { ImGui::End(); return; }
     if (closeOnEscape(&onlineFileDialogOpen) && s.busy) onlineCancel(s);
 
     // Keep actions at the bottom; the body scrolls when the window is small.

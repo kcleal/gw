@@ -22,6 +22,7 @@
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
 #include "imfilebrowser.h"
+#include "ui_style.h"
 
 namespace Menu {
 
@@ -584,7 +585,7 @@ void drawImGuiInfoPopup(Manager::GwPlot* plot) {
                                    | ImGuiWindowFlags_NoNav;
 
             std::string winTitle = "Read info##readpopup" + std::to_string(rp.uid);
-            ImGui::Begin(winTitle.c_str(), &windowOpen, flags);
+            Themes::UI::begin(winTitle.c_str(), &windowOpen, flags);
             closeOnEscape(&windowOpen);
 
             // ── Read action buttons in title bar ──────────────────────────────
@@ -913,7 +914,7 @@ void drawImGuiInfoPopup(Manager::GwPlot* plot) {
 
             bool windowOpen = true;
             std::string winTitle = cp.chromPos + "##covpopup" + std::to_string(cp.uid);
-            ImGui::Begin(winTitle.c_str(), &windowOpen, flags);
+            Themes::UI::begin(winTitle.c_str(), &windowOpen, flags);
             closeOnEscape(&windowOpen);
             ImGui::PopStyleVar();  // WindowPadding
 
@@ -1806,7 +1807,7 @@ void drawImGuiTrackPopup(Manager::GwPlot* plot) {
                                    | ImGuiWindowFlags_NoNav;
 
             std::string winTitle = "Track info##trackpopup" + std::to_string(tp.uid);
-            ImGui::Begin(winTitle.c_str(), &windowOpen, flags);
+            Themes::UI::begin(winTitle.c_str(), &windowOpen, flags);
             closeOnEscape(&windowOpen);
 
             // Clipboard icon in title bar
@@ -2161,7 +2162,7 @@ static std::string complementAnsiSeq(const std::string& ansi, bool reverse) {
             // every frame (which would reset focus and break text selection).
             std::string winTitle = (rc.region.empty() ? defaultTitle : rc.region)
                                  + winSuffix + std::to_string(rp.uid);
-            ImGui::Begin(winTitle.c_str(), &windowOpen,
+            Themes::UI::begin(winTitle.c_str(), &windowOpen,
                          ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
             closeOnEscape(&windowOpen);
 
@@ -2671,7 +2672,7 @@ static std::string complementAnsiSeq(const std::string& ansi, bool reverse) {
             ImVec2(limitW, limitH));
         ImGuiWindowFlags flags = ImGuiWindowFlags_NoNav
                                | ImGuiWindowFlags_NoSavedSettings;
-        bool visible = ImGui::Begin("Output", &plot->showCommandStatus, flags);
+        bool visible = Themes::UI::begin("Output", &plot->showCommandStatus, flags);
         if (closeOnEscape(&plot->showCommandStatus)) plot->redraw = true;
         if (visible) {
             // ── Title-bar icons (copy left of trash, trash left of close) ─────

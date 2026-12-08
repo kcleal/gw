@@ -17,6 +17,7 @@
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
 #include "imfilebrowser.h"
+#include "ui_style.h"
 
 namespace Menu {
 
@@ -161,7 +162,7 @@ void drawImGuiOpenDialog(Manager::GwPlot* plot,
 #ifdef __EMSCRIPTEN__
     static bool localReference=false, localTrack=true, localTiles=false;
     if (p_open && *p_open) { ImGui::OpenPopup("Open local files##gw_local_kind"); *p_open=false; }
-    if (ImGui::BeginPopupModal("Open local files##gw_local_kind", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    if (Themes::UI::beginPopupModal("Open local files##gw_local_kind", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         if(ImGui::Checkbox("Reference genome", &localReference) && localReference){localTrack=false;localTiles=false;}
         if(ImGui::Checkbox("Track / alignment", &localTrack) && localTrack)localReference=false;
         if(ImGui::Checkbox("Variant file as tiled images", &localTiles) && localTiles)localReference=false;
@@ -289,7 +290,7 @@ void drawImGuiOpenDialog(Manager::GwPlot* plot,
     if (!pendingUnknownFiles.empty())
         ImGui::OpenPopup("Unknown file type##gw_filekind");
 
-    if (ImGui::BeginPopupModal("Unknown file type##gw_filekind", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    if (Themes::UI::beginPopupModal("Unknown file type##gw_filekind", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         auto next = [&]() {
             pendingUnknownFiles.erase(pendingUnknownFiles.begin());
             if (pendingUnknownFiles.empty()) {
@@ -337,7 +338,7 @@ void drawImGuiOpenDialog(Manager::GwPlot* plot,
         ImGui::OpenPopup("Load reference genome##gw_genometag");
 
     bool tagPopupOpen = true;
-    if (ImGui::BeginPopupModal(
+    if (Themes::UI::beginPopupModal(
             "Load reference genome##gw_genometag",
             &tagPopupOpen,
             ImGuiWindowFlags_AlwaysAutoResize))
@@ -397,7 +398,7 @@ void drawImGuiOpenDialog(Manager::GwPlot* plot,
         ImGui::OpenPopup("Load variant/annotation files##gw_varload");
 
     bool varPopupOpen = true;
-    if (ImGui::BeginPopupModal(
+    if (Themes::UI::beginPopupModal(
             "Load variant/annotation files##gw_varload",
             &varPopupOpen,
             ImGuiWindowFlags_AlwaysAutoResize))

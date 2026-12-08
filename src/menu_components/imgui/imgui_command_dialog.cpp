@@ -325,7 +325,7 @@ void drawImGuiCommandDialog(Manager::GwPlot* plot,
         ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
     }
     pushDockTitleColors();
-    bool visible = ImGui::Begin("Tools", p_open, flags);
+    bool visible = Themes::UI::begin("Tools", p_open, flags);
     ImGui::PopStyleColor(3);
     if (docked) ImGui::PopStyleVar(2);
     plot->toolsCollapsed = ImGui::IsWindowCollapsed();

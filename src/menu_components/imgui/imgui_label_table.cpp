@@ -555,7 +555,7 @@ static void drawVariantFileInfoWindow(Manager::GwPlot* plot, HGW::GwVariantTrack
     ImGui::SetNextWindowSize(ImVec2(560, 520), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSizeConstraints(ImVec2(320, 200), ImVec2(FLT_MAX, FLT_MAX));
     ImGui::SetNextWindowBgAlpha(1.0f);  // tables are hard to read over the plot
-    const bool visible = ImGui::Begin("Variant file info", &open, ImGuiWindowFlags_NoCollapse);
+    const bool visible = Themes::UI::begin("Variant file info", &open, ImGuiWindowFlags_NoCollapse);
     closeOnEscape(&open);
     if (!visible) { ImGui::End(); return; }
 
@@ -936,7 +936,7 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
             ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
         }
         pushDockTitleColors();
-        bool windowVisible = ImGui::Begin("Variants", &windowOpen, windowFlags);
+        bool windowVisible = Themes::UI::begin("Variants", &windowOpen, windowFlags);
         ImGui::PopStyleColor(3);
         plot->labelTableCollapsed = ImGui::IsWindowCollapsed();
         // Escape does not close the Variants window (see ignoresEscape)
@@ -1505,7 +1505,7 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
                 Utils::Label& dLbl = labels[labelDetailsRow];
                 ImGui::SetNextWindowSize(ImVec2(300, 160), ImGuiCond_Appearing);
                 bool detOpen = true;
-                bool detailsVisible = ImGui::Begin("Label details##popup", &detOpen,
+                bool detailsVisible = Themes::UI::begin("Label details##popup", &detOpen,
                         ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_AlwaysAutoResize);
                 closeOnEscape(&detOpen);
                 if (detailsVisible) {

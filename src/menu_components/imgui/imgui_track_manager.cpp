@@ -139,7 +139,7 @@ void drawImGuiTrackManager(Manager::GwPlot* plot, bool* p_open, bool& redraw) {
     ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f),
                             ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
 
-    bool visible = ImGui::Begin("Tracks", p_open, ImGuiWindowFlags_NoCollapse);
+    bool visible = Themes::UI::begin("Tracks", p_open, ImGuiWindowFlags_NoCollapse);
     if (closeOnEscape(p_open)) redraw = true;
     if (!visible) {
         ImGui::End();

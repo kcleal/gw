@@ -21,7 +21,8 @@ namespace Themes {
             ImVec4 hover;       // hovered rows and frames
             ImVec4 border;      // thin outlines and dividers
             ImVec4 text;
-            ImVec4 textMuted;   // secondary text, section headings
+            ImVec4 textMuted;   // secondary text
+            ImVec4 textStrong;  // a few eye-catching labels: window titles, section headings
             ImVec4 accent;
             ImVec4 accentHover;
             ImVec4 accentSoft;  // translucent accent: selected rows, focus rings
@@ -44,7 +45,12 @@ namespace Themes {
 
         ImU32 u32(const ImVec4& c, float alphaMul = 1.0f);
 
-        // Small uppercase heading with wide letter spacing in the muted text colour, e.g. "COLOR BY",
+        // ImGui::Begin() / BeginPopupModal() with the title bar text in textStrong (the window's
+        // contents keep the normal text colour)
+        bool begin(const char* name, bool* p_open = nullptr, ImGuiWindowFlags flags = 0);
+        bool beginPopupModal(const char* name, bool* p_open = nullptr, ImGuiWindowFlags flags = 0);
+
+        // Small uppercase heading with wide letter spacing in the strong text colour, e.g. "COLOR BY",
         // followed by a hairline that runs to the right edge when rule is true
         void sectionHeading(const char* label, bool rule = true);
 
