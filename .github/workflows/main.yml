@@ -6,6 +6,13 @@ permissions:
 on:
   push:
   pull_request:
+  # Run from the Actions tab ("Run workflow") to build everything and publish a release
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Publish a GitHub release v<version> with the built packages"
+        type: boolean
+        default: true
 
 env:
   version: 2.0.1
@@ -260,3 +267,45 @@ jobs:
         with:
           name: debian-package
           path: /home/runner/work/gw/*.deb
+
+  # Manual release: Actions tab -> gw -> "Run workflow" on master. Runs only after every build
+  # above has passed, and publishes the release with all files attached in one step, so
+  # https://github.com/kcleal/gw/releases/latest never points at a release without files.
+  release:
+    if: github.event_name == 'workflow_dispatch' && inputs.release && github.ref == 'refs/heads/master'
+    needs: [mingw, macos-package, deb-package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v${version}"
+          if gh release view "$tag" >/dev/null 2>&1 || git ls-remote --exit-code --tags origin "$tag" >/dev/null; then
+            echo "::error::$tag already exists. Bump 'version' in this workflow (and the Makefile) first."
+            exit 1
+          fi
+
+          # A copy of the .deb without the version in its name, for stable links:
+          # https://github.com/kcleal/gw/releases/latest/download/gw_amd64.deb
+          for f in dist/*.deb; do cp "$f" dist/gw_amd64.deb; break; done
+          # Windows installer script (installs GW through MSYS2's pacman)
+          cp deps/gw-windows-installer.vbs dist/
+          ls -l dist
+
+          notes=()
+          if [ -f "RELEASE_NOTES_${tag}.md" ]; then
+            notes=(--notes-file "RELEASE_NOTES_${tag}.md")
+          else
+            notes=(--generate-notes)
+          fi
+          gh release create "$tag" dist/* --target "$GITHUB_SHA" --title "GW $tag" "${notes[@]}"
