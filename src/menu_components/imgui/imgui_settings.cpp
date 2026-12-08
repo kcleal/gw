@@ -10,6 +10,7 @@
 #include <iomanip>
 #include <algorithm>
 #include <cctype>
+#include "ui_style.h"
 
 namespace Menu {
 
@@ -366,6 +367,7 @@ static void renderNamePathTable(
                 ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
                 ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.4f, 0.4f, 0.4f, 0.2f));
                 ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.4f, 0.4f, 0.4f, 0.4f));
+                ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);  // frameless
                 if (ImGui::SmallButton(name.c_str())) {
                     opts.genome_tag = name;
                     if (plot) {
@@ -381,6 +383,7 @@ static void renderNamePathTable(
                     }
                 }
                 ImGui::PopStyleColor(3);
+                ImGui::PopStyleVar();
                 if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
                     ImGui::SetTooltip("Load %s", name.c_str());
             } else {
@@ -488,7 +491,9 @@ static void drawOnlineGenomesDialog(
 #endif
 
 // Short description shown under the tab bar of each Settings tab
-static void settingsTabAbout(const char* text) {
+static void settingsTabAbout(const char* heading, const char* text) {
+    ImGui::Spacing();
+    Themes::UI::sectionHeading(heading);
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
     ImGui::TextWrapped("%s", text);
     ImGui::PopStyleColor();
@@ -582,8 +587,8 @@ void drawImGuiSettings(
         };
 
         for (const auto& tab : tabs) {
-            if (!ImGui::BeginTabItem(tab.label)) continue;
-            settingsTabAbout(tab.about);
+            if (!Themes::UI::tabItem(tab.label)) continue;
+            settingsTabAbout(tab.label, tab.about);
 
             const bool remoteUnavailable = plot->remoteCommand &&
                 tab.mt != Themes::MenuTable::GENERAL && tab.mt != Themes::MenuTable::VIEW_THRESHOLDS;
@@ -611,8 +616,8 @@ void drawImGuiSettings(
             ImGui::EndTabItem();
         }
 
-        if (ImGui::BeginTabItem("Custom theme")) {
-            settingsTabAbout("Build your own colour theme. The preview updates as you edit.");
+        if (Themes::UI::tabItem("Custom theme")) {
+            settingsTabAbout("Custom theme", "Build your own colour theme. The preview updates as you edit.");
             ImGui::BeginDisabled(static_cast<bool>(plot->remoteCommand));
             drawCustomTheme(opts, redraw);
             ImGui::EndDisabled();

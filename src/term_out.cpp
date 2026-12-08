@@ -167,6 +167,7 @@ namespace Term {
                    "          fcOther        - face-colour of other base modifications\n"
                    "          fcUnmod        - face-colour of bases called as unmodified\n"
                    "          fcDelDot       - face-colour of the dot marking a large deletion when zoomed out\n"
+                   "          fcAccent       - accent colour of the menus and dialogs\n"
                    "          ecMateUnmapped - edge-colour mate unmapped reads\n"
                    "          ecSplit        - edge-colour split reads\n"
                    "          ecSelected     - edge-colour selected reads\n"

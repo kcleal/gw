@@ -84,7 +84,8 @@ namespace Themes {
         lcJoins, lcCoverage, lcLightJoins, lcGTFJoins, lcLabel, lcBright, lcGap, tcDel, tcIns, tcLabels, tcBackground,
         fcMarkers, fc5mc, fc5hmc, fcOther,
         fcCodonStart, fcCodonStop, fcCodonOther, bgCodonSelected,
-        fcSelectedBase, fcSelectedCodon, lcSelectedBase, lcCodonTick, fcUnmod, fcDelDot
+        fcSelectedBase, fcSelectedCodon, lcSelectedBase, lcCodonTick, fcUnmod, fcDelDot,
+        fcAccent  // UI accent for the ImGui chrome
     };
 
     class EXPORT BaseTheme {
@@ -103,6 +104,8 @@ namespace Themes {
 
         // selected reference base and its codon; stroke widths are scaled by monitorScale in setScaling
         SkPaint fcSelectedBase, fcSelectedCodon, lcSelectedBase, lcCodonTick;
+        // accent colour of the ImGui menus and dialogs (selected tab, checkbox, slider thumb)
+        SkPaint fcAccent;
 
         std::array<SkPaint, 50> mate_fc;
         std::array<SkPaint, 50> mate_fc0;
@@ -291,7 +294,10 @@ namespace Themes {
         float measureTextWidth(const std::string& text) const;
     };
 
-    void applyImGuiTheme(const std::string &theme_str);
+    // Styles the ImGui menus and dialogs from the theme's colours (see ui_style.h)
+    void applyImGuiTheme(const BaseTheme &theme);
+    // As above, for a built-in theme by name (dark, igv, slate, tide, frost)
+    void applyImGuiTheme(const std::string &theme_name);
 
     void readIdeogramFile(const std::string &file_path, std::unordered_map<std::string, std::vector<Ideo::Band>> &ideogram,
                           Themes::BaseTheme &theme);

@@ -134,6 +134,8 @@ namespace Themes {
         fcOther.setARGB(127, 255, 0, 0);
         fcUnmod.setARGB(255, 0, 175, 185);  // light themes; dark themes set their own
         fcDelDot.setARGB(255, 80, 80, 80);  // dot marking a large deletion when zoomed out
+        // UI accent: selected tabs, checkboxes, slider thumbs and focus in the ImGui chrome
+        fcAccent.setARGB(255, 111, 224, 189);
         fcRoi.setARGB(180, 230, 10, 45);
         fcRoi.setStyle(SkPaint::kStrokeAndFill_Style);
 
@@ -321,6 +323,7 @@ namespace Themes {
             case GwPaint::fcOther: this->fcOther.setARGB(a, r, g, b); break;
             case GwPaint::fcUnmod: this->fcUnmod.setARGB(a, r, g, b); break;
             case GwPaint::fcDelDot: this->fcDelDot.setARGB(a, r, g, b); break;
+            case GwPaint::fcAccent: this->fcAccent.setARGB(a, r, g, b); break;
             case GwPaint::fcCoverage: this->fcCoverage.setARGB(a, r, g, b); break;
             case GwPaint::fcTrack: this->fcTrack.setARGB(a, r, g, b); break;
             case GwPaint::fcNormal0: this->fcNormal0.setARGB(a, r, g, b); break;
@@ -385,6 +388,7 @@ namespace Themes {
             case GwPaint::fcOther: p = this->fcOther; break;
             case GwPaint::fcUnmod: p = this->fcUnmod; break;
             case GwPaint::fcDelDot: p = this->fcDelDot; break;
+            case GwPaint::fcAccent: p = this->fcAccent; break;
             case GwPaint::fcCoverage: p = this->fcCoverage; break;
             case GwPaint::fcTrack: p = this->fcTrack; break;
             case GwPaint::fcNormal0: p = this->fcNormal0; break;
@@ -430,6 +434,7 @@ namespace Themes {
 
     EXPORT IgvTheme::IgvTheme() {
         name = "igv";
+        fcAccent.setARGB(255, 23, 113, 90);   // deep green-teal, readable on white
         fcCoverage.setARGB(255, 195, 195, 195);
         fcTrack.setARGB(200, 20, 20, 20);
         bgPaint.setARGB(255, 255, 255, 255);
@@ -481,6 +486,7 @@ namespace Themes {
 
     EXPORT DarkTheme::DarkTheme() {
         name = "dark";
+        fcAccent.setARGB(255, 111, 224, 189);  // phosphor teal
         fcCoverage.setARGB(255, 95, 95, 105);
         fcTrack.setARGB(200, 227, 232, 255);
         bgPaint.setARGB(255, 10, 10, 20);
@@ -534,6 +540,7 @@ namespace Themes {
 
     EXPORT SlateTheme::SlateTheme() {
         name = "slate";
+        fcAccent.setARGB(255, 111, 224, 189);  // phosphor teal
         fcCoverage.setARGB(255, 103, 102, 109);
         fcTrack.setARGB(220, 227, 232, 255);
         bgPaint.setARGB(255, 45, 45, 48);
@@ -587,6 +594,7 @@ namespace Themes {
 
     EXPORT TideTheme::TideTheme() {
         name = "tide";
+        fcAccent.setARGB(255, 77, 209, 194);   // tide teal
         fcCoverage.setARGB(255, 74, 98, 120);
         fcTrack.setARGB(220, 198, 220, 236);
         bgPaint.setARGB(255, 13, 22, 32);
@@ -638,6 +646,7 @@ namespace Themes {
 
     EXPORT FrostTheme::FrostTheme() {
         name = "frost";
+        fcAccent.setARGB(255, 14, 116, 144);   // cool teal, readable on near-white
         fcCoverage.setARGB(255, 186, 196, 214);
         fcTrack.setARGB(225, 38, 50, 84);
         bgPaint.setARGB(255, 250, 251, 253);
@@ -1649,80 +1658,6 @@ namespace Themes {
     }
 
     #define next_t std::getline(iss, token, '\t')
-
-    void applyImGuiTheme(const std::string &theme_str) {
-        if (ImGui::GetCurrentContext() == nullptr) {
-            return;  // headless mode has no ImGui context
-        }
-        ImGuiStyle& style = ImGui::GetStyle();
-        if (theme_str == "frost") {
-            ImGui::StyleColorsLight();
-            style.Colors[ImGuiCol_WindowBg]        = ImVec4(0.965f, 0.972f, 0.985f, 0.97f);
-            style.Colors[ImGuiCol_PopupBg]         = ImVec4(0.985f, 0.988f, 0.996f, 0.98f);
-            style.Colors[ImGuiCol_Border]          = ImVec4(0.78f, 0.81f, 0.87f, 0.90f);
-            style.Colors[ImGuiCol_TitleBg]         = ImVec4(0.92f, 0.935f, 0.96f, 1.00f);
-            style.Colors[ImGuiCol_TitleBgActive]   = ImVec4(0.84f, 0.87f, 0.96f, 1.00f);
-            style.Colors[ImGuiCol_FrameBg]         = ImVec4(0.925f, 0.938f, 0.96f, 1.00f);
-            style.Colors[ImGuiCol_FrameBgHovered]  = ImVec4(0.87f, 0.89f, 0.96f, 1.00f);
-            style.Colors[ImGuiCol_FrameBgActive]   = ImVec4(0.80f, 0.83f, 0.96f, 1.00f);
-            style.Colors[ImGuiCol_Button]          = ImVec4(0.90f, 0.918f, 0.95f, 1.00f);
-            style.Colors[ImGuiCol_ButtonHovered]   = ImVec4(0.82f, 0.85f, 0.97f, 1.00f);
-            style.Colors[ImGuiCol_ButtonActive]    = ImVec4(0.72f, 0.75f, 0.96f, 1.00f);
-            style.Colors[ImGuiCol_Text]            = ImVec4(0.08f, 0.10f, 0.17f, 1.00f);
-            style.Colors[ImGuiCol_CheckMark]       = ImVec4(0.31f, 0.27f, 0.90f, 1.00f);
-            style.Colors[ImGuiCol_SliderGrab]      = ImVec4(0.42f, 0.40f, 0.92f, 1.00f);
-            style.Colors[ImGuiCol_SliderGrabActive]= ImVec4(0.31f, 0.27f, 0.90f, 1.00f);
-            style.Colors[ImGuiCol_Header]          = ImVec4(0.90f, 0.918f, 0.955f, 1.00f);
-            style.Colors[ImGuiCol_HeaderHovered]   = ImVec4(0.82f, 0.85f, 0.97f, 1.00f);
-            style.Colors[ImGuiCol_HeaderActive]    = ImVec4(0.72f, 0.75f, 0.96f, 1.00f);
-            style.Colors[ImGuiCol_Separator]       = ImVec4(0.80f, 0.83f, 0.89f, 1.00f);
-        } else if (theme_str == "igv") {
-            ImGui::StyleColorsLight();
-            // Tweak for GW: semi-transparent window backgrounds so Skia content shows through
-            style.Colors[ImGuiCol_WindowBg]        = ImVec4(0.96f, 0.96f, 0.96f, 0.95f);
-            style.Colors[ImGuiCol_PopupBg]         = ImVec4(0.98f, 0.98f, 0.97f, 0.98f);
-            style.Colors[ImGuiCol_FrameBg]         = ImVec4(0.92f, 0.92f, 0.92f, 1.00f);
-            style.Colors[ImGuiCol_FrameBgHovered]  = ImVec4(0.86f, 0.86f, 0.86f, 1.00f);
-            style.Colors[ImGuiCol_FrameBgActive]   = ImVec4(0.82f, 0.82f, 0.82f, 1.00f);
-            style.Colors[ImGuiCol_Button]          = ImVec4(0.88f, 0.88f, 0.88f, 1.00f);
-            style.Colors[ImGuiCol_ButtonHovered]    = ImVec4(0.78f, 0.78f, 0.78f, 1.00f);
-            style.Colors[ImGuiCol_ButtonActive]     = ImVec4(0.70f, 0.70f, 0.70f, 1.00f);
-            style.Colors[ImGuiCol_Text]            = ImVec4(0.15f, 0.15f, 0.15f, 1.00f);
-            style.Colors[ImGuiCol_CheckMark]       = ImVec4(0.20f, 0.45f, 0.80f, 1.00f);
-            style.Colors[ImGuiCol_Header]          = ImVec4(0.85f, 0.85f, 0.85f, 1.00f);
-            style.Colors[ImGuiCol_HeaderHovered]   = ImVec4(0.78f, 0.78f, 0.78f, 1.00f);
-            style.Colors[ImGuiCol_HeaderActive]    = ImVec4(0.70f, 0.70f, 0.70f, 1.00f);
-            style.Colors[ImGuiCol_Separator]       = ImVec4(0.70f, 0.70f, 0.70f, 1.00f);
-        } else if (theme_str == "tide") {
-            ImGui::StyleColorsDark();
-            style.Colors[ImGuiCol_WindowBg]        = ImVec4(0.055f, 0.090f, 0.130f, 0.96f);
-            style.Colors[ImGuiCol_PopupBg]         = ImVec4(0.070f, 0.115f, 0.165f, 0.98f);
-            style.Colors[ImGuiCol_Border]          = ImVec4(0.16f, 0.25f, 0.33f, 0.80f);
-            style.Colors[ImGuiCol_TitleBg]         = ImVec4(0.06f, 0.11f, 0.16f, 1.00f);
-            style.Colors[ImGuiCol_TitleBgActive]   = ImVec4(0.09f, 0.18f, 0.25f, 1.00f);
-            style.Colors[ImGuiCol_FrameBg]         = ImVec4(0.11f, 0.17f, 0.23f, 1.00f);
-            style.Colors[ImGuiCol_FrameBgHovered]  = ImVec4(0.14f, 0.22f, 0.30f, 1.00f);
-            style.Colors[ImGuiCol_FrameBgActive]   = ImVec4(0.16f, 0.27f, 0.36f, 1.00f);
-            style.Colors[ImGuiCol_Button]          = ImVec4(0.12f, 0.22f, 0.30f, 1.00f);
-            style.Colors[ImGuiCol_ButtonHovered]   = ImVec4(0.14f, 0.34f, 0.42f, 1.00f);
-            style.Colors[ImGuiCol_ButtonActive]    = ImVec4(0.13f, 0.42f, 0.48f, 1.00f);
-            style.Colors[ImGuiCol_Text]            = ImVec4(0.86f, 0.91f, 0.95f, 1.00f);
-            style.Colors[ImGuiCol_CheckMark]       = ImVec4(0.30f, 0.82f, 0.76f, 1.00f);
-            style.Colors[ImGuiCol_SliderGrab]      = ImVec4(0.24f, 0.68f, 0.66f, 1.00f);
-            style.Colors[ImGuiCol_SliderGrabActive]= ImVec4(0.30f, 0.82f, 0.76f, 1.00f);
-            style.Colors[ImGuiCol_Header]          = ImVec4(0.12f, 0.26f, 0.34f, 1.00f);
-            style.Colors[ImGuiCol_HeaderHovered]   = ImVec4(0.14f, 0.36f, 0.44f, 1.00f);
-            style.Colors[ImGuiCol_HeaderActive]    = ImVec4(0.13f, 0.44f, 0.50f, 1.00f);
-            style.Colors[ImGuiCol_Separator]       = ImVec4(0.16f, 0.25f, 0.33f, 1.00f);
-        } else {
-            ImGui::StyleColorsDark();
-            style.Colors[ImGuiCol_WindowBg]        = ImVec4(0.10f, 0.10f, 0.13f, 0.95f);
-            style.Colors[ImGuiCol_PopupBg]         = ImVec4(0.12f, 0.12f, 0.16f, 0.98f);
-        }
-        style.AntiAliasedLines    = true;
-        style.AntiAliasedFill     = true;
-        style.AntiAliasedLinesUseTex = true;
-    }
 
     void readIdeogramFile(const std::string &file_path, std::unordered_map<std::string, std::vector<Ideo::Band>> &ideogram,
                           Themes::BaseTheme &theme) {

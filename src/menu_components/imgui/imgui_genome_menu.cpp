@@ -25,6 +25,7 @@
 #include "include/core/SkData.h"
 #include "include/core/SkImage.h"
 #include "gw_logo.h"
+#include "ui_style.h"
 
 namespace Menu {
 
@@ -605,17 +606,17 @@ static void drawGenomeSelector(Manager::GwPlot* plot, bool& redraw) {
 
     bool loadSession = false;
     if (ImGui::BeginTabBar("##genome_tabs")) {
-        if (anyLocal && ImGui::BeginTabItem("Local")) {
+        if (anyLocal && Themes::UI::tabItem("Local")) {
             tab = Tab::Local;
             genomeList(true, "No local genomes");
             ImGui::EndTabItem();
         }
-        if (ImGui::BeginTabItem("Online")) {
+        if (Themes::UI::tabItem("Online")) {
             tab = Tab::Online;
             genomeList(false, "No online genomes listed");
             ImGui::EndTabItem();
         }
-        if (haveSession && ImGui::BeginTabItem("Session")) {
+        if (haveSession && Themes::UI::tabItem("Session")) {
             tab = Tab::Session;
             ImGui::BeginChild("##session_body", ImVec2(0, bodyH), ImGuiChildFlags_None);
             const auto& sum = previousSessionSummary;
@@ -647,16 +648,16 @@ static void drawGenomeSelector(Manager::GwPlot* plot, bool& redraw) {
     // The footer's button acts on the open tab
     ImGui::Separator();
     if (tab == Tab::Local) {
-        if (ImGui::Button("Open local file...")) plot->openDialogOpen = true;
+        if (Themes::UI::primaryButton("Open local file...")) plot->openDialogOpen = true;
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("Open a FASTA, or a BAM/CRAM/VCF to match a reference to it");
     } else if (tab == Tab::Online) {
         ImGui::BeginDisabled(onlineIndex < 0);
-        if (ImGui::Button("Open online file")) pick = onlineIndex;
+        if (Themes::UI::primaryButton("Open online file")) pick = onlineIndex;
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal | ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("%s", onlineIndex < 0 ? "Select a genome first" : s.items[onlineIndex].entry.url.c_str());
     } else {
-        if (ImGui::Button("Open session file")) loadSession = true;
+        if (Themes::UI::primaryButton("Open session file")) loadSession = true;
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("%s", genomeSelectorSession.c_str());
     }
     if (tab == Tab::Local) {

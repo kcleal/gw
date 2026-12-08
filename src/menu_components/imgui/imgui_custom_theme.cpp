@@ -4,6 +4,7 @@
 #include "imgui.h"
 #include "imgui_impl_opengl3.h"
 #include <memory>
+#include "ui_style.h"
 
 namespace Menu {
 
@@ -83,7 +84,7 @@ static void drawCustomThemeControls(Themes::IniOptions& opts, bool& redraw) {
         "Coverage and tracks", "Lines and highlights", "Mapping quality zero",
         "Base modifications", "Translation", "Mate palette (uniform color)"};
     for (const char* group : groups) {
-        if (!ImGui::CollapsingHeader(group)) continue;
+        if (!Themes::UI::collapsingHeader(group)) continue;
         for (const auto& entry : Themes::themeColors()) {
             if (std::strcmp(entry.group, group) != 0) continue;
             ImGui::PushID(entry.name);
@@ -114,7 +115,7 @@ static void drawCustomThemeControls(Themes::IniOptions& opts, bool& redraw) {
     }
     ImGui::EndDisabled();
     if (changed) {
-        Themes::applyImGuiTheme(opts.theme_str);
+        Themes::applyImGuiTheme(opts.theme);
         opts.settings_save_pending = true;
         redraw = true;
     }

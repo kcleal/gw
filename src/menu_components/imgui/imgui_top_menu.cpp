@@ -6,6 +6,7 @@
 #include "imfilebrowser.h"
 #include "plot_commands.h"
 #include "utils.h"
+#include "ui_style.h"
 
 #include <algorithm>
 #include <cmath>
@@ -156,9 +157,11 @@ void drawImGuiTopMenu(Manager::GwPlot* plot, float gap, float overlayHeight, boo
     float btnSide = overlayHeight;
     ImVec2 btnSize(btnSide, btnSide);
     float iconStroke = iconStrokeThickness(ms);
-    bool lightTheme = Themes::isLightTheme(plot->opts.theme_str);
-    ImU32 iconCol = lightTheme ? IM_COL32(80, 80, 80, 255) : IM_COL32(200, 200, 200, 255);
-    ImU32 iconHoverCol = lightTheme ? IM_COL32(0, 0, 0, 255) : IM_COL32(255, 255, 255, 255);
+    ImU32 iconCol = Themes::UI::u32(Themes::UI::palette().textMuted);
+    ImU32 iconHoverCol = Themes::UI::u32(Themes::UI::palette().text);
+
+    // Hamburger and view buttons: icon only, no fill or outline until hovered
+    Themes::UI::pushIconButtonStyle();
 
     // Hamburger button
     ImVec2 cursor = ImGui::GetCursorScreenPos();
@@ -180,6 +183,7 @@ void drawImGuiTopMenu(Manager::GwPlot* plot, float gap, float overlayHeight, boo
     drawSquareIcon(ImGui::GetWindowDrawList(), viewCursor,
                     ImVec2(viewCursor.x + btnSide, viewCursor.y + btnSide),
                     viewHovered ? iconHoverCol : iconCol, iconStroke);
+    Themes::UI::popIconButtonStyle();
 
 
 
@@ -275,9 +279,8 @@ void drawImGuiTopMenu(Manager::GwPlot* plot, float gap, float overlayHeight, boo
     if (ImGui::BeginPopup("##ViewPopup")) {
         Themes::IniOptions &opts = plot->opts;
 
-
-
         // Display toggles
+        Themes::UI::sectionHeading("Display", false);
         bool b_alignments = opts.alignments;
         if (ImGui::Checkbox("Alignments", &b_alignments)) {
             opts.alignments = b_alignments;
@@ -396,12 +399,12 @@ void drawImGuiTopMenu(Manager::GwPlot* plot, float gap, float overlayHeight, boo
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", target.c_str());
             };
             if (!plot->remoteCommand && !plot->bams.empty()) {
-                ImGui::SeparatorText("Alignments");
+                Themes::UI::sectionHeading("Alignments");
                 for (int i = 0; i < (int)plot->bams.size(); ++i)
                     hideItem("bam" + std::to_string(i), plot->bamLabel(i), plot->bamHidden(i));
             }
             if (haveTracks) {
-                ImGui::SeparatorText("Tracks");
+                Themes::UI::sectionHeading("Tracks");
                 for (int i = 0; i < (int)plot->tracks.size(); ++i)
                     hideItem("track" + std::to_string(i), trackManagerLabel(plot->tracks[i]), plot->tracks[i].hidden);
                 if (plot->remoteCommand) {
@@ -583,7 +586,8 @@ void drawImGuiTopMenu(Manager::GwPlot* plot, float gap, float overlayHeight, boo
                 }
             }
 
-            // Second pass: draw close and duplicate buttons
+            // Second pass: draw close and duplicate buttons, styled like the menu and view buttons
+            Themes::UI::pushIconButtonStyle();
             for (size_t i = 0; i < nBoxes && i < 64; ++i) {
                 if (i >= nRegions) {
                     continue;
@@ -625,6 +629,7 @@ void drawImGuiTopMenu(Manager::GwPlot* plot, float gap, float overlayHeight, boo
                 drawPlusIcon(ImGui::GetWindowDrawList(), dupCursor,
                                 ImVec2(dupCursor.x + cbSide, dupCursor.y + cbSide), plusCol, iconStroke);
             }
+            Themes::UI::popIconButtonStyle();
         }  // end if (!inTiled)
 
         ImGui::PopStyleVar();   // FrameBorderSize

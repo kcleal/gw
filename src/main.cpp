@@ -389,7 +389,7 @@ int main(int argc, char *argv[]) try {
         if (plotter.remoteDisplay) ImGui::GetIO().ConfigInputTextCursorBlink = false;
         // TAB is a GW hotkey (TILED/SINGLE toggle). Stop ImGui from stealing it for nav.
         ImGui::GetCurrentContext()->ConfigNavEnableTabbing = false;
-        Themes::applyImGuiTheme(plotter.opts.theme_str);
+        Themes::applyImGuiTheme(plotter.opts.theme);
         {
             // Load the same Aileron font GW uses for Skia rendering.
             // FontDataOwnedByAtlas=false because the data is a constexpr array.

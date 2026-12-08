@@ -123,8 +123,10 @@ void drawImGuiAlignmentScrollbars(Manager::GwPlot* plot) {
         ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0.26f, 0.59f, 0.98f, 0.67f));
         ImGui::PushStyleColor(ImGuiCol_SliderGrab, ImVec4(0.24f, 0.52f, 0.88f, 1.00f));
         ImGui::PushStyleColor(ImGuiCol_SliderGrabActive, ImVec4(0.26f, 0.59f, 0.98f, 1.00f));
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
         bool changed = ImGui::VSliderInt("##offset", ImVec2(16, height),
                                         &sliderValue, 0, drag.maximum, "");
+        ImGui::PopStyleVar();
         ImGui::PopStyleColor(5);
         drag.value = drag.maximum - sliderValue;
         drag.active = ImGui::IsItemActive();

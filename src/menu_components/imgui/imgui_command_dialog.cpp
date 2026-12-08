@@ -23,6 +23,7 @@
 #include "imfilebrowser.h"
 
 #include <GLFW/glfw3.h>
+#include "ui_style.h"
 
 
 namespace Menu {
@@ -191,21 +192,20 @@ static void inTitleBar(int slot, F body) {
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0, 0));
     // Match the other title-bar actions: clear at rest, themed on hover/press.
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);  // frameless
     body(r);
     ImGui::PopStyleColor();
+    ImGui::PopStyleVar();
     ImGui::PopStyleVar();
     ImGui::PopClipRect();
     ImGui::SetCursorScreenPos(content);
     window->DC.CursorMaxPos = contentMax;
 }
 
-// Slightly darker title bars mark Tools and Variants as the main headings of the dock
+// Title bars a step apart from the panels mark Tools and Variants as the main headings of the
+// dock; the tone comes from the theme so light themes get a faint grey, not a mid-grey
 static void pushDockTitleColors() {
-    auto darker = [](ImVec4 c) { return ImVec4(c.x * 0.72f, c.y * 0.72f, c.z * 0.72f, c.w); };
-    const ImGuiStyle& style = ImGui::GetStyle();
-    ImGui::PushStyleColor(ImGuiCol_TitleBg, darker(style.Colors[ImGuiCol_TitleBg]));
-    ImGui::PushStyleColor(ImGuiCol_TitleBgActive, darker(style.Colors[ImGuiCol_TitleBgActive]));
-    ImGui::PushStyleColor(ImGuiCol_TitleBgCollapsed, darker(style.Colors[ImGuiCol_TitleBgCollapsed]));
+    Themes::UI::pushStrongTitleColors();
 }
 
 // Where a docked Variants table starts when Tools is docked above it. Collapsed
@@ -342,7 +342,7 @@ void drawImGuiCommandDialog(Manager::GwPlot* plot,
     // Count
     // -------------------------------------------------------------------------
 
-    if (ImGui::CollapsingHeader("Count")) {
+    if (Themes::UI::collapsingHeader("Count")) {
         static char count_expr[256] = {};
         static bool count_with_filters = true;
         static CountTable count_table;
@@ -425,7 +425,7 @@ void drawImGuiCommandDialog(Manager::GwPlot* plot,
     // Filter
     // -------------------------------------------------------------------------
 
-    if (ImGui::CollapsingHeader("Filter")) {
+    if (Themes::UI::collapsingHeader("Filter")) {
 
         static const int flag_bits[] = {
             1, 2, 8, 16, 32, 64, 128,
@@ -601,7 +601,7 @@ void drawImGuiCommandDialog(Manager::GwPlot* plot,
     // Find
     // -------------------------------------------------------------------------
 
-    if (ImGui::CollapsingHeader("Find read")) {
+    if (Themes::UI::collapsingHeader("Find read")) {
 
         ImGui::SetNextItemWidth(
             ImGui::GetContentRegionAvail().x - 60.f);
@@ -628,7 +628,7 @@ void drawImGuiCommandDialog(Manager::GwPlot* plot,
     // Introns
     // -------------------------------------------------------------------------
 
-    if (ImGui::CollapsingHeader("Introns")) {
+    if (Themes::UI::collapsingHeader("Introns")) {
         Themes::IniOptions &opts = plot->opts;
 
         ImGui::TextWrapped(
@@ -673,7 +673,7 @@ void drawImGuiCommandDialog(Manager::GwPlot* plot,
     // Markers & regions of interest
     // -------------------------------------------------------------------------
 
-    if (ImGui::CollapsingHeader("Markers & ROI")) {
+    if (Themes::UI::collapsingHeader("Markers & ROI")) {
         static int mark_kind = 0;  // 0=marker, 1=roi
         static char mark_pos[256] = {};
         static char roi_name[128] = {};
@@ -806,7 +806,7 @@ void drawImGuiCommandDialog(Manager::GwPlot* plot,
     // Save
     // -------------------------------------------------------------------------
 
-    if (ImGui::CollapsingHeader("Save")) {
+    if (Themes::UI::collapsingHeader("Save")) {
         struct SaveFormat { const char* label; const char* ext; bool image; };
 #ifndef __EMSCRIPTEN__
         static const SaveFormat formats[] = {
@@ -879,7 +879,7 @@ void drawImGuiCommandDialog(Manager::GwPlot* plot,
     // Sort
     // -------------------------------------------------------------------------
 
-    if (ImGui::CollapsingHeader("Sort")) {
+    if (Themes::UI::collapsingHeader("Sort")) {
 
         const auto& sortGroups = Utils::sortGroups();
         ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);

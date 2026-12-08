@@ -109,7 +109,7 @@ make prep && make -j4
 ## Verify
 
 ```shell
-gw --version    # e.g. 2.0.0
+gw --version    # e.g. 2.0.1
 gw hg38         # launch with the hg38 online genome
 ```
 

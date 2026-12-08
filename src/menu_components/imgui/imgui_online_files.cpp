@@ -7,6 +7,7 @@
 #include <cstring>
 #include <future>
 #include <map>
+#include "ui_style.h"
 
 namespace Menu {
 namespace {
@@ -321,7 +322,7 @@ static void drawImGuiOnlineFileDialog(Manager::GwPlot* plot, bool& redraw) {
         const char* titles[] = {"Reference genome", "Alignment files", "Tracks", "Variant files"};
         ImGuiTabItemFlags referenceFlags = s.showReferenceTab ? ImGuiTabItemFlags_SetSelected : 0;
         s.showReferenceTab = false;
-        for (int i : {0, 2, 3}) if (ImGui::BeginTabItem(titles[i], nullptr, i == 0 ? referenceFlags : 0)) {
+        for (int i : {0, 2, 3}) if (Themes::UI::tabItem(titles[i], nullptr, i == 0 ? referenceFlags : 0)) {
             if (s.category != i) {
                 s.category = i; s.selected = {}; s.pendingInspection={}; s.url[0] = s.index[0] = s.gzi[0] = 0;
             }
@@ -391,7 +392,7 @@ static void drawImGuiOnlineFileDialog(Manager::GwPlot* plot, bool& redraw) {
         ImGui::Checkbox("Variant browser", &s.asTable); ImGui::SameLine();
         ImGui::Checkbox("Annotation track", &s.asTrack);
     }
-    if (ImGui::CollapsingHeader("Configure paths")) {
+    if (Themes::UI::collapsingHeader("Configure paths")) {
         ImGui::SetNextItemWidth(-100);
         ImGui::InputTextWithHint("Index URL", "Automatic (.fai, .bai, .csi, .tbi)", s.index, sizeof(s.index));
         if (s.category == 0) {

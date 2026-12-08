@@ -3,7 +3,7 @@ ifdef EMSCRIPTEN
 else
     TARGET = gw
 endif
-VERSION = "2.0.0"
+VERSION = "2.0.1"
 .PHONY: default all debug clean
 default: $(TARGET)
 all: default

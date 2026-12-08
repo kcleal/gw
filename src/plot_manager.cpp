@@ -65,6 +65,7 @@
 #include "termcolor.h"
 #include "term_out.h"
 #include "themes.h"
+#include "ui_style.h"
 #include "window_icon.h"
 
 
@@ -2964,6 +2965,7 @@ namespace Manager {
         }
 
         ImGui::NewFrame();
+        Themes::UI::newFrame();  // one-device-pixel borders and anti-aliasing
         if (debugMouse) {
             static ImVec2 lastPos(-1, -1);
             static std::string lastState;

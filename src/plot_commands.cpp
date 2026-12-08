@@ -1067,7 +1067,7 @@ namespace Commands {
             if (!p->opts.custom_theme_error.empty()) out << p->opts.custom_theme_error << "\n";
             return name.empty() ? Err::NONE : Err::OPTION_NOT_UNDERSTOOD;
         }
-        Themes::applyImGuiTheme(p->opts.theme_str);
+        Themes::applyImGuiTheme(p->opts.theme);
         p->clearZoomCache();
         p->imageCache.clear(); p->imageCacheQueue.clear();
         for (auto &t: p->tracks)
@@ -1974,6 +1974,7 @@ namespace Commands {
             }
         }
         else if (c == "fcDelDot") { e = Themes::GwPaint::fcDelDot; }
+        else if (c == "fcAccent") { e = Themes::GwPaint::fcAccent; }
         else if (c == "fcUnmod") {
             e = Themes::GwPaint::fcUnmod;
             alpha = 63;
@@ -2005,6 +2006,7 @@ namespace Commands {
             return Err::OPTION_NOT_UNDERSTOOD;
         }
         p->opts.theme.setPaintARGB(e, alpha, red, green, blue);
+        Themes::applyImGuiTheme(p->opts.theme);  // the menus take their colours from the theme
 
         return Err::NONE;
     }

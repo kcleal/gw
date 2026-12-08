@@ -1,0 +1,69 @@
+//
+// Look of the Dear ImGui menus and dialogs: dark, minimal panels with thin borders and one
+// accent colour, in the manner of PointillViz. Every colour is derived from the active
+// Themes::BaseTheme (background, menu background, label text and the fcAccent paint), so
+// light themes get light panels and a custom theme recolours the menus too.
+//
+#pragma once
+
+#include "imgui.h"
+
+namespace Themes {
+    class BaseTheme;
+
+    namespace UI {
+        // Colours of the current ImGui look, set by Themes::applyImGuiTheme()
+        struct Palette {
+            ImVec4 canvas;      // theme background
+            ImVec4 panel;       // windows
+            ImVec4 popup;       // popups, menus, tooltips
+            ImVec4 card;        // frames: inputs, buttons, checkbox boxes
+            ImVec4 hover;       // hovered rows and frames
+            ImVec4 border;      // thin outlines and dividers
+            ImVec4 text;
+            ImVec4 textMuted;   // secondary text, section headings
+            ImVec4 accent;
+            ImVec4 accentHover;
+            ImVec4 accentSoft;  // translucent accent: selected rows, focus rings
+            ImVec4 accentInk;   // text drawn on an accent fill
+            ImVec4 subhead;     // band behind collapsing section headers
+            ImVec4 titleStrong; // title bars of the docked Tools and Variants windows
+            bool light{false};
+        };
+
+        const Palette& palette();
+
+        // Fills palette() from the theme and sets ImGuiStyle sizes and colours.
+        // Sizes are in ImGui (logical) units, so HiDPI and --scale apply as for the rest of the UI.
+        void apply(const BaseTheme& theme);
+
+        // Call right after ImGui::NewFrame(): keeps borders and anti-aliasing one device pixel wide
+        // on HiDPI displays and with --scale (ImGui otherwise draws 1 logical px plus a 1 logical px
+        // fringe, which looks heavy and soft at 2x)
+        void newFrame();
+
+        ImU32 u32(const ImVec4& c, float alphaMul = 1.0f);
+
+        // Small uppercase heading with wide letter spacing in the muted text colour, e.g. "COLOR BY",
+        // followed by a hairline that runs to the right edge when rule is true
+        void sectionHeading(const char* label, bool rule = true);
+
+        // Drop-in for ImGui::BeginTabItem() that draws tabs as pills: the selected one is filled
+        // with the accent, others show a subtle fill on hover
+        bool tabItem(const char* label, bool* p_open = nullptr, ImGuiTabItemFlags flags = 0);
+
+        // ImGui::CollapsingHeader() on a flat, neutral band from the theme, without an outline
+        bool collapsingHeader(const char* label, ImGuiTreeNodeFlags flags = 0);
+
+        // Icon-only buttons (menu, view, add region, close region): no fill or outline until
+        // hovered. Pair with popIconButtonStyle().
+        void pushIconButtonStyle();
+        void popIconButtonStyle();
+
+        // Pushes the three title-bar colours of a docked panel (pop with ImGui::PopStyleColor(3))
+        void pushStrongTitleColors();
+
+        // Button filled with the accent, for the main action of a dialog
+        bool primaryButton(const char* label, const ImVec2& size = ImVec2(0, 0));
+    }
+}

@@ -20,6 +20,7 @@
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
 #include "imfilebrowser.h"
+#include "ui_style.h"
 
 namespace Menu {
 
@@ -670,7 +671,7 @@ static void drawVariantFileInfoWindow(Manager::GwPlot* plot, HGW::GwVariantTrack
         static VcfHeaderView view;
         if (view.hdr != vt.vcf.hdr) view.build(vt.vcf.hdr);
         ImGui::Spacing();
-        if (ImGui::CollapsingHeader("VCF header")) {
+        if (Themes::UI::collapsingHeader("VCF header")) {
             if (ImGui::SmallButton("Copy header")) {
                 kstring_t text = {0, 0, nullptr};
                 if (bcf_hdr_format(vt.vcf.hdr, 0, &text) == 0 && text.s) ImGui::SetClipboardText(text.s);
@@ -1116,7 +1117,7 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
             static std::unordered_map<std::string, bool> detailsCollapsedByTrack;
             bool& detailsCollapsed = detailsCollapsedByTrack[trackKey];
             ImGui::SetNextItemAllowOverlap();
-            bool listOpen = ImGui::CollapsingHeader("Variant List", ImGuiTreeNodeFlags_DefaultOpen);
+            bool listOpen = Themes::UI::collapsingHeader("Variant List", ImGuiTreeNodeFlags_DefaultOpen);
             // Columns icon: which optional columns the list shows
             static bool showLabelColumn = true, showCommentColumn = false;
             float columnsIconX = 0;
@@ -1574,7 +1575,7 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
             float headerRight = detailWindow->WorkRect.Max.x;
             float iconSide = ImGui::GetFrameHeight();
             ImGui::SetNextItemAllowOverlap();
-            detailsCollapsed = !ImGui::CollapsingHeader("Variant Details", ImGuiTreeNodeFlags_DefaultOpen);
+            detailsCollapsed = !Themes::UI::collapsingHeader("Variant Details", ImGuiTreeNodeFlags_DefaultOpen);
             ImGui::SameLine(headerRight - detailWindow->Pos.x - iconSide + 2);
             ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 2);
             bool copyVar = ImGui::InvisibleButton("##copy_variant_command", ImVec2(iconSide - 4, iconSide - 4));

@@ -12,6 +12,7 @@
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
 #include "imfilebrowser.h"
+#include "ui_style.h"
 
 namespace Menu {
 
@@ -79,7 +80,7 @@ void drawImGuiHelpDialog(Manager::GwPlot* plot,
     // Demo
     // -------------------------------------------------------------------------
 
-    if (ImGui::CollapsingHeader("Demo", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (Themes::UI::collapsingHeader("Demo", ImGuiTreeNodeFlags_DefaultOpen)) {
 
         ImGui::TextWrapped(
             "Load online BAM demo data and hg19 genome, "
@@ -114,7 +115,7 @@ void drawImGuiHelpDialog(Manager::GwPlot* plot,
     // Hot keys
     // -------------------------------------------------------------------------
 
-    if (ImGui::CollapsingHeader("Hot keys")) {
+    if (Themes::UI::collapsingHeader("Hot keys")) {
 
         struct HotKey {
             const char* label;

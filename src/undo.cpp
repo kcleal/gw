@@ -641,7 +641,7 @@ namespace Undo {
 
         void applyTheme(GwPlot& p, const std::string& name) {
             if (!p.opts.selectThemeByName(name)) return;
-            if (ImGui::GetCurrentContext()) Themes::applyImGuiTheme(p.opts.theme_str);
+            if (ImGui::GetCurrentContext()) Themes::applyImGuiTheme(p.opts.theme);
             for (auto& t : p.tracks)
                 t.setPaint(t.kind == HGW::FType::BIGWIG ? p.opts.theme.fcBigWig : p.opts.theme.fcTrack);
         }

@@ -211,7 +211,7 @@ void applyKeyboardKeyOption(Option &new_opt, Themes::IniOptions &opts) {
 
 void applyThemeOption(Option &new_opt, Themes::IniOptions &opts) {
     if (!opts.selectThemeByName(new_opt.value)) return;
-    Themes::applyImGuiTheme(opts.theme_str);
+    Themes::applyImGuiTheme(opts.theme);
 }
 
 void applyLinkOption(Option &new_opt, Themes::IniOptions &opts) {

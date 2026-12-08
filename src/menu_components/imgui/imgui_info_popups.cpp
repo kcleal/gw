@@ -662,6 +662,7 @@ void drawImGuiInfoPopup(Manager::GwPlot* plot) {
                     ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0, 0, 0, 0));
                     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.4f, 0.4f, 0.4f, 0.2f));
                     ImGui::PushStyleColor(ImGuiCol_ButtonActive,  ImVec4(0.4f, 0.4f, 0.4f, 0.4f));
+                    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);  // frameless
                     if (ImGui::SmallButton(row.label.c_str())) {
                         if (row.label == "seq" || row.label == "ins") {
                             std::string seq;
@@ -676,6 +677,7 @@ void drawImGuiInfoPopup(Manager::GwPlot* plot) {
                         }
                     }
                     ImGui::PopStyleColor(3);
+                    ImGui::PopStyleVar();
                     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
                         if (row.label == "seq") ImGui::SetTooltip("Copy the sequence shown around the click (bases only)");
                         else if (row.label == "ins") ImGui::SetTooltip("Copy the insertion sequence");
@@ -755,19 +757,23 @@ void drawImGuiInfoPopup(Manager::GwPlot* plot) {
                                             + style.FramePadding.x * 2 + 2.0f;
                         ImGui::SetNextItemWidth(textPixelW);
                         ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
+                        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);  // frameless
                         ImGui::PushStyleColor(ImGuiCol_Text,    ImVec4(0, 0, 0, 0));
                         ImGui::InputText(inputId,
                                          row.inputBuf.data(), row.inputBuf.size(),
                                          ImGuiInputTextFlags_ReadOnly);
                         ImGui::PopStyleColor(2);
+                        ImGui::PopStyleVar();
                         ImGui::EndChild();
                     } else {
                         ImGui::SetNextItemWidth(valColW);
                         ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
+                        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);  // frameless
                         ImGui::InputText(inputId,
                                          row.inputBuf.data(), row.inputBuf.size(),
                                          ImGuiInputTextFlags_ReadOnly);
                         ImGui::PopStyleColor();
+                        ImGui::PopStyleVar();
                         if (row.label == "flag" && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
                             drawSamFlagTooltip(row.plainValue);
                         }
@@ -1632,8 +1638,10 @@ void drawImGuiInfoPopup(Manager::GwPlot* plot) {
     static void selectableText(const char* id, const std::string& text, float width) {
         ImGui::SetNextItemWidth(width);
         ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);  // frameless
         ImGui::InputText(id, const_cast<char*>(text.c_str()), text.size() + 1, ImGuiInputTextFlags_ReadOnly);
         ImGui::PopStyleColor();
+        ImGui::PopStyleVar();
     }
 
     // Feature data as tables: values shared by every line once, then one row per line
@@ -1865,9 +1873,11 @@ void drawImGuiTrackPopup(Manager::GwPlot* plot) {
                     ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0, 0, 0, 0));
                     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.4f, 0.4f, 0.4f, 0.2f));
                     ImGui::PushStyleColor(ImGuiCol_ButtonActive,  ImVec4(0.4f, 0.4f, 0.4f, 0.4f));
+                    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);  // frameless
                     if (ImGui::SmallButton(row.label.c_str()))
                         ImGui::SetClipboardText(row.plainValue.c_str());
                     ImGui::PopStyleColor(3);
+                    ImGui::PopStyleVar();
                     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
                         ImGui::SetTooltip("Copy %s", row.label.c_str());
                     ImGui::PopID();
@@ -1878,10 +1888,12 @@ void drawImGuiTrackPopup(Manager::GwPlot* plot) {
                     std::snprintf(inputId, sizeof(inputId), "##tkiv%d_%zu", tp.uid, i);
                     ImGui::SetNextItemWidth(valColW);
                     ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
+                    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);  // frameless
                     ImGui::InputText(inputId,
                                      row.inputBuf.data(), row.inputBuf.size(),
                                      ImGuiInputTextFlags_ReadOnly);
                     ImGui::PopStyleColor();
+                    ImGui::PopStyleVar();
                 }
                 ImGui::EndTable();
             }

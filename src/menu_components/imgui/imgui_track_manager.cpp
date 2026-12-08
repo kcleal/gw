@@ -13,6 +13,7 @@
 #include "plot_manager.h"
 #include "plot_commands.h"
 #include "imgui.h"
+#include "ui_style.h"
 
 namespace Menu {
 
@@ -172,7 +173,7 @@ void drawImGuiTrackManager(Manager::GwPlot* plot, bool* p_open, bool& redraw) {
     };
 
     // Alignments ---------------------------------------------------------------
-    if (ImGui::CollapsingHeader("Alignments", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (Themes::UI::collapsingHeader("Alignments", ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::PushID("alignments");  // rows in each section share index-based IDs
         if (plot->bam_paths.empty()) {
             ImGui::TextDisabled("No alignment files");
@@ -232,7 +233,7 @@ void drawImGuiTrackManager(Manager::GwPlot* plot, bool* p_open, bool& redraw) {
     }
 
     // Tracks -------------------------------------------------------------------
-    if (ImGui::CollapsingHeader("Tracks", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (Themes::UI::collapsingHeader("Tracks", ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::PushID("tracks");  // rows in each section share index-based IDs
         if (plot->remoteCommand) {
             for (int i = 0; i < (int)plot->remoteTracks.size(); ++i) {
@@ -303,7 +304,7 @@ void drawImGuiTrackManager(Manager::GwPlot* plot, bool* p_open, bool& redraw) {
     }
 
     // Variant files ------------------------------------------------------------
-    if (!plot->variantTracks.empty() && ImGui::CollapsingHeader("Variant files", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (!plot->variantTracks.empty() && Themes::UI::collapsingHeader("Variant files", ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::PushID("variants");  // rows in each section share index-based IDs
         for (int i = 0; i < (int)plot->variantTracks.size(); ++i) {
             const auto& vt = plot->variantTracks[i];

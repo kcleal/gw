@@ -58,6 +58,7 @@ namespace Themes {
             {"CODON_STOP", "Codon stop", "Translation", GwPaint::fcCodonStop},
             {"CODON_OTHER", "Codon other", "Translation", GwPaint::fcCodonOther},
             {"CODON_SELECTED", "Codon selected", "Translation", GwPaint::bgCodonSelected},
+            {"UI_ACCENT", "Menu accent", "Background and text", GwPaint::fcAccent},
         };
         return colors;
     }
