@@ -8,6 +8,7 @@
 
 #include "imgui.h"
 #include "imgui_internal.h"
+#include "gw_fonts.h"
 #include "themes.h"
 #include "ui_style.h"
 
@@ -16,6 +17,7 @@ namespace Themes {
     namespace {
         UI::Palette g_palette;
         float g_hairline = 1.0f;  // border width in ImGui units: one device pixel
+        ImFont* g_bold = nullptr;
 
         void setHairlines(ImGuiStyle& style, float w) {
             style.WindowBorderSize  = w;
@@ -39,6 +41,22 @@ namespace Themes {
     namespace UI {
 
         const Palette& palette() { return g_palette; }
+
+        void loadFonts(float sizePixels) {
+            ImFontAtlas* atlas = ImGui::GetIO().Fonts;
+            // FontDataOwnedByAtlas=false because the data are constexpr arrays
+            ImFontConfig cfg;
+            cfg.FontDataOwnedByAtlas = false;
+            cfg.OversampleH = 3;
+            cfg.OversampleV = 3;
+            // the first font added is ImGui's default
+            atlas->AddFontFromMemoryTTF((void*)GwFonts::Aileron_Regular_otf,
+                                        (int)sizeof(GwFonts::Aileron_Regular_otf), sizePixels, &cfg);
+            g_bold = atlas->AddFontFromMemoryTTF((void*)GwFonts::Aileron_Bold_otf,
+                                                 (int)sizeof(GwFonts::Aileron_Bold_otf), sizePixels, &cfg);
+        }
+
+        ImFont* boldFont() { return g_bold ? g_bold : ImGui::GetFont(); }
 
         void newFrame() {
             ImGuiContext* ctx = ImGui::GetCurrentContext();
@@ -66,17 +84,23 @@ namespace Themes {
             return open;
         }
 
+        // The title bar is drawn inside Begin(), so the bold font and strong colour pushed around it
+        // reach only the title
         bool begin(const char* name, bool* p_open, ImGuiWindowFlags flags) {
+            ImGui::PushFont(boldFont(), 0.0f);
             ImGui::PushStyleColor(ImGuiCol_Text, g_palette.textStrong);
             const bool visible = ImGui::Begin(name, p_open, flags);
             ImGui::PopStyleColor();
+            ImGui::PopFont();
             return visible;
         }
 
         bool beginPopupModal(const char* name, bool* p_open, ImGuiWindowFlags flags) {
+            ImGui::PushFont(boldFont(), 0.0f);
             ImGui::PushStyleColor(ImGuiCol_Text, g_palette.textStrong);
             const bool open = ImGui::BeginPopupModal(name, p_open, flags);
             ImGui::PopStyleColor();
+            ImGui::PopFont();
             return open;
         }
 
@@ -142,7 +166,13 @@ namespace Themes {
             p.accent = accent;
             p.accentHover = mix(accent, p.light ? kBlack : kWhite, 0.15f);
             p.accentSoft = alpha(accent, p.light ? 0.14f : 0.16f);
-            p.accentInk = luma(accent) > 0.45f ? mix(base, kBlack, 0.6f) : kWhite;
+            // Filled shapes use a deeper shade so a selected tab or main button doesn't glare: on dark
+            // themes the accent sunk part way into the panel, on light themes the accent itself.
+            // Text on it is near white, like the "gw" lettering on the logo's blue faces
+            p.accentFill = p.light ? accent : mix(accent, p.panel, 0.42f);
+            if (p.light && luma(p.accentFill) > 0.45f) p.accentFill = mix(p.accentFill, kBlack, 0.35f);
+            p.accentFillHover = mix(p.accentFill, p.light ? kBlack : accent, p.light ? 0.12f : 0.30f);
+            p.accentFillInk = mix(kWhite, p.text, p.light ? 0.0f : 0.15f);
             p.subhead = mix(p.panel, p.text, p.light ? 0.055f : 0.06f);
             // Dark themes: a step darker than the panels; light themes: a faint grey, never mid-grey
             p.titleStrong = p.light ? mix(p.panel, p.text, 0.04f) : mix(p.panel, kBlack, 0.35f);
@@ -204,7 +234,7 @@ namespace Themes {
             c[ImGuiCol_ButtonHovered]        = p.hover;
             c[ImGuiCol_ButtonActive]         = mix(p.hover, p.accent, 0.22f);
             c[ImGuiCol_Header]               = mix(p.popup, p.accent, 0.18f);  // selected rows
-            c[ImGuiCol_HeaderHovered]        = p.hover;
+            c[ImGuiCol_HeaderHovered]        = mix(p.hover, p.accent, p.light ? 0.10f : 0.12f);  // hovered rows: a hint of blue
             c[ImGuiCol_HeaderActive]         = mix(p.popup, p.accent, 0.28f);
             c[ImGuiCol_Separator]            = p.border;
             c[ImGuiCol_SeparatorHovered]     = alpha(p.accent, 0.60f);
@@ -248,7 +278,7 @@ namespace Themes {
             std::string upper(label);
             for (auto& ch : upper) ch = (char)std::toupper((unsigned char)ch);
 
-            ImFont* font = ImGui::GetFont();
+            ImFont* font = boldFont();
             const float size = ImGui::GetFontSize() * 0.80f;
             const float tracking = size * 0.16f;  // wide letter spacing, as PointillViz's eyebrow labels
             const float lineH = ImGui::GetTextLineHeight();
@@ -298,14 +328,14 @@ namespace Themes {
                                                           ImVec2(bar->ScrollingRectMaxX, bb.Max.y + 1), true);
                 const float r = bb.GetHeight() * 0.5f;
                 if (selected) {
-                    window->DrawList->AddRectFilled(bb.Min, bb.Max, u32(g_palette.accent), r);
+                    window->DrawList->AddRectFilled(bb.Min, bb.Max, u32(g_palette.accentFill), r);
                 } else if (hovered) {
                     window->DrawList->AddRectFilled(bb.Min, bb.Max, u32(g_palette.hover), r);
                     window->DrawList->AddRect(bb.Min, bb.Max, u32(g_palette.border), r);
                 }
                 if (clip) window->DrawList->PopClipRect();
             }
-            const ImVec4& textCol = selected ? g_palette.accentInk : (hovered ? g_palette.text : g_palette.textMuted);
+            const ImVec4& textCol = selected ? g_palette.accentFillInk : (hovered ? g_palette.text : g_palette.textMuted);
             ImGui::PushStyleColor(ImGuiCol_Text, textCol);
             const bool open = ImGui::BeginTabItem(label, p_open, flags);
             ImGui::PopStyleColor();
@@ -314,11 +344,11 @@ namespace Themes {
 
         bool primaryButton(const char* label, const ImVec2& size) {
             const Palette& p = g_palette;
-            ImGui::PushStyleColor(ImGuiCol_Button, p.accent);
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, p.accentHover);
-            ImGui::PushStyleColor(ImGuiCol_ButtonActive, p.accent);
-            ImGui::PushStyleColor(ImGuiCol_Border, p.accent);
-            ImGui::PushStyleColor(ImGuiCol_Text, p.accentInk);
+            ImGui::PushStyleColor(ImGuiCol_Button, p.accentFill);
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, p.accentFillHover);
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, p.accentFill);
+            ImGui::PushStyleColor(ImGuiCol_Border, p.accentFill);
+            ImGui::PushStyleColor(ImGuiCol_Text, p.accentFillInk);
             const bool pressed = ImGui::Button(label, size);
             ImGui::PopStyleColor(5);
             return pressed;

@@ -135,7 +135,7 @@ namespace Themes {
         fcUnmod.setARGB(255, 0, 175, 185);  // light themes; dark themes set their own
         fcDelDot.setARGB(255, 80, 80, 80);  // dot marking a large deletion when zoomed out
         // UI accent: selected tabs, checkboxes, slider thumbs and focus in the ImGui chrome
-        fcAccent.setARGB(255, 111, 224, 189);
+        fcAccent.setARGB(255, 88, 146, 240);   // light blue face of the GW logo
         fcRoi.setARGB(180, 230, 10, 45);
         fcRoi.setStyle(SkPaint::kStrokeAndFill_Style);
 
@@ -434,7 +434,7 @@ namespace Themes {
 
     EXPORT IgvTheme::IgvTheme() {
         name = "igv";
-        fcAccent.setARGB(255, 23, 113, 90);   // deep green-teal, readable on white
+        fcAccent.setARGB(255, 22, 92, 204);   // logo blue, deepened to read on white
         fcCoverage.setARGB(255, 195, 195, 195);
         fcTrack.setARGB(200, 20, 20, 20);
         bgPaint.setARGB(255, 255, 255, 255);
@@ -486,7 +486,7 @@ namespace Themes {
 
     EXPORT DarkTheme::DarkTheme() {
         name = "dark";
-        fcAccent.setARGB(255, 111, 224, 189);  // phosphor teal
+        fcAccent.setARGB(255, 88, 146, 240);   // light blue face of the GW logo
         fcCoverage.setARGB(255, 95, 95, 105);
         fcTrack.setARGB(200, 227, 232, 255);
         bgPaint.setARGB(255, 10, 10, 20);
@@ -540,7 +540,7 @@ namespace Themes {
 
     EXPORT SlateTheme::SlateTheme() {
         name = "slate";
-        fcAccent.setARGB(255, 111, 224, 189);  // phosphor teal
+        fcAccent.setARGB(255, 88, 146, 240);   // light blue face of the GW logo
         fcCoverage.setARGB(255, 103, 102, 109);
         fcTrack.setARGB(220, 227, 232, 255);
         bgPaint.setARGB(255, 45, 45, 48);
@@ -594,7 +594,7 @@ namespace Themes {
 
     EXPORT TideTheme::TideTheme() {
         name = "tide";
-        fcAccent.setARGB(255, 77, 209, 194);   // tide teal
+        fcAccent.setARGB(255, 98, 156, 240);   // logo blue, a touch lighter against the navy
         fcCoverage.setARGB(255, 74, 98, 120);
         fcTrack.setARGB(220, 198, 220, 236);
         bgPaint.setARGB(255, 13, 22, 32);
@@ -646,7 +646,7 @@ namespace Themes {
 
     EXPORT FrostTheme::FrostTheme() {
         name = "frost";
-        fcAccent.setARGB(255, 14, 116, 144);   // cool teal, readable on near-white
+        fcAccent.setARGB(255, 30, 84, 180);    // deep logo blue, readable on near-white
         fcCoverage.setARGB(255, 186, 196, 214);
         fcTrack.setARGB(225, 38, 50, 84);
         bgPaint.setARGB(255, 250, 251, 253);

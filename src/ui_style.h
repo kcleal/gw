@@ -26,13 +26,23 @@ namespace Themes {
             ImVec4 accent;
             ImVec4 accentHover;
             ImVec4 accentSoft;  // translucent accent: selected rows, focus rings
-            ImVec4 accentInk;   // text drawn on an accent fill
+            ImVec4 accentFill;  // quieter, deeper accent behind selected tabs and primary buttons
+            ImVec4 accentFillHover;
+            ImVec4 accentFillInk; // text on accentFill
             ImVec4 subhead;     // band behind collapsing section headers
             ImVec4 titleStrong; // title bars of the docked Tools and Variants windows
             bool light{false};
         };
 
         const Palette& palette();
+
+        // Adds Aileron Regular (the default font) and Aileron Bold to the ImGui font atlas.
+        // Call once, after ImGui::CreateContext()
+        void loadFonts(float sizePixels = 14.0f);
+
+        // Aileron Bold, used sparingly for window titles and section headings. Falls back to the
+        // current font when loadFonts() has not been called
+        ImFont* boldFont();
 
         // Fills palette() from the theme and sets ImGuiStyle sizes and colours.
         // Sizes are in ImGui (logical) units, so HiDPI and --scale apply as for the rest of the UI.
@@ -45,12 +55,12 @@ namespace Themes {
 
         ImU32 u32(const ImVec4& c, float alphaMul = 1.0f);
 
-        // ImGui::Begin() / BeginPopupModal() with the title bar text in textStrong (the window's
-        // contents keep the normal text colour)
+        // ImGui::Begin() / BeginPopupModal() with the title bar text bold and in textStrong (the
+        // window's contents keep the normal font and text colour)
         bool begin(const char* name, bool* p_open = nullptr, ImGuiWindowFlags flags = 0);
         bool beginPopupModal(const char* name, bool* p_open = nullptr, ImGuiWindowFlags flags = 0);
 
-        // Small uppercase heading with wide letter spacing in the strong text colour, e.g. "COLOR BY",
+        // Small bold uppercase heading with wide letter spacing in the strong text colour, e.g. "COLOR BY",
         // followed by a hairline that runs to the right edge when rule is true
         void sectionHeading(const char* label, bool rule = true);
 

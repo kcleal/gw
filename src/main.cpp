@@ -16,6 +16,7 @@
 #include "hts_funcs.h"
 #include "plot_manager.h"
 #include "themes.h"
+#include "ui_style.h"
 #include "utils.h"
 #include "gw_version.h"
 
@@ -390,18 +391,8 @@ int main(int argc, char *argv[]) try {
         // TAB is a GW hotkey (TILED/SINGLE toggle). Stop ImGui from stealing it for nav.
         ImGui::GetCurrentContext()->ConfigNavEnableTabbing = false;
         Themes::applyImGuiTheme(plotter.opts.theme);
-        {
-            // Load the same Aileron font GW uses for Skia rendering.
-            // FontDataOwnedByAtlas=false because the data is a constexpr array.
-            ImFontConfig cfg;
-            cfg.FontDataOwnedByAtlas = false;
-            cfg.OversampleH = 3;
-            cfg.OversampleV = 3;
-            ImGui::GetIO().Fonts->AddFontFromMemoryTTF(
-                (void*)GwFonts::Aileron_Regular_otf,
-                (int)sizeof(GwFonts::Aileron_Regular_otf),
-                14.0f, &cfg);
-        }
+        // Aileron, the font GW uses for Skia rendering, in regular and bold
+        Themes::UI::loadFonts(14.0f);
         {
             // Load a scalable vector monospace font for the reference-sequence
             // popup so every DNA base has exactly the same width.  ProggyForever
