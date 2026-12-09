@@ -72,6 +72,7 @@ namespace Commands {
 
         TOO_MANY_OPTIONS,
         CHROM_NOT_IN_REFERENCE,
+        NO_REFERENCE,
         FEATURE_NOT_IN_TRACKS,
         BAD_REGION,
         OPTION_NOT_SUPPORTED,
@@ -88,6 +89,21 @@ namespace Commands {
     };
 
     using Plot = Manager::GwPlot;
+
+    // Whether a chromosome can be shown: it is in the reference or, before a reference has been
+    // chosen, in one of the open alignment files' headers
+    bool chromKnown(Plot* p, const std::string& chrom) {
+        if (p->fai) return faidx_has_seq(p->fai, chrom.c_str()) > 0;
+        for (auto* header : p->headers) {
+            if (HGW::bamContigId(header, chrom) >= 0) return true;
+        }
+        return false;
+    }
+
+    // The error for a chromosome that chromKnown() rejected
+    Err unknownChrom(Plot* p) {
+        return (p->fai || !p->headers.empty()) ? Err::CHROM_NOT_IN_REFERENCE : Err::NO_REFERENCE;
+    }
 
     Err noOp(Plot* p) {
         p->redraw = false;
@@ -222,13 +238,17 @@ namespace Commands {
                     return Err::SILENT;
                 }
 
-                cram_fd* fc = nullptr;
                 htsFile *h_out = nullptr;
                 bool write_cram = false;
                 int res;
                 std::string full_path = Parse::tilde_to_home(parts[2]);
                 const char* outf = full_path.c_str();
                 const bool create = parts[1] == ">" || !Utils::is_file_exist(full_path);
+                if (!create && Utils::endsWith(o_str, ".cram")) {  // htslib cannot append to a CRAM file
+                    out << termcolor::red << "Error:" << termcolor::reset << " appending to a CRAM file is not supported; use > to write a new file, or append to .bam or .sam\n";
+                    sam_hdr_destroy(hdr);
+                    return Err::NONE;
+                }
                 if (create) {
                     out << "Creating new file: " << outf << "\n";
                     h_out = hts_open(outf, Utils::endsWith(o_str, ".sam") ? "w" : Utils::endsWith(o_str, ".bam") ? "wb" : "wc");
@@ -242,13 +262,19 @@ namespace Commands {
                     return Err::NONE;
                 }
                 if (!Utils::endsWith(o_str, ".sam") && !Utils::endsWith(o_str, ".bam")) {
-                    fc = h_out->fp.cram;
                     write_cram = true;
                 }
-                if (create) {
-                    if (write_cram) {
-                        cram_fd_set_header(fc, hdr);
+                // CRAM stores reads as differences from the reference, so htslib needs the FASTA path
+                // before the header is written (sam_hdr_write loads the reference from it)
+                if (write_cram) {
+                    if (p->reference.empty() || hts_set_fai_filename(h_out, p->reference.c_str()) < 0) {
+                        out << termcolor::red << "Error:" << termcolor::reset << " writing CRAM needs a reference genome; choose a genome or open a FASTA file first\n";
+                        sam_close(h_out);
+                        sam_hdr_destroy(hdr);
+                        return Err::NONE;
                     }
+                }
+                if (create) {
                     res = sam_hdr_write(h_out, hdr);
                     if (res < 0) {
                         out << termcolor::red << "Error:" << termcolor::reset << " Failed to copy header\n";
@@ -274,13 +300,7 @@ namespace Commands {
                     sam_hdr_destroy(hdr);
                     return Err::NONE;
                 }
-                if (!write_cram) {
-                    hts_set_fai_filename(h_out, p->reference.c_str());
-                    hts_set_threads(h_out, p->opts.threads);
-                } else {
-                    cram_set_option(fc, CRAM_OPT_REFERENCE, p->fai);
-                    cram_set_option(fc, CRAM_OPT_NTHREADS, p->opts.threads);
-                }
+                hts_set_threads(h_out, p->opts.threads);
                 res = sam_write1(h_out, hdr, b);
                 if (res < 0) {
                     out << termcolor::red << "Error:" << termcolor::reset << "Write failed\n";
@@ -1085,9 +1105,8 @@ namespace Commands {
             Utils::Region rgn;
             try {
                 rgn = Utils::parseRegion(parts[1]);
-                int res = faidx_has_seq(p->fai, rgn.chrom.c_str());
-                if (res <= 0) {
-                    reason = Err::CHROM_NOT_IN_REFERENCE;
+                if (!chromKnown(p, rgn.chrom)) {
+                    reason = unknownChrom(p);
                 }
             } catch (...) {
                 reason = Err::BAD_REGION;
@@ -1170,11 +1189,10 @@ namespace Commands {
             }
             try {
                 Utils::Region dummy_region = Utils::parseRegion(parts[i]);
-                int res = faidx_has_seq(p->fai, dummy_region.chrom.c_str());
-                if (res <= 0) {
-                    return Err::CHROM_NOT_IN_REFERENCE;
+                if (!chromKnown(p, dummy_region.chrom)) {
+                    return unknownChrom(p);
                 } else {
-                    dummy_region.chromLen = faidx_seq_len(p->fai, dummy_region.chrom.c_str());
+                    if (p->fai) dummy_region.chromLen = faidx_seq_len(p->fai, dummy_region.chrom.c_str());
                     new_regions.push_back(dummy_region);
                     p->fetchRefSeq(new_regions.back());
                 }
@@ -1383,9 +1401,12 @@ namespace Commands {
             idx_path = o_str + ".bai";
         } else {
             fc = h_out->fp.cram;
-            cram_set_option(fc, CRAM_OPT_REFERENCE, p->reference.c_str());
+            if (p->reference.empty() || hts_set_fai_filename(h_out, p->reference.c_str()) < 0) {
+                out << termcolor::red << "Error:" << termcolor::reset << " writing CRAM needs a reference genome; choose a genome or open a FASTA file first\n";
+                sam_close(h_out);
+                return Err::SILENT;
+            }
             cram_set_option(fc, CRAM_OPT_NTHREADS, p->opts.threads);
-            cram_fd_set_header(fc, hdr);
             res = sam_hdr_write(h_out, hdr);
             if (res < 0) {
                 out << termcolor::red << "Error:" << termcolor::reset << " Failed to copy header\n";
@@ -1826,11 +1847,11 @@ namespace Commands {
             reason = Err::BAD_REGION;
         }
         if (reason == Err::NONE) {
-            int res = faidx_has_seq(p->fai, rgn.chrom.c_str());
-            if (res <= 0) {
+            if (!chromKnown(p, rgn.chrom)) {
                 reason = search_for_feature(p, command, rgn);
                 if (reason == Err::FEATURE_NOT_IN_TRACKS) {
                     p->redraw = true;
+                    if (!p->fai) return unknownChrom(p);
                     int num_sequences = faidx_nseq(p->fai);
                     out << "Chromosome names in the fasta index:" << std::endl;
                     for (int i = 0; i < num_sequences; ++i) {
@@ -3051,6 +3072,9 @@ namespace Commands {
                 return;
             case CHROM_NOT_IN_REFERENCE:
                 out << termcolor::red << "Error:" << termcolor::reset << " chromosome not in reference\n";
+                return;
+            case NO_REFERENCE:
+                out << termcolor::red << "Error:" << termcolor::reset << " no reference genome loaded; choose a genome or open a FASTA file first\n";
                 return;
             case FEATURE_NOT_IN_TRACKS:
                 out << termcolor::red << "Error:" << termcolor::reset << " Feature not in tracks\n";

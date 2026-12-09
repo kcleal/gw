@@ -2612,41 +2612,43 @@ static std::string complementAnsiSeq(const std::string& ansi, bool reverse) {
             displayedFrame = -1;
         };
 
+        // Outline bin: a lid across the top with a small handle on it, and a body with rounded
+        // bottom corners and two stripes. Drawn on an 18-unit grid inside the icon box, with
+        // lines centred on screen pixels (not ImGui units, which are 2 pixels on a retina
+        // display) so they stay sharp and symmetric at this small size
         auto drawTrashIcon = [](ImDrawList* dl, ImVec2 min, ImVec2 max, ImU32 col, float thickness) {
-            float w = max.x - min.x;
-            float h = max.y - min.y;
-            float padX = w * 0.18f;
-            float padY = h * 0.10f;
-            float left = min.x + padX;
-            float right = max.x - padX;
-            float bodyTop = min.y + h * 0.30f;
-            float bodyBottom = max.y - padY;
-            float rounding = w * 0.06f;
+            const float w = max.x - min.x;
+            const float h = max.y - min.y;
+            const float side = std::min(w, h) * 0.70f;
+            const float u = side / 18.0f;
+            const float ox = min.x + (w - side) * 0.5f;
+            const float oy = min.y + (h - side) * 0.5f;
+            float fb = ImGui::GetIO().DisplayFramebufferScale.x;
+            if (fb <= 0.0f) fb = 1.0f;
+            // A line 'thickness' wide covers whole pixels when its centre is on a pixel edge
+            // (even width) or a pixel centre (odd width)
+            const float lineOffset = (int(std::lround(thickness * fb)) % 2) ? 0.5f : 0.0f;
+            auto snap = [&](float v) { return (std::floor(v * fb) + lineOffset) / fb; };
+            auto X = [&](float gx) { return snap(ox + gx * u); };
+            auto Y = [&](float gy) { return snap(oy + gy * u); };
+            // AddLine and AddRect shift their points by half a unit; undo that so every line is
+            // centred where snap() put it
+            auto line = [&](float x1, float y1, float x2, float y2) {
+                dl->AddLine(ImVec2(x1 - 0.5f, y1 - 0.5f), ImVec2(x2 - 0.5f, y2 - 0.5f), col, thickness);
+            };
 
-            // Body
-            dl->AddRect(ImVec2(left, bodyTop),
-                        ImVec2(right, bodyBottom),
-                        col, rounding, 0, thickness);
-
-            // Lid
-            float lidY = bodyTop - h * 0.06f;
-            dl->AddLine(ImVec2(left - w * 0.04f, lidY),
-                        ImVec2(right + w * 0.04f, lidY), col, thickness);
-
-            // Handle
-            float handleW = w * 0.30f;
-            float handleH = h * 0.16f;
-            float hx = (min.x + max.x) * 0.5f - handleW * 0.5f;
-            float hy = min.y + padY;
-            dl->AddRect(ImVec2(hx, hy),
-                        ImVec2(hx + handleW, hy + handleH),
-                        col, 0, 0, thickness);
-
-            // Vertical striations
-            dl->AddLine(ImVec2(left + w * 0.25f, bodyTop + h * 0.12f),
-                        ImVec2(left + w * 0.25f, bodyBottom - h * 0.12f), col, thickness);
-            dl->AddLine(ImVec2(right - w * 0.25f, bodyTop + h * 0.12f),
-                        ImVec2(right - w * 0.25f, bodyBottom - h * 0.12f), col, thickness);
+            const float lidY = Y(3.5f);
+            line(X(0.0f), lidY, X(18.0f), lidY);                       // lid
+            dl->PathLineTo(ImVec2(X(6.0f), lidY));                     // handle, standing on the lid
+            dl->PathLineTo(ImVec2(X(6.0f), Y(0.5f)));
+            dl->PathLineTo(ImVec2(X(12.0f), Y(0.5f)));
+            dl->PathLineTo(ImVec2(X(12.0f), lidY));
+            dl->PathStroke(col, 0, thickness);
+            // Body, hanging from the lid (its top edge sits on the lid line)
+            dl->AddRect(ImVec2(X(2.5f) - 0.5f, lidY - 0.5f), ImVec2(X(15.5f) + 0.5f, Y(18.0f) + 0.5f),
+                        col, 2.5f * u, ImDrawFlags_RoundCornersBottom, thickness);
+            line(X(6.5f), Y(6.5f), X(6.5f), Y(15.0f));                 // stripes
+            line(X(11.5f), Y(6.5f), X(11.5f), Y(15.0f));
         };
 
         auto& io = ImGui::GetIO();
