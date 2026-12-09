@@ -373,12 +373,13 @@ Prints the header of the current selected bam to the terminal. Use `header names
 
 Hide alignment files and tracks, or show them again. Hidden files and tracks stay open but take no
 space in the view, and reads of hidden files are not loaded. A splice-junction track is hidden along
-with its bam. Use `hide` alone to list what is hidden, and `name` to list the indexes.
+with its bam. Use `hide` alone to list what is hidden, `unhide` alone to show everything again, and
+`name` to list the indexes.
 
     hide bam0
     hide bam1 track0   # several can be given
     unhide track0
-    unhide all
+    unhide             # show everything
 <br>
 
 - ## ideogram

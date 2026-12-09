@@ -33,22 +33,7 @@ namespace Menu {
 // -----------------------------------------------------------------------------
 
 static void appendCommandOutput(Manager::GwPlot* plot, const std::string& text) {
-    if (text.empty()) return;
-    constexpr size_t maxHistory = 64 * 1024;  // cap total retained text
-    if (plot->lastCommandOutputAnsi.empty()) {
-        plot->lastCommandOutputAnsi = text;
-    } else {
-        plot->lastCommandOutputAnsi += text;
-    }
-    if (plot->lastCommandOutputAnsi.size() > maxHistory) {
-        plot->lastCommandOutputAnsi.erase(
-            0, plot->lastCommandOutputAnsi.size() - maxHistory);
-    }
-    plot->lastCommandOutputFrame = plot->frameId;
-    plot->showCommandStatus = true;
-    if (plot->window) {
-        glfwPostEmptyEvent();
-    }
+    plot->appendCommandOutput(text);
 }
 
 // Returns the captured command output (empty in remote mode)

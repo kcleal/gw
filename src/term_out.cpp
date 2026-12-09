@@ -89,7 +89,7 @@ namespace Term {
         out << termcolor::green << "track-height     target? number? " << termcolor::reset << "Resize one track or the alignment panel. Use\n                                 'track-height' alone to list current heights\n";
         out << termcolor::green << "track-labels     track? fields?  " << termcolor::reset << "Choose the fields shown as feature labels on a track e.g.\n                                 'track-labels 0 INFO:SVTYPE,INFO:SVLEN', or 'auto' to reset\n";
         out << termcolor::green << "undo                             " << termcolor::reset << "Undo the last change to the view, display, filters or layout\n";
-        out << termcolor::green << "unhide           bam0/track0/all " << termcolor::reset << "Show hidden files or tracks e.g. 'unhide bam1', 'unhide all'\n";
+        out << termcolor::green << "unhide           bam0/track0?    " << termcolor::reset << "Show hidden files or tracks e.g. 'unhide bam1', or 'unhide' for all\n";
         out << termcolor::green << "var, v           vcf_column?     " << termcolor::reset << "Print variant information e.g. 'var', 'var info',\n                                 or a list of columns 'var pos qual format.SU'\n";
         out << termcolor::green << "ylim             number          " << termcolor::reset << "The maximum y-limit for the image e.g. 'ylim 100'\n";
         out << termcolor::green << "min-junction-reads  number       " << termcolor::reset << "The minimum support for junction/intron drawing e.g. 'min-junction-reads 10'\n";
@@ -274,12 +274,13 @@ namespace Term {
             out << "    Hide or show alignment files and tracks.\n"
                    "        Hidden files and tracks stay open, but take no space in the view. Reads of hidden\n"
                    "        files are not loaded. A splice-junction track is hidden along with its bam.\n"
-                   "        Use 'hide' alone to list what is hidden, and 'name' to list indexes.\n"
+                   "        Use 'hide' alone to list what is hidden, 'unhide' alone to show everything,\n"
+                   "        and 'name' to list indexes.\n"
                    "    Examples:\n"
                    "        'hide bam0'           # hide the first bam\n"
                    "        'hide bam1 track0'    # several can be given\n"
                    "        'unhide track0'\n"
-                   "        'unhide all'\n\n";
+                   "        'unhide'              # show everything again\n\n";
         } else if (s == "undo" || s == "redo") {
             out << "    Undo the last change, or redo the last change that was undone.\n"
                    "        Covers the view, display options, filters, sorting, markers, regions of interest,\n"

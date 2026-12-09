@@ -2589,10 +2589,16 @@ static std::string complementAnsiSeq(const std::string& ansi, bool reverse) {
         static bool contentJustChanged = false;
         static float prevScrollY = 0.0f;
         static float prevScrollMaxY = 0.0f;
+        static size_t latestStart = 0;  // where the newest output starts in displayedText
 
         if (displayedFrame != plot->lastCommandOutputFrame) {
             displayedFrame = plot->lastCommandOutputFrame;
             displayedText = stripAnsiCodes(plot->lastCommandOutputAnsi);
+            const size_t latest = std::min(plot->lastCommandOutputLatest, plot->lastCommandOutputAnsi.size());
+            latestStart = stripAnsiCodes(plot->lastCommandOutputAnsi.substr(0, latest)).size();
+            while (latestStart < displayedText.size() && (displayedText[latestStart] == '\n' || displayedText[latestStart] == '\r')) {
+                ++latestStart;
+            }
             textBuf.assign(displayedText.begin(), displayedText.end());
             textBuf.push_back('\0');
             // Only auto-scroll if the user was already at the bottom.
@@ -2606,7 +2612,9 @@ static std::string complementAnsiSeq(const std::string& ansi, bool reverse) {
 
         auto clearHistory = [&]() {
             plot->lastCommandOutputAnsi.clear();
+            plot->lastCommandOutputLatest = 0;
             displayedText.clear();
+            latestStart = 0;
             textBuf.assign(1, '\0');
             plot->lastCommandOutputFrame = -1;
             displayedFrame = -1;
@@ -2742,6 +2750,56 @@ static std::string complementAnsiSeq(const std::string& ansi, bool reverse) {
             ImGui::PopStyleColor();
             auto& children = ImGui::GetCurrentWindow()->DC.ChildWindows;
             ImGuiWindow* scrollChild = children.empty() ? nullptr : children.back();
+
+            // Older output is drawn in a softer grey, and a chevron in the margin marks where the
+            // newest output begins. The text stays one selectable box: the glyphs InputText drew
+            // above the newest output's first line are recoloured afterwards
+            if (scrollChild && latestStart > 0 && latestStart < displayedText.size()) {
+                ImGuiContext& g = *GImGui;
+                // The line the newest output starts on, laid out as InputText lays out wrapped text:
+                // inset by FramePadding inside its child window, with room kept for the scrollbar
+                const ImVec2 textOrigin(scrollChild->ContentRegionRect.Min.x + style.FramePadding.x,
+                                        scrollChild->ContentRegionRect.Min.y + style.FramePadding.y);
+                const float wrapW = std::max(1.0f, scrollChild->ContentRegionRect.Max.x - textOrigin.x
+                                                   + (scrollChild->ScrollbarY ? 0.0f : -style.ScrollbarSize));
+                const char* buf = displayedText.c_str();
+                const char* end = buf + displayedText.size();
+                int line = 0;
+                for (const char* s = buf; s < end && (size_t)(s - buf) < latestStart; s = (*s == '\n') ? s + 1 : s) {
+                    ++line;
+                    s = ImFontCalcWordWrapPositionEx(g.Font, g.FontSize, s, end, wrapW, ImDrawTextFlags_WrapKeepBlanks);
+                }
+                const float latestY = textOrigin.y + line * g.FontSize;
+
+                const auto& pal = Themes::UI::palette();
+                const ImU32 textCol = ImGui::GetColorU32(ImGuiCol_Text);
+                const ImU32 olderCol = ImGui::GetColorU32(ImLerp(pal.text, pal.textMuted, 0.75f));
+                ImDrawList* textDl = scrollChild->DrawList;
+                for (int i = 0; i + 3 < textDl->VtxBuffer.Size;) {
+                    ImDrawVert* v = &textDl->VtxBuffer[i];
+                    if (v[0].col == textCol && v[1].col == textCol && v[2].col == textCol && v[3].col == textCol) {
+                        if ((v[0].pos.y + v[2].pos.y) * 0.5f < latestY) {
+                            for (int k = 0; k < 4; ++k) v[k].col = olderCol;
+                        }
+                        i += 4;
+                    } else {
+                        ++i;
+                    }
+                }
+
+                // Chevron in the left margin, on the newest output's first line
+                const float h = std::round(g.FontSize * 0.45f);
+                const float cy = std::floor(latestY + g.FontSize * 0.5f) + 0.5f;
+                const float x1 = std::floor(textOrigin.x) - 3.5f;
+                const float x0 = x1 - h * 0.5f;
+                ImDrawList* dl = ImGui::GetWindowDrawList();
+                dl->PushClipRect(scrollChild->Rect().Min, scrollChild->Rect().Max, true);
+                dl->PathLineTo(ImVec2(x0, cy - h * 0.5f));
+                dl->PathLineTo(ImVec2(x1, cy));
+                dl->PathLineTo(ImVec2(x0, cy + h * 0.5f));
+                dl->PathStroke(ImGui::GetColorU32(pal.accent), 0, std::max(1.5f, iconStrokeThickness(plot->monitorScale) * 1.5f));
+                dl->PopClipRect();
+            }
 
             if (scrollChild) {
                 if (scrollToBottom) {

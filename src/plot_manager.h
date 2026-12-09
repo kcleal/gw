@@ -219,6 +219,7 @@ namespace Manager {
 
         std::string lastCommandOutputAnsi;
         long lastCommandOutputFrame{0};
+        size_t lastCommandOutputLatest{0};  // where the newest output starts in lastCommandOutputAnsi
         bool showCommandStatus{false};
 
         std::vector<char> pixelMemory;
@@ -497,6 +498,10 @@ namespace Manager {
         void windowResize(int x, int y);
         void pathDrop(int count, const char** paths);
         bool commandProcessed();
+
+        // Adds a command's output to the Output window's history (kept to the last 64 KB) and
+        // marks it as the newest output
+        void appendCommandOutput(const std::string& text);
         bool commandBoxOpen() const { return captureText; }
         void toggleCommandCapture();  // open/close the '/' command box
         // Used by the ImGui command bar, which edits the text itself

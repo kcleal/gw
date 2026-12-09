@@ -65,7 +65,7 @@ EMSCRIPTEN_KEEPALIVE void remote_state(int rev, int width, int height, int selec
     view.region = region; view.theme = theme; view.settings = settings;
     if (!ui) return;
     applyingState = true;
-    if (output && *output) { ui->lastCommandOutputAnsi += output; ++ui->lastCommandOutputFrame; ui->showCommandStatus = true; }
+    if (output && *output) { ui->lastCommandOutputLatest = ui->lastCommandOutputAnsi.size(); ui->lastCommandOutputAnsi += output; ++ui->lastCommandOutputFrame; ui->showCommandStatus = true; }
     std::istringstream popupInput(popups);
     std::string kind;
     while (popupInput >> kind) {
@@ -160,6 +160,7 @@ EMSCRIPTEN_KEEPALIVE void remote_status(int loading, int image, const char* mess
     error = message ? message : "";
     if (!error.empty() && ui) {
         ui->lastCommandOutputAnsi = error;
+        ui->lastCommandOutputLatest = 0;
         ++ui->lastCommandOutputFrame;
         ui->showCommandStatus = true;
     }

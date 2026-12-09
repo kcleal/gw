@@ -964,6 +964,23 @@ namespace Manager {
         redraw = true;
     }
 
+    void GwPlot::appendCommandOutput(const std::string& text) {
+        if (text.empty()) return;
+        constexpr size_t maxHistory = 64 * 1024;
+        lastCommandOutputLatest = lastCommandOutputAnsi.size();
+        lastCommandOutputAnsi += text;
+        if (lastCommandOutputAnsi.size() > maxHistory) {
+            const size_t drop = lastCommandOutputAnsi.size() - maxHistory;
+            lastCommandOutputAnsi.erase(0, drop);
+            lastCommandOutputLatest = lastCommandOutputLatest > drop ? lastCommandOutputLatest - drop : 0;
+        }
+        lastCommandOutputFrame = frameId;
+        showCommandStatus = true;  // stays open until the user closes it
+        if (window) {
+            glfwPostEmptyEvent();
+        }
+    }
+
     bool GwPlot::commandProcessed() {
         if (remoteCommand) {
             if (inputText.empty()) return false;
@@ -1012,21 +1029,7 @@ namespace Manager {
             std::ostream& termOut = terminalOutput ? std::cout : outStr;
             termOut << captured;
 
-            constexpr size_t maxHistory = 64 * 1024;
-            if (lastCommandOutputAnsi.empty()) {
-                lastCommandOutputAnsi = captured;
-            } else {
-                lastCommandOutputAnsi += captured;
-            }
-            if (lastCommandOutputAnsi.size() > maxHistory) {
-                lastCommandOutputAnsi.erase(
-                    0, lastCommandOutputAnsi.size() - maxHistory);
-            }
-            lastCommandOutputFrame = frameId;
-            if (!captured.empty()) showCommandStatus = true;  // stays open until the user closes it
-            if (window) {
-                glfwPostEmptyEvent();
-            }
+            appendCommandOutput(captured);
         } else {
             std::ostream& out = (terminalOutput) ? std::cout : outStr;
             Commands::run_command_map(this, inputText, out);

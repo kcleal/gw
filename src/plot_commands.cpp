@@ -2379,10 +2379,24 @@ namespace Commands {
         return Err::NONE;
     }
 
-    // 'hide' lists what is hidden; 'hide bam0 track1' hides them, and 'unhide' shows them again.
-    // 'unhide all' shows everything.
+    // 'hide' lists what is hidden; 'hide bam0 track1' hides them, and 'unhide bam0' shows one
+    // again. 'unhide' alone (or 'unhide all') shows everything.
     Err hide_data(Plot* p, const std::vector<std::string>& parts, std::ostream& out, bool hide) {
         const std::string verb = hide ? "hide" : "unhide";
+        if (!hide && (parts.size() == 1 || (parts.size() == 2 && parts[1] == "all"))) {
+            bool any = false;
+            for (int i = 0; i < (int) p->bam_paths.size(); ++i) {
+                if (p->bamHidden(i)) { p->setBamHidden(i, false); any = true; }
+            }
+            for (int i = 0; i < (int) p->tracks.size(); ++i) {
+                if (p->tracks[i].hidden) { p->setTrackHidden(i, false); any = true; }
+            }
+            if (!any) {
+                out << "Nothing is hidden\n";
+                return Err::SILENT;
+            }
+            return Err::NONE;
+        }
         if (parts.size() == 1) {
             bool any = false;
             for (int i = 0; i < (int) p->bam_paths.size(); ++i) {
@@ -2397,11 +2411,6 @@ namespace Commands {
             }
             if (!any) out << "Nothing is hidden\n";
             return Err::SILENT;
-        }
-        if (parts.size() == 2 && parts[1] == "all" && !hide) {
-            for (int i = 0; i < (int) p->bam_paths.size(); ++i) p->setBamHidden(i, false);
-            for (int i = 0; i < (int) p->tracks.size(); ++i) p->setTrackHidden(i, false);
-            return Err::NONE;
         }
         std::vector<std::pair<bool, int>> targets;  // is a bam, index. All are checked before any changes
         for (size_t k = 1; k < parts.size(); ++k) {
