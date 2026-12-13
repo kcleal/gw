@@ -63,14 +63,14 @@ namespace Menu {
                                                             "grid", "font-size", "find", "filter", "expand-tracks", "edges", "cov",  "count", "alignments", "add", "min-junction-reads", "strand"};
 
     // Every command offered by the command bar, in the order listed
-    constexpr std::array<const char*, 67> commandList = {
-        "add", "alignments", "bam-height", "clear-markers", "clear-roi", "colour", "count", "cov", "edges", "expand-tracks", "filter",
+    constexpr std::array<const char*, 70> commandList = {
+        "add", "alignments", "bam-height", "clear-markers", "clear-roi", "colour", "colour-by", "count", "cov", "edges", "expand-tracks", "filter",
         "find", "font-size", "goto", "grid", "header", "help", "hide", "ideogram", "indel-length", "indels", "introns",
         "labels", "line", "link", "load", "log2-cov", "marker", "mate", "mate add", "min-junction-reads", "mismatches",
         "mods", "move-bam", "move-track", "name", "online", "quit", "redo", "refresh", "region-width", "remove", "remove-filter", "remove-marker",
-        "remove-roi", "roi", "sam", "save", "settings", "snapshot", "soft-clips", "sort", "strand", "tab-track-height", "tags",
+        "remove-roi", "roi", "sam", "save", "settings", "snapshot", "soft-clips", "sort", "strand", "sync-regions", "tab-track-height", "tags",
         "theme", "tiles", "tlen-y", "track-height", "translate", "translate_code", "translate_frame", "translate_strand",
-        "undo", "unhide", "var", "ylim"};
+        "undo", "unhide", "var", "view-command", "ylim"};
 
     constexpr std::array<const char*, 19> exec = {"alignments", "cov", "count", "edges", "expand-tracks", "indels", "line", "log2-cov", "mate", "mate add", "mismatches", "mods", "tags", "soft-clips", "sam", "redo", "refresh", "tlen-y", "undo"};
 

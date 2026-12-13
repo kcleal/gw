@@ -194,6 +194,7 @@ URL_t *urlOpen(const char *fname, CURLcode (*callBack)(CURL*), const char *mode)
         if(strncmp(fname, "http://", 7) == 0) URL->type = BWG_HTTP;
         else if(strncmp(fname, "https://", 8) == 0) URL->type = BWG_HTTPS;
         else if(strncmp(fname, "ftp://", 6) == 0) URL->type = BWG_FTP;
+        else if(strncmp(fname, "sftp://", 7) == 0) URL->type = BWG_FTP;  // GW: libcurl reads byte ranges over sftp too
         else URL->type = BWG_FILE;
 #else
         URL->type = BWG_FILE;

@@ -7,6 +7,9 @@
 #include <cctype>
 #include <chrono>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <functional>
 #include <future>
 #include <memory>
 #include <optional>
@@ -726,7 +729,7 @@ namespace HGW {
         }
         int online = 0;
         for (auto & refName : opts.myIni["genomes"]) {
-            if (!Utils::startsWith(refName.second, "http")) {
+            if (!Utils::isRemote(refName.second)) {
                 GenomeJob j = GenomeJob(refName.first, refName.second);
                 guessGenomeJob(&j, hdr_ptr);
                 if (j.success) {
@@ -751,7 +754,7 @@ namespace HGW {
         std::vector<std::future<bool>> genomeFutures;
         jobs.reserve(online);
         for (auto & refName : opts.myIni["genomes"]) {
-            if (Utils::startsWith(refName.second, "http")) {
+            if (Utils::isRemote(refName.second)) {
                 jobs.push_back(GenomeJob(refName.first, refName.second));
                 genomeFutures.push_back(pool.submit(guessGenomeJob, &jobs.back(), hdr_ptr));
             }
@@ -1513,6 +1516,9 @@ namespace HGW {
                 if (idx_t_) tbx_destroy(idx_t_);
                 throw std::runtime_error("Error: could not find --parse-label in info");
             }
+        } else if (l2p == "bd" || l2p == "BD" || l2p == "format.BD" || l2p == "FORMAT.BD") {
+            parse = 8;  // GA4GH benchmark decision (hap.py, Aardvark, vcfeval --output-mode ga4gh)
+            v_->max_unpack = BCF_UN_ALL;
         } else if (l2p.find("filter") != std::string::npos) {
             parse = 6;
         } else if (l2p.find("qual") != std::string::npos) {
@@ -1525,7 +1531,25 @@ namespace HGW {
             bcf_close(fp_);
             if (idx_v_) hts_idx_destroy(idx_v_);
             if (idx_t_) tbx_destroy(idx_t_);
-            throw std::runtime_error("Error: --label-to-parse was not understood, accepted fields are 'id / qual / filter / info.$NAME'");
+            throw std::runtime_error("Error: --label-to-parse was not understood, accepted fields are 'id / qual / filter / info.$NAME / bd'");
+        }
+
+        conditions.clear();
+        try {
+            for (const auto &expr : filters) {
+                auto c = parseVcfConditions(expr, hdr_);
+                conditions.insert(conditions.end(), c.begin(), c.end());
+            }
+        } catch (...) {
+            bcf_destroy1(v_);
+            bcf_hdr_destroy(hdr_);
+            bcf_close(fp_);
+            if (idx_v_) hts_idx_destroy(idx_v_);
+            if (idx_t_) tbx_destroy(idx_t_);
+            throw;
+        }
+        for (const auto &c : conditions) {
+            if (c.field == VcfCondition::FORMAT) v_->max_unpack = BCF_UN_ALL;
         }
 
         fp = fp_;
@@ -1536,17 +1560,200 @@ namespace HGW {
         samples_loaded = false;
     }
 
+    std::vector<VcfCondition> parseVcfConditions(const std::string &expr, const bcf_hdr_t *hdr) {
+        std::vector<VcfCondition> out;
+        std::string all = expr;
+        for (size_t p; (p = all.find("&&")) != std::string::npos;) all.replace(p, 2, ";");
+        for (std::string part : Utils::split(all, ';')) {
+            Utils::trim(part);
+            if (part.empty()) continue;
+            VcfCondition c;
+            c.text = part;
+            // the first operator, longest spelling first
+            static const std::pair<const char*, VcfCondition::Op> ops[] = {
+                {"!=", VcfCondition::NE}, {">=", VcfCondition::GE}, {"<=", VcfCondition::LE},
+                {"==", VcfCondition::EQ}, {"=", VcfCondition::EQ}, {">", VcfCondition::GT}, {"<", VcfCondition::LT}};
+            size_t at = std::string::npos, len = 0;
+            for (const auto &o : ops) {
+                const size_t p = part.find(o.first);
+                if (p != std::string::npos && (p < at || (p == at && std::strlen(o.first) > len))) {
+                    at = p; len = std::strlen(o.first); c.op = o.second;
+                }
+            }
+            if (at == std::string::npos || at == 0) {
+                throw std::runtime_error("--vcf-filter '" + part + "' needs FIELD, an operator (= != > >= < <=) and a value, e.g. 'BD=FP,FN'");
+            }
+            std::string key = part.substr(0, at), value = part.substr(at + len);
+            Utils::trim(key);
+            Utils::trim(value);
+            if (value.empty()) throw std::runtime_error("--vcf-filter '" + part + "' has no value");
+            for (auto &x : Utils::split(value, ',')) {
+                Utils::trim(x);
+                if (!x.empty()) c.values.push_back(x);
+            }
+            std::string upper = key;
+            std::transform(upper.begin(), upper.end(), upper.begin(), [](unsigned char ch) { return (char) std::toupper(ch); });
+            auto has = [&](int type, const std::string &tag) {
+                return bcf_hdr_idinfo_exists(hdr, type, bcf_hdr_id2int(hdr, BCF_DT_ID, tag.c_str()));
+            };
+            if (upper == "CHROM") c.field = VcfCondition::CHROM;
+            else if (upper == "ID") c.field = VcfCondition::ID;
+            else if (upper == "QUAL") c.field = VcfCondition::QUAL;
+            else if (upper == "FILTER") c.field = VcfCondition::FILTER;
+            else if (upper == "TYPE") c.field = VcfCondition::TYPE;
+            else if (upper.rfind("INFO.", 0) == 0 || upper.rfind("INFO/", 0) == 0) { c.field = VcfCondition::INFO; c.key = key.substr(5); }
+            else if (upper.rfind("FORMAT.", 0) == 0 || upper.rfind("FORMAT/", 0) == 0) { c.field = VcfCondition::FORMAT; c.key = key.substr(7); }
+            else if (has(BCF_HL_INFO, key)) { c.field = VcfCondition::INFO; c.key = key; }
+            else if (has(BCF_HL_FMT, key)) { c.field = VcfCondition::FORMAT; c.key = key; }
+            else throw std::runtime_error("--vcf-filter '" + part + "': " + key + " is not an INFO or FORMAT field of this file");
+            if (c.field == VcfCondition::INFO && !has(BCF_HL_INFO, c.key))
+                throw std::runtime_error("--vcf-filter '" + part + "': the file has no INFO field " + c.key);
+            if (c.field == VcfCondition::FORMAT && !has(BCF_HL_FMT, c.key))
+                throw std::runtime_error("--vcf-filter '" + part + "': the file has no FORMAT field " + c.key);
+            if (c.op != VcfCondition::EQ && c.op != VcfCondition::NE) {
+                try { c.number = std::stod(c.values.front()); }
+                catch (...) { throw std::runtime_error("--vcf-filter '" + part + "': " + c.values.front() + " is not a number"); }
+            }
+            out.push_back(c);
+        }
+        return out;
+    }
+
+    // The record's values for one condition, as text; missing values are left out
+    static void vcfConditionValues(const VcfCondition &c, bcf_hdr_t *hdr, bcf1_t *v, std::vector<std::string> &out) {
+        out.clear();
+        auto num = [&](double d) {
+            char buf[48];
+            std::snprintf(buf, sizeof(buf), "%.10g", d);
+            out.emplace_back(buf);
+        };
+        switch (c.field) {
+            case VcfCondition::CHROM: out.emplace_back(bcf_hdr_id2name(hdr, v->rid)); return;
+            case VcfCondition::ID: out.emplace_back(v->d.id ? v->d.id : "."); return;
+            case VcfCondition::QUAL: if (!bcf_float_is_missing(v->qual)) num(v->qual); return;
+            case VcfCondition::TYPE: {
+                switch (bcf_get_variant_types(v)) {
+                    case VCF_SNP: out.emplace_back("SNP"); break;
+                    case VCF_INDEL: out.emplace_back("INDEL"); break;
+                    case VCF_MNP: out.emplace_back("MNP"); break;
+                    case VCF_BND: out.emplace_back("BND"); break;
+                    case VCF_REF: out.emplace_back("REF"); break;
+                    case VCF_OVERLAP: out.emplace_back("OVERLAP"); break;
+                    default: out.emplace_back("OTHER"); break;
+                }
+                return;
+            }
+            case VcfCondition::FILTER: {
+                if (v->d.n_flt == 0) { out.emplace_back("PASS"); return; }
+                for (int i = 0; i < v->d.n_flt; ++i) out.emplace_back(bcf_hdr_int2id(hdr, BCF_DT_ID, v->d.flt[i]));
+                return;
+            }
+            case VcfCondition::INFO: {
+                const int id = bcf_hdr_id2int(hdr, BCF_DT_ID, c.key.c_str());
+                const int type = bcf_hdr_id2type(hdr, BCF_HL_INFO, id);
+                if (type == BCF_HT_FLAG) {
+                    out.emplace_back(bcf_get_info_flag(hdr, v, c.key.c_str(), nullptr, nullptr) == 1 ? "1" : "0");
+                } else if (type == BCF_HT_STR) {
+                    char *s = nullptr; int n = 0;
+                    if (bcf_get_info_string(hdr, v, c.key.c_str(), &s, &n) > 0) {
+                        for (auto &x : Utils::split(std::string(s), ',')) out.push_back(x);
+                    }
+                    free(s);
+                } else if (type == BCF_HT_INT) {
+                    int32_t *a = nullptr; int n = 0;
+                    const int k = bcf_get_info_int32(hdr, v, c.key.c_str(), &a, &n);
+                    for (int i = 0; i < k; ++i) if (a[i] != bcf_int32_missing && a[i] != bcf_int32_vector_end) num(a[i]);
+                    free(a);
+                } else if (type == BCF_HT_REAL) {
+                    float *a = nullptr; int n = 0;
+                    const int k = bcf_get_info_float(hdr, v, c.key.c_str(), &a, &n);
+                    for (int i = 0; i < k; ++i) if (!bcf_float_is_missing(a[i]) && !bcf_float_is_vector_end(a[i])) num(a[i]);
+                    free(a);
+                }
+                return;
+            }
+            case VcfCondition::FORMAT: {
+                const int id = bcf_hdr_id2int(hdr, BCF_DT_ID, c.key.c_str());
+                const int type = bcf_hdr_id2type(hdr, BCF_HL_FMT, id);
+                if (type == BCF_HT_STR) {
+                    char **s = nullptr; int n = 0;
+                    // returns a byte count; there is one string per sample
+                    const int k = bcf_get_format_string(hdr, v, c.key.c_str(), &s, &n) > 0 ? bcf_hdr_nsamples(hdr) : 0;
+                    for (int i = 0; i < k; ++i) {
+                        if (s[i] && *s[i] && std::strcmp(s[i], ".") != 0) out.emplace_back(s[i]);
+                    }
+                    if (s) { free(s[0]); free(s); }
+                } else if (type == BCF_HT_INT) {
+                    int32_t *a = nullptr; int n = 0;
+                    const int k = bcf_get_format_int32(hdr, v, c.key.c_str(), &a, &n);
+                    for (int i = 0; i < k; ++i) if (a[i] != bcf_int32_missing && a[i] != bcf_int32_vector_end) num(a[i]);
+                    free(a);
+                } else if (type == BCF_HT_REAL) {
+                    float *a = nullptr; int n = 0;
+                    const int k = bcf_get_format_float(hdr, v, c.key.c_str(), &a, &n);
+                    for (int i = 0; i < k; ++i) if (!bcf_float_is_missing(a[i]) && !bcf_float_is_vector_end(a[i])) num(a[i]);
+                    free(a);
+                }
+                return;
+            }
+        }
+    }
+
+    bool vcfRecordPasses(const std::vector<VcfCondition> &conds, bcf_hdr_t *hdr, bcf1_t *v) {
+        if (conds.empty()) return true;
+        bcf_unpack(v, BCF_UN_INFO);  // ID, FILTER and INFO; FORMAT is unpacked when read
+        std::vector<std::string> vals;
+        for (const auto &c : conds) {
+            vcfConditionValues(c, hdr, v, vals);
+            bool ok = false;
+            if (c.op == VcfCondition::EQ || c.op == VcfCondition::NE) {
+                bool any = false;
+                for (const auto &x : vals) {
+                    for (const auto &want : c.values) {
+                        if (x == want) { any = true; break; }
+                        // 30 matches 30.0: compare as numbers when both are numbers
+                        char *e1 = nullptr, *e2 = nullptr;
+                        const double a = std::strtod(x.c_str(), &e1), b = std::strtod(want.c_str(), &e2);
+                        if (e1 && *e1 == '\0' && e2 && *e2 == '\0' && !x.empty() && a == b) { any = true; break; }
+                    }
+                    if (any) break;
+                }
+                ok = c.op == VcfCondition::EQ ? any : !any;
+            } else {
+                for (const auto &x : vals) {
+                    char *e = nullptr;
+                    const double a = std::strtod(x.c_str(), &e);
+                    if (!e || *e != '\0' || x.empty()) continue;
+                    switch (c.op) {
+                        case VcfCondition::GT: ok = a > c.number; break;
+                        case VcfCondition::GE: ok = a >= c.number; break;
+                        case VcfCondition::LT: ok = a < c.number; break;
+                        case VcfCondition::LE: ok = a <= c.number; break;
+                        default: break;
+                    }
+                    if (ok) break;
+                }
+            }
+            if (!ok) return false;
+        }
+        return true;
+    }
+
     void VCFfile::next() {
 
-        int res = bcf_read(fp, hdr, v);
+        int res;
+        while (true) {  // records failing '--vcf-filter' are skipped
+            res = bcf_read(fp, hdr, v);
+            if (res < -1) {
+                std::cerr << "Error: reading vcf resulted in error code " << res << std::endl;
+                throw std::runtime_error("");
+            }
+            if (res == -1 || vcfRecordPasses(conditions, hdr, v)) break;
+        }
         if (cacheStdin) {
             lines.push_back(bcf_dup(v));
         }
-
-        if (res < -1) {
-            std::cerr << "Error: reading vcf resulted in error code " << res << std::endl;
-            throw std::runtime_error("");
-        } else if (res == -1) {
+        if (res == -1) {
             done = true;
         }
         bcf_unpack(v, BCF_UN_INFO);
@@ -1661,6 +1868,28 @@ namespace HGW {
                     throw std::runtime_error("");
                 }
                 break;
+            case 8: {  // the record's benchmark decision across the TRUTH and QUERY samples: FN or FP over TP
+                bcf_unpack(v, BCF_UN_ALL);
+                char **bd = nullptr;
+                int nbd = 0;
+                // returns a byte count; there is one string per sample
+                const int n = bcf_get_format_string(hdr, v, "BD", &bd, &nbd) > 0 ? bcf_hdr_nsamples(hdr) : 0;
+                bool fn = false, fp = false, tp = false;
+                std::string other;
+                for (int i = 0; i < n; ++i) {
+                    const std::string d = bd[i] ? bd[i] : "";
+                    if (d == "FN") fn = true;
+                    else if (d == "FP") fp = true;
+                    else if (d == "TP") tp = true;
+                    else if (other.empty() && !d.empty() && d != ".") other = d;
+                }
+                label = fn && fp ? "FP" : fn ? "FN" : fp ? "FP" : tp ? "TP" : other;
+                if (bd) {
+                    free(bd[0]);
+                    free(bd);
+                }
+                break;
+            }
         }
         free(strmem);
         free(intmem);
@@ -1944,13 +2173,25 @@ namespace HGW {
     }
 
     void GwTrack::close() {
+        if (kind == BEDGRAPH) {
+            bwDestroyOverlappingIntervals(bigWig_intervals);
+            bigWig_intervals = nullptr;
+            if (signalIndexed) {
+                tbx_destroy(idx_t);
+                hts_close(fp);
+                signalIndexed = false;
+            }
+        }
         if ((kind == BIGWIG || kind == BIGBED) && bigWig_fp) {
             bwClose(bigWig_fp);
             if (kind == BIGWIG) {
                 bwDestroyOverlappingIntervals(bigWig_intervals);
+                bigWig_intervals = nullptr;
             } else {
                 bbDestroyOverlappingEntries(bigBed_entries);
+                bigBed_entries = nullptr;
             }
+            bigWig_fp = nullptr;
         }
     }
 
@@ -2072,6 +2313,319 @@ namespace HGW {
         }
     }
 
+#if !defined(__EMSCRIPTEN__)
+    // libBigWig calls this on each libcurl handle it makes: adds the credentials set for the address
+    static thread_local std::string g_bigWigOpening;
+    static CURLcode bigWigCurlSetup(CURL* curl) {
+        Utils::applyRemoteCredentials(curl, g_bigWigOpening);
+        return CURLE_OK;
+    }
+#endif
+
+    std::string twoBitAsFasta(const std::string &path, const std::string &cacheDir, std::string &err) {
+        hFILE *fp = hopen(path.c_str(), "r");
+        if (!fp) {
+            err = "could not open " + path;
+            return "";
+        }
+        auto fail = [&](const std::string &why) {
+            hclose_abruptly(fp);
+            err = why;
+            return std::string();
+        };
+        // The cached copy is named from the source path and size, so a changed file is converted again
+        const off_t size = hseek(fp, 0, SEEK_END);
+        if (size < 16 || hseek(fp, 0, SEEK_SET) != 0) return fail("not a .2bit file: " + path);
+        const std::string stem = std::filesystem::path(path).stem().string();
+        const size_t key = std::hash<std::string>{}(path + ":" + std::to_string((long long) size));
+        std::error_code ec;
+        std::filesystem::create_directories(cacheDir, ec);
+        const std::string faPath = (std::filesystem::path(cacheDir) / (stem + "." + std::to_string(key % 1000000007ULL) + ".fa")).string();
+        if (std::filesystem::exists(faPath) && std::filesystem::exists(faPath + ".fai")) {
+            hclose_abruptly(fp);
+            return faPath;
+        }
+
+        bool swap = false;
+        auto readExact = [&](void *buf, size_t n) { return hread(fp, buf, n) == (ssize_t) n; };
+        auto u32 = [&](uint32_t &v) {
+            if (!readExact(&v, 4)) return false;
+            if (swap) v = __builtin_bswap32(v);
+            return true;
+        };
+        uint32_t sig, version, count, reserved;
+        if (!readExact(&sig, 4)) return fail("not a .2bit file: " + path);
+        if (sig == 0x4327411A) swap = true;
+        else if (sig != 0x1A412743) return fail("not a .2bit file: " + path);
+        if (!u32(version) || !u32(count) || !u32(reserved) || version > 1) return fail("unsupported .2bit version in " + path);
+
+        std::vector<std::pair<std::string, uint64_t>> index;
+        index.reserve(count);
+        for (uint32_t i = 0; i < count; ++i) {
+            uint8_t nameLen;
+            if (!readExact(&nameLen, 1)) return fail("truncated .2bit index in " + path);
+            std::string name(nameLen, '\0');
+            if (!readExact(name.data(), nameLen)) return fail("truncated .2bit index in " + path);
+            uint64_t offset = 0;
+            if (version == 1) {
+                if (!readExact(&offset, 8)) return fail("truncated .2bit index in " + path);
+                if (swap) offset = __builtin_bswap64(offset);
+            } else {
+                uint32_t o32;
+                if (!u32(o32)) return fail("truncated .2bit index in " + path);
+                offset = o32;
+            }
+            index.emplace_back(std::move(name), offset);
+        }
+
+        std::cerr << "Converting " << path << " to an indexed FASTA (once): " << faPath << std::endl;
+        const std::string partPath = faPath + ".part";
+        std::ofstream out(partPath, std::ios::binary);
+        if (!out) return fail("could not write " + partPath);
+        static const char bases[4] = {'T', 'C', 'A', 'G'};
+        std::vector<uint32_t> nStarts, nSizes, mStarts, mSizes;
+        std::vector<uint8_t> packed;
+        std::string seq, line;
+        for (const auto &[name, offset] : index) {
+            if (hseek(fp, (off_t) offset, SEEK_SET) < 0) return fail("bad sequence offset in " + path);
+            uint32_t dnaSize, nCount, mCount;
+            auto readBlocks = [&](uint32_t n, std::vector<uint32_t> &starts, std::vector<uint32_t> &sizes) {
+                starts.resize(n);
+                sizes.resize(n);
+                for (auto &v : starts) if (!u32(v)) return false;
+                for (auto &v : sizes) if (!u32(v)) return false;
+                return true;
+            };
+            if (!u32(dnaSize) || !u32(nCount) || !readBlocks(nCount, nStarts, nSizes) || !u32(mCount)
+                || !readBlocks(mCount, mStarts, mSizes) || !u32(reserved)) {
+                return fail("truncated sequence " + name + " in " + path);
+            }
+            packed.resize(((size_t) dnaSize + 3) / 4);
+            if (!packed.empty() && !readExact(packed.data(), packed.size())) return fail("truncated sequence " + name + " in " + path);
+            seq.resize(dnaSize);
+            for (uint32_t i = 0; i < dnaSize; ++i) {
+                seq[i] = bases[(packed[i >> 2] >> (6 - 2 * (i & 3))) & 3];
+            }
+            for (uint32_t b = 0; b < nCount; ++b) {
+                for (uint32_t i = nStarts[b]; i < std::min(dnaSize, nStarts[b] + nSizes[b]); ++i) seq[i] = 'N';
+            }
+            for (uint32_t b = 0; b < mCount; ++b) {  // soft-masked (repeat) bases are lower case
+                for (uint32_t i = mStarts[b]; i < std::min(dnaSize, mStarts[b] + mSizes[b]); ++i) {
+                    seq[i] = (char) std::tolower((unsigned char) seq[i]);
+                }
+            }
+            out << '>' << name << '\n';
+            for (size_t i = 0; i < seq.size(); i += 60) {
+                out.write(seq.data() + i, (std::streamsize) std::min<size_t>(60, seq.size() - i));
+                out << '\n';
+            }
+        }
+        hclose_abruptly(fp);
+        out.close();
+        if (!out) {
+            std::filesystem::remove(partPath, ec);
+            err = "could not write " + partPath;
+            return "";
+        }
+        std::filesystem::rename(partPath, faPath, ec);
+        if (ec || fai_build(faPath.c_str()) != 0) {
+            err = "could not index " + faPath;
+            return "";
+        }
+        return faPath;
+    }
+
+    // Every line of a text file, plain or gzipped, local or remote (htslib reads any scheme it knows)
+    static void readTextLines(const std::string &path, const std::function<void(const std::string &)> &fn) {
+        htsFile *f = hts_open(path.c_str(), "r");
+        if (!f) {
+            std::cerr << "Error: opening track file " << path << std::endl;
+            throw std::runtime_error("Error opening file");
+        }
+        kstring_t s = {0, 0, nullptr};
+        while (hts_getline(f, '\n', &s) >= 0) {
+            fn(std::string(s.s, s.l));
+        }
+        free(s.s);
+        hts_close(f);
+    }
+
+    // Columns split on tabs, or on runs of spaces for files written without tabs
+    static void splitColumns(const std::string &line, std::vector<std::string> &out) {
+        out.clear();
+        if (line.find('\t') != std::string::npos) {
+            Utils::split(line, '\t', out);
+            return;
+        }
+        std::istringstream in(line);
+        std::string col;
+        while (in >> col) out.push_back(col);
+    }
+
+    static bool parseIntField(const std::string &s, int &v) {
+        try {
+            size_t used = 0;
+            const double d = std::stod(s, &used);
+            if (used == 0) return false;
+            v = (int)d;
+            return true;
+        } catch (...) {
+            return false;
+        }
+    }
+
+    static bool parseFloatField(const std::string &s, float &v) {
+        try {
+            size_t used = 0;
+            v = std::stof(s, &used);
+            return used > 0;
+        } catch (...) {
+            return false;
+        }
+    }
+
+    static bool skippableLine(const std::string &line) {
+        return line.empty() || line[0] == '#' || Utils::startsWith(line, "track") || Utils::startsWith(line, "browser");
+    }
+
+    void GwTrack::openTextTrack(const std::string &path_lower) {
+        if (kind == BEDGRAPH && Utils::endsWith(path_lower, ".gz")) {
+            // A bgzipped bedGraph with a .tbi/.csi index is read region by region
+            tbx_t *index = tbx_index_load(path.c_str());
+            if (index) {
+                fp = hts_open(path.c_str(), "r");
+                if (fp) {
+                    idx_t = index;
+                    signalIndexed = true;
+                    return;
+                }
+                tbx_destroy(index);
+            }
+        }
+        std::vector<std::string> cols;
+        size_t nBad = 0;
+        bool first = true;
+        readTextLines(path, [&](const std::string &line) {
+            if (skippableLine(line)) return;
+            splitColumns(line, cols);
+            Utils::TrackBlock b;
+            b.line = line;
+            if (kind == BEDGRAPH) {
+                if (cols.size() < 4 || !parseIntField(cols[1], b.start) || !parseIntField(cols[2], b.end)
+                    || !parseFloatField(cols[3], b.value)) {
+                    ++nBad;
+                    return;
+                }
+                b.chrom = cols[0];
+                allBlocks[b.chrom].add(b.start, b.end, b);
+            } else if (kind == SEG) {
+                // ID chrom loc.start loc.end [num.mark] seg.mean: the mean is the last column
+                const bool header = first;
+                first = false;
+                if (cols.size() < 5 || !parseIntField(cols[2], b.start) || !parseIntField(cols[3], b.end)
+                    || !parseFloatField(cols.back(), b.value)) {
+                    if (!header) ++nBad;
+                    return;
+                }
+                b.name = cols[0];
+                b.chrom = cols[1];
+                b.start = std::max(0, b.start - 1);  // SEG positions are 1-based
+                if (std::find(segSamples.begin(), segSamples.end(), b.name) == segSamples.end()) {
+                    segSamples.push_back(b.name);
+                }
+                b.level = (int)(std::find(segSamples.begin(), segSamples.end(), b.name) - segSamples.begin());
+                allBlocks[b.chrom].add(b.start, b.end, b);
+            } else {  // BEDPE: chrom1 start1 end1 chrom2 start2 end2 [name score strand1 strand2]
+                int s1, e1, s2, e2;
+                if (cols.size() < 6 || !parseIntField(cols[1], s1) || !parseIntField(cols[2], e1)
+                    || !parseIntField(cols[4], s2) || !parseIntField(cols[5], e2) || cols[0] == "." || cols[3] == ".") {
+                    ++nBad;
+                    return;
+                }
+                const std::string name = cols.size() > 6 && cols[6] != "." ? cols[6] : "";
+                float score = 0;
+                if (cols.size() > 7) parseFloatField(cols[7], score);
+                // One block per end. parts holds this end's partner: chrom, start, end
+                for (int end = 0; end < 2; ++end) {
+                    Utils::TrackBlock e;
+                    e.line = line;
+                    e.name = name;
+                    e.value = score;
+                    e.vartype = end == 0 ? "A" : "B";
+                    e.chrom = end == 0 ? cols[0] : cols[3];
+                    e.start = end == 0 ? s1 : s2;
+                    e.end = std::max(e.start + 1, end == 0 ? e1 : e2);
+                    e.parts = end == 0 ? std::vector<std::string>{cols[3], std::to_string(s2), std::to_string(e2)}
+                                       : std::vector<std::string>{cols[0], std::to_string(s1), std::to_string(e1)};
+                    if (cols.size() > 9) {
+                        const std::string &st = end == 0 ? cols[8] : cols[9];
+                        e.strand = st == "+" ? 1 : st == "-" ? 2 : 0;
+                    }
+                    allBlocks[e.chrom].add(e.start, e.end, e);
+                }
+            }
+        });
+        for (auto &item : allBlocks) {
+            item.second.index();
+        }
+        if (nBad > 0) {
+            std::cerr << "Warning: skipped " << nBad << " malformed line" << (nBad == 1 ? "" : "s") << " in " << path << std::endl;
+        }
+        done = true;
+    }
+
+    // BEDGRAPH: the intervals overlapping the region, as the bigWig drawer expects them
+    void GwTrack::fetchBedGraph(const Utils::Region *rgn) {
+        bwDestroyOverlappingIntervals(bigWig_intervals);
+        bigWig_intervals = nullptr;
+        done = true;
+        if (rgn == nullptr) return;
+        struct Iv { uint32_t s, e; float v; };
+        std::vector<Iv> ivs;
+        if (signalIndexed) {
+            const int tid = tbx_name2id(idx_t, rgn->chrom.c_str());
+            hts_itr_t *itr = tid >= 0 ? tbx_itr_queryi(idx_t, tid, std::max(0, rgn->start), rgn->end) : nullptr;
+            if (itr) {
+                kstring_t s = {0, 0, nullptr};
+                std::vector<std::string> cols;
+                while (tbx_itr_next(fp, idx_t, itr, &s) >= 0) {
+                    splitColumns(std::string(s.s, s.l), cols);
+                    int st, en;
+                    float v;
+                    if (cols.size() >= 4 && parseIntField(cols[1], st) && parseIntField(cols[2], en) && parseFloatField(cols[3], v)) {
+                        ivs.push_back({(uint32_t)std::max(0, st), (uint32_t)std::max(0, en), v});
+                    }
+                }
+                free(s.s);
+                tbx_itr_destroy(itr);
+            }
+        } else if (allBlocks.contains(rgn->chrom)) {
+            overlappingBlocks.clear();
+            allBlocks[rgn->chrom].findOverlaps(rgn->start, rgn->end, overlappingBlocks);
+            for (const auto &b : overlappingBlocks) {
+                ivs.push_back({(uint32_t)std::max(0, b.start), (uint32_t)std::max(0, b.end), b.value});
+            }
+        }
+        if (ivs.empty()) return;
+        std::sort(ivs.begin(), ivs.end(), [](const Iv &a, const Iv &b) { return a.s < b.s; });
+        auto *o = (bwOverlappingIntervals_t *) calloc(1, sizeof(bwOverlappingIntervals_t));
+        if (!o) return;
+        o->l = o->m = (uint32_t) ivs.size();
+        o->start = (uint32_t *) malloc(sizeof(uint32_t) * ivs.size());
+        o->end = (uint32_t *) malloc(sizeof(uint32_t) * ivs.size());
+        o->value = (float *) malloc(sizeof(float) * ivs.size());
+        if (!o->start || !o->end || !o->value) {
+            bwDestroyOverlappingIntervals(o);
+            return;
+        }
+        for (size_t i = 0; i < ivs.size(); ++i) {
+            o->start[i] = ivs[i].s;
+            o->end[i] = ivs[i].e;
+            o->value[i] = ivs[i].v;
+        }
+        bigWig_intervals = o;
+    }
+
     void GwTrack::open(const std::string &p, bool add_to_dict=true) {
         fileIndex = 0;
         path = p;
@@ -2083,7 +2637,14 @@ namespace HGW {
         const auto explicitFormat=Online::formatFor(p);
         if(explicitFormat=="bigbed")kind=BIGBED;
         else if(explicitFormat=="bigwig")kind=BIGWIG;
-        else if (Utils::endsWith(path_lower, ".bed")) {
+        else if (Utils::endsWith(path_lower, ".bedgraph") || Utils::endsWith(path_lower, ".bdg")
+                 || Utils::endsWith(path_lower, ".bedgraph.gz") || Utils::endsWith(path_lower, ".bdg.gz")) {
+            kind = BEDGRAPH;
+        } else if (Utils::endsWith(path_lower, ".seg") || Utils::endsWith(path_lower, ".seg.gz") || Utils::endsWith(path_lower, ".seg.txt")) {
+            kind = SEG;
+        } else if (Utils::endsWith(path_lower, ".bedpe") || Utils::endsWith(path_lower, ".bedpe.gz")) {
+            kind = BEDPE;
+        } else if (Utils::endsWith(path_lower, ".bed")) {
             kind = BED_NOI;
         } else if (Utils::endsWith(path_lower, ".bed.gz")) {
             kind = BED_IDX;
@@ -2109,6 +2670,10 @@ namespace HGW {
             kind = PAF_NOI;
         } else {
             kind = GW_LABEL;
+        }
+        if (kind == BEDGRAPH || kind == SEG || kind == BEDPE) {
+            openTextTrack(path_lower);
+            return;
         }
         // if drawing image tiles, VCF/BCF files are opened with VCFfile class
         // only tracks are processed here:
@@ -2145,7 +2710,7 @@ namespace HGW {
 
 #if !defined(__EMSCRIPTEN__)
 
-            if (Utils::startsWith(path, "http") || Utils::startsWith(path, "ftp")) {
+            if (Utils::isRemote(path)) {
                 std::string content = Utils::fetchOnlineFileContent(path);
                 fpu = std::make_shared<std::istringstream>(content);
             } else {
@@ -2218,7 +2783,7 @@ namespace HGW {
             }
         } else if (kind == PAF_NOI) {
 #if !defined(__EMSCRIPTEN__)
-            if (Utils::startsWith(path, "http") || Utils::startsWith(path, "ftp")) {
+            if (Utils::isRemote(path)) {
                 std::string content = Utils::fetchOnlineFileContent(path);
                 fpu = std::make_shared<std::istringstream>(content);
             } else {
@@ -2284,7 +2849,7 @@ namespace HGW {
 
 #if !defined(__EMSCRIPTEN__)
 
-            if (Utils::startsWith(path, "http") || Utils::startsWith(path, "ftp")) {
+            if (Utils::isRemote(path)) {
                 std::string content = Utils::fetchOnlineFileContent(path);
                 fpu = std::make_shared<std::istringstream>(content);
             } else {
@@ -2453,7 +3018,13 @@ namespace HGW {
                 std::cerr << "Error: bw init error from file: " << path << std::endl;
                 throw std::exception();
             }
-            bigWig_fp = bwOpen(path.c_str(), NULL, "r");
+            bigWigUrl = Utils::httpUrlFor(path);
+#if !defined(__EMSCRIPTEN__)
+            g_bigWigOpening = bigWigUrl;
+            bigWig_fp = bwOpen(bigWigUrl.c_str(), Utils::isRemote(bigWigUrl) ? bigWigCurlSetup : NULL, "r");
+#else
+            bigWig_fp = bwOpen(bigWigUrl.c_str(), NULL, "r");
+#endif
             if (!bigWig_fp) {
                 std::cerr << "Error: could not open " << path << std::endl;
                 throw std::exception();
@@ -2463,7 +3034,13 @@ namespace HGW {
                 std::cerr << "Error: bw init error from file: " << path << std::endl;
                 throw std::exception();
             }
-            bigWig_fp = bbOpen(path.c_str(), NULL);
+            bigWigUrl = Utils::httpUrlFor(path);
+#if !defined(__EMSCRIPTEN__)
+            g_bigWigOpening = bigWigUrl;
+            bigWig_fp = bbOpen(bigWigUrl.c_str(), Utils::isRemote(bigWigUrl) ? bigWigCurlSetup : NULL);
+#else
+            bigWig_fp = bbOpen(bigWigUrl.c_str(), NULL);
+#endif
             if (!bigWig_fp) {
                 std::cerr << "Error: could not open " << path << std::endl;
                 throw std::exception();
@@ -2491,6 +3068,10 @@ namespace HGW {
     }
 
     void GwTrack::fetch(const Utils::Region *rgn) {
+        if (kind == BEDGRAPH) {
+            fetchBedGraph(rgn);
+            return;
+        }
         if (kind > BCF_IDX) {  // non-indexed
             if (rgn == nullptr) {
 
@@ -2551,6 +3132,7 @@ namespace HGW {
                     fetch_end = rgn->end;
                 }
             } else if (kind == BIGWIG) {
+                bwDestroyOverlappingIntervals(bigWig_intervals);  // the previous region's values
                 bigWig_intervals = bwGetValues(bigWig_fp, rgn->chrom.c_str(), (uint32_t)std::max(1, rgn->start - 100000), (uint32_t)rgn->end + 100000, 0);
                 done = true;
 
@@ -2949,7 +3531,7 @@ namespace HGW {
 
         std::shared_ptr<std::istream> fpu;
 #if !defined(__EMSCRIPTEN__)
-        if (Utils::startsWith(labels_path, "http") || Utils::startsWith(labels_path, "ftp")) {
+        if (Utils::isRemote(labels_path)) {
             std::string content = Utils::fetchOnlineFileContent(labels_path);
             fpu = std::make_shared<std::istringstream>(content);
         } else {
@@ -3105,6 +3687,7 @@ namespace HGW {
             vcf.seenLabels = t_seenLabels;
             vcf.cacheStdin = cacheStdin;
             vcf.label_to_parse = m_opts->parse_label.c_str();
+            vcf.filters = m_opts->vcf_filters;
             vcf.open(path);
             trackDone = &vcf.done;
             if (endIndex > 0) {
@@ -3267,6 +3850,7 @@ namespace HGW {
             HGW::VCFfile reader;
             reader.cacheStdin = false;
             reader.label_to_parse = m_opts->parse_label.c_str();
+            reader.filters = m_opts->vcf_filters;
             reader.open(path);
             genotypeSource = &reader;
             while (!reader.done) {

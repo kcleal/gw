@@ -1,12 +1,12 @@
 # Online resources
 
 Shared catalogue parsing, UCSC discovery and native online-file validation live here.
-The ImGui picker is in `../menu_components/imgui/imgui_online_files.cpp`; browser
-range I/O is in `../../deps/wasm/online-files.mjs`. Neither changes the public GW API.
+The Online file dialog (a web address) is in `../menu_components/imgui/imgui_online_files.cpp`
+and the Tracks window's UCSC-style browser in `../menu_components/imgui/imgui_track_browser.cpp`;
+browser range I/O is in `../../deps/wasm/online-files.mjs`. None changes the public GW API.
 
-The picker exposes references, tracks and variant files. Results remain visible
-when selected. Indexed files support regional Open and full Download. UCSC database
-tracks offer Download: compatible BED/genePred tables are converted into BED
+Indexed files support regional Open and full Download. UCSC database tracks are
+downloaded: compatible BED/genePred tables are converted into BED
 annotations, retaining exon blocks and coding intervals; other tables are saved as
 compressed TSV dumps. Container groups have no data file of their own and remain
 visible with an explanation. Data tables are fetched from UCSC's bulk-download

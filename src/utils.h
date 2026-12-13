@@ -258,8 +258,42 @@ namespace Utils {
 	void rtrim(std::string &s);
 	void trim(std::string &s);
 
+    // True for a URL such as http://, https://, ftp://, sftp://, scp://, s3:// or gs:// (any
+    // "scheme://" except file://). Paths like these are read remotely, not from disk
+    bool isRemote(const std::string& path);
+
+    // s3:// and gs:// paths as the https address of the same object (public bucket style), for
+    // readers that only speak http; other paths are returned unchanged
+    std::string httpUrlFor(const std::string& path);
+
+    // Remote-access settings ([remote] in .gw.ini). None of them is a secret: keys and tokens
+    // stay in their own files, ssh-agent, ~/.aws/credentials or the environment
+    struct RemoteSettings {
+        std::string ssh_key;            // private key for sftp/scp (GW_SSH_KEY); default ~/.ssh/id_ed25519, id_ecdsa or id_rsa
+        std::string ssh_known_hosts;    // host keys checked for sftp/scp (GW_SSH_KNOWN_HOSTS); default ~/.ssh/known_hosts
+        std::string aws_profile;        // AWS_PROFILE for s3://
+        std::string aws_region;         // AWS_DEFAULT_REGION for s3://
+        std::string gcs_project;        // GCS_REQUESTER_PAYS_PROJECT for gs://
+        std::string gcs_token_command;  // prints a GCS access token, e.g. 'gcloud auth print-access-token'
+    };
+
+    // Puts the settings in the environment, where htslib and libcurl read them. With
+    // 'overwrite' false, variables already set (by the user's shell) are kept
+    void applyRemoteSettings(const RemoteSettings& s, bool overwrite);
+    const RemoteSettings& remoteSettings();
+
+    // Runs gcs_token_command when GCS_OAUTH_TOKEN is unset or the token it gave is near its hour
+    // of life. Returns false with the reason in 'err' if the command failed
+    bool ensureGcsToken(std::string& err);
+
 #if !defined(__EMSCRIPTEN__)
+    // Reads a whole remote file. http, https, ftp, ftps, sftp and scp go through libcurl; other
+    // schemes (s3, gs, ...) through htslib, which applies the credentials set for them
     std::string fetchOnlineFileContent(const std::string& url);
+
+    // Sets credentials on a libcurl handle for 'url': a bearer token for Google Cloud Storage
+    // (GCS_OAUTH_TOKEN), and for sftp/scp the ssh key and known hosts
+    void applyRemoteCredentials(CURL* curl, const std::string& url);
 #endif
 
 }

@@ -643,7 +643,7 @@ namespace Undo {
             if (!p.opts.selectThemeByName(name)) return;
             if (ImGui::GetCurrentContext()) Themes::applyImGuiTheme(p.opts.theme);
             for (auto& t : p.tracks)
-                t.setPaint(t.kind == HGW::FType::BIGWIG ? p.opts.theme.fcBigWig : p.opts.theme.fcTrack);
+                t.setPaint(t.isSignal() ? p.opts.theme.fcBigWig : p.opts.theme.fcTrack);
         }
 
         void addCommands(GwPlot& p, const std::vector<std::string>& commands) {

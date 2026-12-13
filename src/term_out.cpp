@@ -40,6 +40,9 @@ namespace Term {
         out << termcolor::green << "add              region(s)       " << termcolor::reset << "Add one or more regions e.g. 'add chr1:1-20000'\n";
         out << termcolor::green << "alignments                       " << termcolor::reset << "Turn display alignments on or off\n";
         out << termcolor::green << "colour           name + ARGB     " << termcolor::reset << "Set a colour for a plot component\n";
+        out << termcolor::green << "colour-by        tag             " << termcolor::reset << "Colour reads by a tag e.g. 'colour-by HP', 'colour-by off'\n";
+        out << termcolor::green << "view-command                     " << termcolor::reset << "Print and copy the gw command line that opens this view\n";
+        out << termcolor::green << "sync-regions     on/off?         " << termcolor::reset << "Pan and zoom all regions together\n";
         out << termcolor::green << "count            expression?     " << termcolor::reset << "Count reads. See filter for example expressions'\n";
         out << termcolor::green << "cov              value?          " << termcolor::reset << "Change max coverage value. Use 'cov' to toggle coverage\n";
         out << termcolor::green << "edges                            " << termcolor::reset << "Toggle edges\n";
@@ -294,6 +297,34 @@ namespace Term {
             out << "    Toggle small indels.\n        Insertions, and the cuts that mark deletions too small to show as a gap, are\n"
                    "        turned on or off. Indels of 'indel-length' or longer are always shown. 'insertions'\n"
                    "        and 'ins' do the same.\n\n";
+        } else if (s == "sync-regions") {
+            out << "    Pan and zoom all regions together.\n"
+                   "        When on, moving or zooming one region (with the keys, a drag or the\n"
+                   "        mouse wheel) moves every other region by the same distance and zooms\n"
+                   "        it by the same factor, so side-by-side views stay lined up, e.g. a\n"
+                   "        tumour and normal sample or the two ends of a rearrangement.\n"
+                   "        A jump to another chromosome is not followed.\n\n"
+                   "    Examples:\n"
+                   "        'sync-regions'       # toggle\n"
+                   "        'sync-regions on'\n\n";
+        } else if (s == "view-command") {
+            out << "    Print the gw command line that opens the current view, and copy it.\n"
+                   "        The command has the reference, alignment files, regions, tracks, theme,\n"
+                   "        link mode, read filters, intron tracks and colour-by tag, so the view can\n"
+                   "        be shared, scripted or saved as an image with '-n'.\n\n"
+                   "    Example:\n"
+                   "        'view-command'\n\n";
+        } else if (s == "colour-by" || s == "color-by") {
+            out << "    Colour reads by the value of a SAM tag.\n"
+                   "        Each value of the tag gets its own colour. Integer values 1, 2, 3...\n"
+                   "        take the colours in order, so haplotypes HP 1 and 2 are always blue and\n"
+                   "        orange; other values (read groups, cell barcodes...) are hashed to one of\n"
+                   "        12 colours. Reads without the tag keep their usual colour, and mapq 0\n"
+                   "        reads stay faint.\n\n"
+                   "    Examples:\n"
+                   "        'colour-by HP'     # haplotype\n"
+                   "        'colour-by RG'     # read group\n"
+                   "        'colour-by off'    # usual colours\n\n";
         } else if (s == "introns") {
             out << "    Toggle a splice-junction (intron) track for a BAM.\n"
                    "        Extracts N-op CIGAR segments from alignments in view. Donor and\n"
@@ -305,12 +336,17 @@ namespace Term {
                    "        Two settings control aggregation and visibility:\n"
                    "            splice_cluster_eps   # max bp gap merged into one junction\n"
                    "            min_junction_reads   # min reads to draw a junction\n\n"
+                   "        Use 'introns sashimi' to draw the junctions as Sashimi arcs instead:\n"
+                   "        forward-strand arcs above a line and reverse-strand below, labelled\n"
+                   "        with the read count. 'introns bars' goes back to bars (the default).\n\n"
                    "        Introns are extracted from the in-memory alignments, so when the\n"
                    "        view is zoomed out past the low-memory threshold (reads not loaded)\n"
                    "        the track is cleared rather than estimated.\n\n"
                    "    Examples:\n"
                    "        'introns'          # toggle for bam 0\n"
-                   "        'introns 1'        # toggle for bam index 1\n\n";
+                   "        'introns 1'        # toggle for bam index 1\n"
+                   "        'introns sashimi'  # Sashimi arcs for bam 0\n"
+                   "        'introns bars 1'   # bars for bam 1\n\n";
         } else if (s == "labels") {
             out << "    Toggle data labels.\n        Text labels will be displayed next to data tracks.\n\n";
         } else if (s == "line") {
@@ -331,9 +367,16 @@ namespace Term {
                    "        'load track a.bed'      # Load a track (bed, vcf/bcf, gtf/gff3)\n"
                    "        'load tiled a.bed'      # Load a file to generate image-tiled from (vcf, bed)\n\n"
                    "        'load ideogram a.bed'   # Load an ideogram file (bed)\n\n"
+                   "        'load signal.bedgraph'  # A signal track (.bedgraph/.bdg, .gz with tabix index for big files)\n"
+                   "        'load copy_number.seg'  # Copy-number segments, one row per sample (.seg)\n"
+                   "        'load links.bedpe'      # Paired regions drawn as arcs (.bedpe)\n"
+                   "        'load hg38.2bit'        # A .2bit genome, converted once to an indexed FASTA\n\n"
+                   "        'load sftp://host/data/a.bed'   # Remote files: http(s), ftp, sftp, scp, s3, gs\n"
+                   "        'load s3://bucket/a.bam'\n\n"
                    "    Notes:\n"
                    "        Vcfs/bcfs/beds can be loaded as a track or image tiles. Control this behavior using the\n"
-                   "        settings option Settings -> Interaction -> vcf_as_tracks and bed_as_tracks"
+                   "        settings option Settings -> Interaction -> vcf_as_tracks and bed_as_tracks\n"
+                   "        Sign-in for sftp, s3 and gs is set in Settings -> Remote access."
                    "\n\n";
         } else if (s == "log2-cov") {
             out << "    Toggle log2-coverage.\n        The coverage track will be scaled by log2.\n\n";

@@ -26,12 +26,13 @@ std::string tableRowToBed(const std::string& row,const std::string& columns){
     std::map<std::string,std::string> fields;
     for(size_t i=0;i<names.size();++i)fields[names[i]]=values[i];
     auto get=[&](const char* key,const std::string& fallback=""){auto found=fields.find(key);return found==fields.end()?fallback:found->second;};
-    const auto chrom=get("chrom"),startText=get("chromStart",get("txStart")),endText=get("chromEnd",get("txEnd"));
+    // genoName/genoStart/genoEnd/repName: RepeatMasker (rmsk) tables
+    const auto chrom=get("chrom",get("genoName")),startText=get("chromStart",get("txStart",get("genoStart"))),endText=get("chromEnd",get("txEnd",get("genoEnd")));
     const auto start=number(startText),end=number(endText);
     if(chrom.empty()||end<start)throw std::runtime_error("Invalid interval in UCSC table");
     auto strand=get("strand",".");if(strand!="+"&&strand!="-")strand=".";
     std::string score="0";try{score=std::to_string(std::min(1000LL,number(get("score","0"))));}catch(const std::runtime_error&){}
-    std::string out=chrom+'\t'+startText+'\t'+endText+'\t'+get("name",get("name2","."))+'\t'+score+'\t'+strand;
+    std::string out=chrom+'\t'+startText+'\t'+endText+'\t'+get("name",get("name2",get("repName",".")))+'\t'+score+'\t'+strand;
     auto countText=get("exonCount",get("blockCount"));
     if(!countText.empty()){
         const auto count=number(countText);

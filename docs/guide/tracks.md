@@ -9,15 +9,16 @@ description: Feature tracks in GW
 # Tracks
 {: .no_toc }
 
-Tracks show annotations below the alignments: VCF, BCF, BED, GFF3, GTF, bigBed, bigWig and
-GW_TRACK files.
+Tracks show annotations below the alignments: VCF, BCF, BED, GFF3, GTF, bigBed, bigWig, bedGraph,
+SEG, BEDPE and GW_TRACK files.
 
 ![Alignments with a feature track and ideogram]({{ site.baseurl }}/assets/images/v2/tracks.png)
 
 ## Opening tracks
 
-Drag-and-drop a file onto the window, or use **Main menu → Open file**. **Online file** can also
-fetch annotation tracks from [UCSC]({{ site.baseurl }}/guide/remote.html#ucsc-tables).
+Drag-and-drop a file onto the window, or use **Main menu → Open file**. For the common annotation
+tracks of hg38, hg19 and T2T (genes, ClinVar, dbSNP, repeats, conservation and more), tick them in
+**Main menu → Tracks** — see [Browsing tracks]({{ site.baseurl }}/guide/remote.html#browsing-tracks).
 
 For a VCF/BCF, GW asks whether to load it as an annotation track, as
 [tiled images]({{ site.baseurl }}/guide/labelling.html#reviewing-variants) for reviewing variants, or
@@ -37,6 +38,22 @@ both.
 ![The track manager]({{ site.baseurl }}/assets/images/v2/track_manager.png)
 
 Tracks to load at every startup are set in **Settings → Tracks**.
+
+## Signal, copy-number and link tracks
+
+- **bedGraph** (`.bedgraph`, `.bdg`) is drawn as a signal, like bigWig. Large files can be
+  bgzipped and tabix-indexed (`tabix -p bed x.bedgraph.gz`) so only the region on screen is read
+- **SEG** (`.seg`, as written by CNVkit, GISTIC and IGV) draws one row per sample, red for gains and
+  blue for losses; the fourth column onwards is read as start, end, number of markers and value
+- **BEDPE** (`.bedpe`) draws each pair of regions as an arc. When both ends are in different
+  region views side by side, the arc spans the views; when one end is off screen, a stub is drawn
+  with the partner's position
+
+## Splice junctions
+
+`introns` adds a junction track for a BAM, drawn as bars. `introns sashimi` draws the same
+junctions as arcs with read counts (forward strand above, reverse below); `introns bars` switches
+back.
 
 ## Feature labels
 

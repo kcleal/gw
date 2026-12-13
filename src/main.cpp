@@ -727,6 +727,7 @@ int main(int argc, char *argv[]) try {
                 auto vcf = HGW::VCFfile();
                 vcf.cacheStdin = false;
                 vcf.label_to_parse = iopts.parse_label.c_str();
+                vcf.filters = iopts.vcf_filters;
 
                 std::filesystem::path dir(options.outdir);
 

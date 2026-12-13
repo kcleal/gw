@@ -133,6 +133,9 @@ CLIOptions CLIInterface::parseArguments(int argc, char* argv[], Themes::IniOptio
     program.add_argument("--parse-label")
             .default_value(iopts.parse_label).append()
             .help("Label to parse from vcf file (used with -v) e.g. 'filter' or 'info.SU' or 'qual'");
+    program.add_argument("--vcf-filter")
+            .default_value(std::string{""}).append()
+            .help("Show only -v records matching FIELD OP VALUE, e.g. 'BD=FP,FN' (hap.py/vcfeval/Aardvark errors), 'QUAL>=30', 'FILTER=PASS', 'SVTYPE=DEL', 'TYPE=SNP'. Repeat, or join with '&&', to require several");
     program.add_argument("--labels")
             .default_value(iopts.labels).append()
             .help("Choice of labels to use. Provide as comma-separated list e.g. 'PASS,FAIL'");
@@ -318,7 +321,7 @@ CLIOptions CLIInterface::parseArguments(int argc, char* argv[], Themes::IniOptio
     if (program.is_used("--track")) {
         tracks = program.get<std::vector<std::string>>("--track");
         for (auto &trk: tracks){
-            if (!Utils::is_file_exist(trk)) {
+            if (!Utils::isRemote(trk) && !Utils::is_file_exist(trk)) {
                 std::cerr << "Error: track file does not exists - " << trk << std::endl;
                 std::exit(-1);
             }
@@ -438,6 +441,11 @@ CLIOptions CLIInterface::parseArguments(int argc, char* argv[], Themes::IniOptio
     if (program.is_used("--labels")) {
         iopts.labels = program.get<std::string>("--labels");
     }
+    if (program.is_used("--vcf-filter")) {
+        for (const auto &f : program.get<std::vector<std::string>>("--vcf-filter")) {
+            if (!f.empty()) iopts.vcf_filters.push_back(f);
+        }
+    }
     if (program.is_used("--ylim")) {
         iopts.ylim = program.get<int>("--ylim");
     }
@@ -511,6 +519,15 @@ CLIOptions CLIInterface::parseArguments(int argc, char* argv[], Themes::IniOptio
         for (int i = 0; i < nbams; ++i) {
             extra_commands.push_back("introns " + std::to_string(i));
         }
+    }
+
+    {  // a gs:// file on the command line needs a token before it is opened
+        bool gs = Utils::startsWith(options.genome, "gs://");
+        for (const auto &v : {options.bamPaths, options.tracks}) {
+            for (const auto &path : v) gs = gs || Utils::startsWith(path, "gs://");
+        }
+        std::string err;
+        if (gs && !Utils::ensureGcsToken(err)) std::cerr << "Warning: " << err << std::endl;
     }
 
     return options;

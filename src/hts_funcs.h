@@ -50,7 +50,14 @@ namespace HGW {
          STDIN,
          ROI,
          INTRON,   // synthetic track: splice introns extracted from a BAM ReadCollection
+         BEDGRAPH, // bedGraph signal (.bedgraph/.bdg, optionally .gz with a tabix index), drawn like a bigWig
+         SEG,      // copy-number segments (.seg): one heat-map row per sample
+         BEDPE,    // paired regions (.bedpe): drawn as arcs, also between regions shown side by side
     };
+
+    // A UCSC .2bit genome (local or remote) as an indexed FASTA, written once to 'cacheDir' and
+    // reused after that. Returns the FASTA path, or "" with the reason in 'err'
+    std::string twoBitAsFasta(const std::string &path, const std::string &cacheDir, std::string &err);
 
     void guessRefGenomeFromBam(std::string &inputName, Themes::IniOptions &opts, std::vector<std::string> &bam_paths, std::vector<Utils::Region> &regions);
 
@@ -65,6 +72,22 @@ namespace HGW {
     /*
     * VCF or BCF file reader only. Cache's lines from stdin or non-indexed file. Can parse labels from file
     */
+    // One '--vcf-filter' condition, e.g. "BD=FP,FN", "QUAL>=30", "FILTER!=LowQual", "INFO.SVTYPE=DEL".
+    // A field of several values, or a FORMAT field over several samples, matches if any value does
+    struct VcfCondition {
+        enum Field { CHROM, ID, QUAL, FILTER, TYPE, INFO, FORMAT } field{INFO};
+        enum Op { EQ, NE, GT, GE, LT, LE } op{EQ};
+        std::string key;                  // INFO/FORMAT tag
+        std::vector<std::string> values;  // EQ/NE: any of these; GT..LE: the first, as a number
+        double number{0};
+        std::string text;                 // as given, for messages
+    };
+
+    // Parses 'expr' (several conditions may be joined with '&&' or ';') against the file's header.
+    // Throws with a message when a condition is not understood or names a tag the header lacks
+    std::vector<VcfCondition> parseVcfConditions(const std::string &expr, const bcf_hdr_t *hdr);
+    bool vcfRecordPasses(const std::vector<VcfCondition> &conds, bcf_hdr_t *hdr, bcf1_t *v);
+
     class VCFfile {
     public:
         // Genotypes are only read, and shown in the variant table, for files with up to this many samples
@@ -84,6 +107,8 @@ namespace HGW {
         int parse;
         int info_field_type;
         const char *label_to_parse;
+        std::vector<std::string> filters;      // '--vcf-filter' expressions; next() skips records failing any
+        std::vector<VcfCondition> conditions;  // 'filters', parsed by open()
         long start, stop;
         bool done;
         bool cacheStdin;
@@ -173,6 +198,7 @@ namespace HGW {
         float value;  // for continuous data
         int fileIndex;
         int bamIndex{-1};  // INTRON track: index into Manager::GwPlot::collections (and bam_paths)
+        bool sashimi{false};  // INTRON track drawn as Sashimi arcs rather than bars (the default)
         bool add_to_dict; // add to dict of interval tree in file has no index, or process in stream
 
         FType kind;  // VCF_IDX,BED_NOI etc
@@ -192,9 +218,15 @@ namespace HGW {
 
         int current_iter_index;
         int num_intervals;
-        bigWigFile_t *bigWig_fp;
-        bwOverlappingIntervals_t *bigWig_intervals;
-        bbOverlappingEntries_t *bigBed_entries;
+        bigWigFile_t *bigWig_fp{nullptr};
+        std::string bigWigUrl;  // the address libBigWig reads (it keeps a pointer to it): gs:// and s3:// as https
+        bwOverlappingIntervals_t *bigWig_intervals{nullptr};  // BIGWIG and BEDGRAPH values in view
+        bbOverlappingEntries_t *bigBed_entries{nullptr};
+        bool signalIndexed{false};  // BEDGRAPH read through its tabix index (fp, idx_t) rather than held in allBlocks
+        std::vector<std::string> segSamples;  // SEG: sample names, in the order rows are drawn
+
+        // Numeric signal (bigWig, bedGraph): drawn as bars with a value axis
+        bool isSignal() const { return kind == BIGWIG || kind == BEDGRAPH; }
         // bigBed column names and descriptions from the file's autoSql schema (full BED
         // columns, chrom first); empty when the file has none.
         std::vector<std::string> bbFieldNames, bbFieldDescs;
@@ -233,6 +265,11 @@ namespace HGW {
         void open(const std::string &p, bool add_to_dict);
         void close();
         void clear();
+
+        // BEDGRAPH, SEG and BEDPE files: read whole into allBlocks (a bedGraph.gz with an index is
+        // queried per region instead)
+        void openTextTrack(const std::string &path_lower);
+        void fetchBedGraph(const Utils::Region *rgn);
         void fetch(const Utils::Region *rgn);
         void next();
         bool findFeature(std::string &feature, Utils::Region &region);

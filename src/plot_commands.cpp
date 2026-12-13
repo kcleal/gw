@@ -170,7 +170,14 @@ namespace Commands {
     }
 
     // The `refresh` command: refreshView, and the read filters are dropped too.
+    // Redraws after a change of view (goto, load, add, ...). Read filters are kept
     Err refreshGw(Plot* p) {
+        refreshView(p);
+        return Err::NONE;
+    }
+
+    // The 'refresh' command: redraws everything and, as documented, removes the read filters
+    Err refreshClearingFilters(Plot* p) {
         refreshView(p);
         if (p->frameId >= 0) {
             p->filters.clear();
@@ -376,6 +383,108 @@ namespace Commands {
             p->imageCache.clear();
             p->imageCacheQueue.clear();
         }
+        return Err::NONE;
+    }
+
+    static std::string shellQuote(const std::string &s) {
+        bool plain = !s.empty();
+        for (unsigned char c : s) {
+            if (!(std::isalnum(c) || std::strchr("_-./:,=+@%", c))) { plain = false; break; }
+        }
+        if (plain) return s;
+        std::string q = "'";
+        for (char c : s) {
+            if (c == '\'') q += "'\\''";
+            else q += c;
+        }
+        return q + "'";
+    }
+
+    // The command line that opens GW on what is on screen now
+    std::string viewAsCommand(Plot* p) {
+        std::vector<std::string> args{"gw"};
+        if (!p->reference.empty()) args.push_back(p->reference);
+        for (const auto &b : p->bam_paths) { args.push_back("-b"); args.push_back(b); }
+        for (const auto &r : p->regions) {
+            args.push_back("-r");
+            args.push_back(r.chrom + ":" + std::to_string(r.start) + "-" + std::to_string(r.end));
+        }
+        std::vector<std::string> commands;
+        for (const auto &t : p->tracks) {
+            if (t.kind == HGW::FType::INTRON) {
+                std::string c = "introns";
+                if (t.sashimi) c += " sashimi";
+                if (t.bamIndex > 0 || t.sashimi) c += " " + std::to_string(std::max(0, t.bamIndex));
+                commands.push_back(c);
+            } else if (!t.path.empty() && t.kind != HGW::FType::ROI) {
+                args.push_back("--track");
+                args.push_back(t.path);
+            }
+        }
+        if (!p->opts.theme_str.empty() && p->opts.theme_str != "dark") { args.push_back("--theme"); args.push_back(p->opts.theme_str); }
+        if (p->opts.link_op == 1) { args.push_back("--link"); args.push_back("sv"); }
+        else if (p->opts.link_op == 2) { args.push_back("--link"); args.push_back("all"); }
+        for (const auto &f : p->filters) {
+            if (!f.filter_str.empty()) { args.push_back("--filter"); args.push_back(f.filter_str); }
+        }
+        if (!p->opts.colour_by_tag.empty()) commands.push_back("colour-by " + p->opts.colour_by_tag);
+        for (const auto &c : commands) { args.push_back("-c"); args.push_back(c); }
+        std::string cmd;
+        for (const auto &a : args) {
+            if (!cmd.empty()) cmd += ' ';
+            cmd += a == "gw" && cmd.empty() ? a : shellQuote(a);
+        }
+        return cmd;
+    }
+
+    // 'view-command' prints (and copies) the gw command line for the current view
+    Err view_command(Plot* p, std::ostream& out) {
+        const std::string cmd = viewAsCommand(p);
+        out << cmd << "\n";
+        if (p->window) {
+            glfwSetClipboardString(p->window, cmd.c_str());
+            out << termcolor::italic << "Copied to the clipboard" << termcolor::reset << "\n";
+        }
+        return Err::NONE;
+    }
+
+    // 'sync-regions' toggles moving all regions together; 'sync-regions on|off' sets it
+    Err sync_regions(Plot* p, const std::vector<std::string>& parts, std::ostream& out) {
+        if (parts.size() > 2 || (parts.size() == 2 && parts[1] != "on" && parts[1] != "off")) {
+            out << termcolor::red << "Error:" << termcolor::reset << " usage 'sync-regions', 'sync-regions on' or 'sync-regions off'\n";
+            return Err::SILENT;
+        }
+        p->opts.sync_regions = parts.size() == 2 ? parts[1] == "on" : !p->opts.sync_regions;
+        p->syncSnapshot.clear();
+        out << "Regions " << (p->opts.sync_regions ? "pan and zoom together" : "move on their own") << "\n";
+        p->redraw = true;
+        return Err::NONE;
+    }
+
+    // 'colour-by TAG' colours reads by the value of a SAM tag (e.g. HP, RG); 'colour-by off' stops
+    Err colour_by(Plot* p, const std::vector<std::string>& parts, std::ostream& out) {
+        if (parts.size() == 1) {
+            if (p->opts.colour_by_tag.empty()) {
+                out << "Reads are coloured as usual. Use e.g. 'colour-by HP' to colour them by a tag\n";
+            } else {
+                out << "Reads are coloured by the " << p->opts.colour_by_tag << " tag. Use 'colour-by off' to stop\n";
+            }
+            return Err::SILENT;
+        }
+        if (parts.size() != 2) {
+            out << termcolor::red << "Error:" << termcolor::reset << " usage 'colour-by TAG' or 'colour-by off'\n";
+            return Err::SILENT;
+        }
+        const std::string &tag = parts[1];
+        if (tag == "off" || tag == "none") {
+            p->opts.colour_by_tag.clear();
+        } else if (tag.size() == 2 && std::isalpha((unsigned char) tag[0]) && std::isalnum((unsigned char) tag[1])) {
+            p->opts.colour_by_tag = tag;
+        } else {
+            out << termcolor::red << "Error:" << termcolor::reset << " '" << tag << "' is not a SAM tag; tags are two characters, e.g. HP or RG\n";
+            return Err::SILENT;
+        }
+        refreshView(p);
         return Err::NONE;
     }
 
@@ -1091,7 +1200,7 @@ namespace Commands {
         p->clearZoomCache();
         p->imageCache.clear(); p->imageCacheQueue.clear();
         for (auto &t: p->tracks)
-            t.setPaint(t.kind == HGW::FType::BIGWIG ? p->opts.theme.fcBigWig : p->opts.theme.fcTrack);
+            t.setPaint(t.isSignal() ? p->opts.theme.fcBigWig : p->opts.theme.fcTrack);
         p->processed = false;
         p->redraw = true;
         return Err::NONE;
@@ -1667,7 +1776,11 @@ namespace Commands {
             return Err::OPTION_NOT_UNDERSTOOD;
         }
         filename = Parse::tilde_to_home(parts.back());
-        bool maybe_online = (Utils::startsWith(filename, "http") || Utils::startsWith(filename, "ftp"));
+        bool maybe_online = Utils::isRemote(filename);
+        if (Utils::startsWith(filename, "gs://")) {
+            std::string err;
+            if (!Utils::ensureGcsToken(err)) out << termcolor::yellow << "Warning:" << termcolor::reset << " " << err << "\n";
+        }
         if (parts.size() == 3) {
             std::string ext = std::filesystem::path(filename).extension().string();
             if (!maybe_online && std::filesystem::is_directory(filename)) {
@@ -1803,11 +1916,14 @@ namespace Commands {
         // Auto-detect FASTA reference genomes by extension and route to loadGenome().
         if (Utils::endsWith(filename, ".fa")       || Utils::endsWith(filename, ".fasta")    ||
             Utils::endsWith(filename, ".fa.gz")    || Utils::endsWith(filename, ".fasta.gz") ||
-            Utils::endsWith(filename, ".fa.bgz")   || Utils::endsWith(filename, ".fasta.bgz")) {
+            Utils::endsWith(filename, ".fa.bgz")   || Utils::endsWith(filename, ".fasta.bgz") ||
+            Utils::endsWith(filename, ".2bit")) {
             p->loadGenome(filename, out);
         } else if (!p->addTrack(filename, true, p->opts.vcf_as_tracks, p->opts.bed_as_tracks)) {
             out << termcolor::red << "Error:" << termcolor::reset << " could not open " << parts.back() << "\n";
             return Err::SILENT;
+        } else {
+            p->rememberRecent("recent-files", filename);
         }
         refreshGw(p);
         return Err::NONE;
@@ -1818,7 +1934,20 @@ namespace Commands {
         if (p->tracks.empty()) {
             return Err::FEATURE_NOT_IN_TRACKS;
         }
-        bool res = HGW::searchTracks(p->tracks, command, rgn);
+        std::string name = command;
+        Utils::trim(name);
+        p->waitForFeatureNames();
+        bool res = false;
+        if (const Manager::FeatureName *f = p->findFeatureName(name)) {  // exact name, any track
+            rgn = Utils::Region();
+            rgn.chrom = f->chrom;
+            rgn.start = std::max(0, f->start - 100);
+            rgn.end = f->end + 100;
+            rgn.markers = {{f->start, f->end}};
+            res = true;
+        } else {
+            res = HGW::searchTracks(p->tracks, command, rgn);
+        }
         if (!res) {
             return Err::FEATURE_NOT_IN_TRACKS;
         }
@@ -2190,9 +2319,9 @@ namespace Commands {
         if (from == to) {
             return Err::NONE;
         }
-        HGW::GwTrack moving = p->tracks[from];
+        HGW::GwTrack moving = std::move(p->tracks[from]);
         p->tracks.erase(p->tracks.begin() + from);
-        p->tracks.insert(p->tracks.begin() + to, moving);
+        p->tracks.insert(p->tracks.begin() + to, std::move(moving));
         p->tracksLayoutDirty = true;
         p->redraw = true;
         p->processed = false;
@@ -2253,15 +2382,22 @@ namespace Commands {
         return Err::NONE;
     }
     // :introns <bamIdx>  → toggle intron track for the given bam
+    // :introns sashimi|bars <bamIdx>  → draw that bam's intron track as Sashimi arcs, or as bars
     Err add_introns(Plot* p, std::string& /*command*/, const std::vector<std::string>& parts, std::ostream& out) {
         if (p->bam_paths.empty()) {
             out << termcolor::red << "Error:" << termcolor::reset << " no BAM loaded\n";
             return Err::NONE;
         }
         int bamIdx = 0;
-        if (parts.size() >= 2) {
+        int style = -1;  // -1 toggle the track, 0 bars, 1 sashimi
+        size_t idxArg = 1;
+        if (parts.size() >= 2 && (parts[1] == "sashimi" || parts[1] == "bars")) {
+            style = parts[1] == "sashimi" ? 1 : 0;
+            idxArg = 2;
+        }
+        if (parts.size() > idxArg) {
             try {
-                bamIdx = std::stoi(parts[1]);
+                bamIdx = std::stoi(parts[idxArg]);
             } catch (...) {
                 return Err::PARSE_INPUT;
             }
@@ -2272,9 +2408,14 @@ namespace Commands {
                 << p->bam_paths.size() - 1 << ")\n";
             return Err::NONE;
         }
-        // Toggle: if an intron track for this bam already exists, remove it.
+        // A style change keeps (or makes) the track; otherwise an existing track is removed
         for (auto it = p->tracks.begin(); it != p->tracks.end(); ++it) {
             if (it->kind == HGW::FType::INTRON && it->bamIndex == bamIdx) {
+                if (style >= 0) {
+                    it->sashimi = style == 1;
+                    refreshView(p);
+                    return Err::NONE;
+                }
                 if (p->undo) p->undo->keepTrack(*it);
                 p->tracks.erase(it);
                 refreshView(p);
@@ -2289,6 +2430,7 @@ namespace Commands {
         trk.name = std::string("introns:") + std::filesystem::path(p->bam_paths[bamIdx]).filename().string();
         trk.path = trk.name;  // non-empty so the track isn't confused with a file-less ROI
         trk.faceColour = p->opts.theme.fcRoi;
+        trk.sashimi = style == 1;
         p->redraw = true;
         refreshView(p);
         return Err::NONE;
@@ -3167,8 +3309,8 @@ namespace Commands {
                 {"/",        PARAMS { return noOp(p); }},
                 {"q",        PARAMS { return triggerClose(p); }},
                 {"quit",     PARAMS { return triggerClose(p); }},
-                {"r",        PARAMS { return refreshGw(p); }},
-                {"refresh",  PARAMS { return refreshGw(p); }},
+                {"r",        PARAMS { return refreshClearingFilters(p); }},
+                {"refresh",  PARAMS { return refreshClearingFilters(p); }},
                 {"line",     PARAMS { return line(p); }},
                 {"settings", PARAMS { return settings(p, "settings"); }},
                 {"general", PARAMS { return settings(p, "general"); }},
@@ -3189,6 +3331,10 @@ namespace Commands {
                 {"soft-clips",  PARAMS { return soft_clips(p); }},
                 {"log2-cov",  PARAMS { return log2_cov(p); }},
                 {"expand-tracks", PARAMS { return expand_tracks(p); }},
+                {"colour-by", PARAMS { return colour_by(p, parts, out); }},
+                {"view-command", PARAMS { return view_command(p, out); }},
+                {"sync-regions", PARAMS { return sync_regions(p, parts, out); }},
+                {"color-by",  PARAMS { return colour_by(p, parts, out); }},
                 {"tlen-y",   PARAMS { return tlen_y(p); }},
                 {"alignments",   PARAMS { return alignments(p); }},
                 {"labels",   PARAMS { return labels(p); }},
@@ -3260,8 +3406,16 @@ namespace Commands {
         Err res;
         if (it != functionMap.end()) {
             res = it->second(p, command, parts, out);  // Execute the mapped function
+            if (res == Err::NONE && parts.size() == 2) {
+                if (parts[0] == "goto") p->rememberRecent("recent-regions", parts[1]);
+            }
         } else {
             res = infer_region_or_feature(p, command, parts, out);
+            if (res == Err::NONE) {
+                std::string typed = command;
+                Utils::trim(typed);
+                p->rememberRecent("recent-regions", typed);
+            }
         }
         cache_command_or_handle_err(p, res, out, &p->commandsApplied, command);
         p->inputText = "";

@@ -722,7 +722,7 @@ namespace Manager {
             trk.labelFieldsReady = false;
             if (keepLabels) trk.setLabelFields(labelSpec);
             trk.variant_distance = &opts.variant_distance;
-            trk.setPaint((trk.kind == HGW::FType::BIGWIG) ? opts.theme.fcBigWig : opts.theme.fcTrack);
+            trk.setPaint(trk.isSignal() ? opts.theme.fcBigWig : opts.theme.fcTrack);
             reloaded = true;
         }
         if (reloaded) {
@@ -934,8 +934,8 @@ namespace Manager {
     void GwPlot::highlightQname() {
         for (auto &cl : collections) {
             for (auto &a: cl.readQueue) {
-                if (bam_get_qname(a.delegate) == target_qname) {
-                    a.edge_type = 4;
+                if (a.delegate && bam_get_qname(a.delegate) == target_qname) {
+                    a.edge_type |= Segs::EDGE_HIGHLIGHT;
                     cl.resetDrawState();
                 }
             }
@@ -1177,8 +1177,13 @@ namespace Manager {
                     genome_tag_or_path = resolved;
             }
 #endif
+            const std::string asGiven = genome_tag_or_path;
+#ifndef __EMSCRIPTEN__
+            if (!resolveTwoBitReference(genome_tag_or_path, opts.ini_path)) return;
+#endif
             faidx_t *fai_test = Online::loadFai(genome_tag_or_path);
             if (fai_test != nullptr) {
+                rememberRecent("recent-files", asGiven);
                 reference = genome_tag_or_path;
                 if (fai != nullptr) { fai_destroy(fai); }
                 fai = Online::loadFai(reference);
@@ -1197,7 +1202,7 @@ namespace Manager {
         if (opts.myIni.get("tracks").has(opts.genome_tag)) {
             std::vector<std::string> track_paths_temp = Utils::split(opts.myIni["tracks"][opts.genome_tag], ',');
             for (auto &trk_item : track_paths_temp) {
-                if (!Utils::is_file_exist(trk_item)) {
+                if (!Utils::isRemote(trk_item) && !Utils::is_file_exist(trk_item)) {
                     outerr << "Warning: track file does not exists - " << trk_item << std::endl;
                 } else {
                     bool already_loaded = false;
@@ -1263,7 +1268,7 @@ namespace Manager {
         if (opts.myIni.get("tracks").has(opts.genome_tag)) {
             std::vector<std::string> track_paths_temp = Utils::split(opts.myIni["tracks"][opts.genome_tag], ',');
             for (auto &trk_item : track_paths_temp) {
-                if (!Utils::is_file_exist(trk_item)) {
+                if (!Utils::isRemote(trk_item) && !Utils::is_file_exist(trk_item)) {
                     outerr << "Warning: track file does not exists - " << trk_item << std::endl;
                 } else {
                     bool already_loaded = false;
@@ -1774,7 +1779,7 @@ namespace Manager {
                 tracks.back().track_label_parser_rules = opts.track_label_parser_rules;
                 tracks.back().open(path, true);
                 tracks.back().variant_distance = &opts.variant_distance;
-                tracks.back().setPaint((tracks.back().kind == HGW::FType::BIGWIG) ? opts.theme.fcBigWig : opts.theme.fcTrack);
+                tracks.back().setPaint(tracks.back().isSignal() ? opts.theme.fcBigWig : opts.theme.fcTrack);
 //                if (tracks.back().kind == HGW::FType::BIGWIG) {
 //                    tracks.back().faceColour = opts.theme.fcBigWig;
 //                } else {
@@ -3137,24 +3142,75 @@ namespace Manager {
     }
 
     // Toggle read highlight state
+    // The insertion in read 'b' nearest reference position 'pos' (within 'tol' bp). Gives its
+    // reference position and query start; false if there is none
+    static bool insertionNear(const bam1_t *b, int pos, int tol, int &insPos, int &queryStart, int &length) {
+        const uint32_t *cigar = bam_get_cigar(b);
+        int r = (int) b->core.pos, q = 0, best = tol + 1;
+        for (uint32_t k = 0; k < b->core.n_cigar; ++k) {
+            const int op = bam_cigar_op(cigar[k]), l = (int) bam_cigar_oplen(cigar[k]);
+            if (op == BAM_CINS) {
+                const int d = std::abs(r - pos);
+                if (d < best) {
+                    best = d;
+                    insPos = r;
+                    queryStart = q;
+                    length = l;
+                }
+            }
+            if (bam_cigar_type(op) & 1) q += l;
+            if (bam_cigar_type(op) & 2) r += l;
+            if (r > pos + tol) break;
+        }
+        return best <= tol;
+    }
+
+    // Every read in 'cl' with an insertion by 'insPos', for the read popup's insertion pile
+    static void buildInsertionPile(GwPlot::ReadPopup &rp, const Segs::ReadCollection &cl, const bam1_t *clicked, int insPos,
+                                   const sam_hdr_t *hdr) {
+        static const char bases[] = "=ACMGRSVTWYHKDBN";
+        const int tol = 3;  // aligners place the same insertion a few bases apart in repeats
+        for (const auto &a : cl.readQueue) {
+            if (a.delegate == nullptr || a.y < -1) continue;
+            if (a.pos > insPos || a.reference_end < insPos) continue;
+            rp.insPileSpanning += 1;
+            int p, qs, len;
+            if (!insertionNear(a.delegate, insPos, tol, p, qs, len)) continue;
+            GwPlot::ReadPopup::InsPileRow row;
+            const uint8_t *seq = bam_get_seq(a.delegate);
+            row.seq.resize(len);
+            for (int i = 0; i < len; ++i) row.seq[i] = bases[bam_seqi(seq, qs + i)];
+            row.qname = bam_get_qname(a.delegate);
+            row.rev = (a.delegate->core.flag & 16) != 0;
+            row.clicked = a.delegate == clicked;
+            rp.insPile.push_back(std::move(row));
+            if (rp.insPile.size() >= 2000) break;
+        }
+        std::stable_sort(rp.insPile.begin(), rp.insPile.end(), [](const auto &x, const auto &y) {
+            return x.seq.size() > y.seq.size();
+        });
+        const char *chrom = sam_hdr_tid2name(hdr, clicked->core.tid);
+        std::string num = std::to_string(insPos);
+        for (int i = (int) num.size() - 3; i > 0; i -= 3) num.insert((size_t) i, ",");
+        rp.insPileLocus = std::string(chrom ? chrom : "?") + ":" + num;
+    }
+
     void GwPlot::toggleReadHighlight(std::vector<Segs::Align>::iterator bnd, Segs::ReadCollection &cl, int pos) {
         std::ostream& out = (terminalOutput) ? std::cout : outStr;
         if (bnd == cl.readQueue.end() || bnd->delegate == nullptr) {
             return;
         }
-        if (bnd->edge_type == 4) {
-            // Currently highlighted, un-highlight
-            if (bnd->has_SA || bnd->delegate->core.flag & 2048) {
-                bnd->edge_type = 2;  // "SPLIT"
-            } else if (bnd->delegate->core.flag & 8) {
-                bnd->edge_type = 3;  // "MATE_UNMAPPED"
-            } else {
-                bnd->edge_type = 1;  // "NORMAL"
-            }
+        if (bnd->edge_type & Segs::EDGE_HIGHLIGHT) {
+            // Currently highlighted, un-highlight (its split or mate edge stays) and close its popup
+            bnd->edge_type &= ~Segs::EDGE_HIGHLIGHT;
+            const std::string qname = bam_get_qname(bnd->delegate);
+            readPopups.erase(std::remove_if(readPopups.begin(), readPopups.end(),
+                                            [&](const ReadPopup &p) { return p.qname == qname; }),
+                             readPopups.end());
             target_qname = "";
         } else if (bnd->delegate != nullptr) {
             // Not highlighted, highlight it
-            bnd->edge_type = 4;
+            bnd->edge_type |= Segs::EDGE_HIGHLIGHT;
             target_qname = bam_get_qname(bnd->delegate);
             selectedAlignBamIdx = cl.bamIdx;
             Term::printRead(bnd, headers[cl.bamIdx], selectedAlign, cl.region->refSeq,
@@ -3175,6 +3231,15 @@ namespace Manager {
             rp.uid  = nextPopupUid++;
             rp.regionSelection = cl.regionIdx;
             rp.bamIdx = cl.bamIdx;
+            {
+                // Within a few pixels of the click, an insertion counts as clicked
+                const float bpPerPx = cl.xScaling > 0 ? 1.0f / cl.xScaling : 1.0f;
+                const int tol = std::max(2, (int)std::ceil(6.0f * monitorScale * bpPerPx));
+                int insPos, qs, len;
+                if (insertionNear(bnd->delegate, pos, tol, insPos, qs, len)) {
+                    buildInsertionPile(rp, cl, bnd->delegate, insPos, headers[cl.bamIdx]);
+                }
+            }
             readPopups.push_back(std::move(rp));
         }
         redraw = true;

@@ -405,6 +405,69 @@ namespace Drawing {
         }
     }
 
+    // Categorical colours for 'colour-by <TAG>'. Integer values 1, 2, ... take the colours in
+    // order (so HP 1 and 2 are always blue and orange); other values are hashed to a colour
+    static constexpr std::array<std::array<uint8_t, 3>, 12> kTagColours = {{
+        {66, 133, 214}, {232, 125, 44}, {52, 168, 104}, {196, 82, 160}, {218, 186, 46}, {62, 190, 206},
+        {190, 70, 62}, {128, 122, 214}, {140, 170, 50}, {226, 120, 160}, {120, 96, 70}, {150, 150, 150}}};
+
+    struct TagPalette {
+        std::array<SkPaint, kTagColours.size()> fc, fc0;  // mapq > 0 and mapq 0 (fainter, as the theme's)
+        char tag[2]{0, 0};
+        bool on{false};
+    };
+
+    static TagPalette makeTagPalette(const Themes::IniOptions &opts) {
+        TagPalette pal;
+        if (opts.colour_by_tag.size() != 2) return pal;
+        pal.on = true;
+        pal.tag[0] = opts.colour_by_tag[0];
+        pal.tag[1] = opts.colour_by_tag[1];
+        const U8CPU alpha = opts.theme.fcNormal.getAlpha(), alpha0 = opts.theme.fcNormal0.getAlpha();
+        for (size_t i = 0; i < kTagColours.size(); ++i) {
+            const auto &c = kTagColours[i];
+            pal.fc[i] = opts.theme.fcNormal;
+            pal.fc[i].setARGB(alpha, c[0], c[1], c[2]);
+            pal.fc0[i] = opts.theme.fcNormal0;
+            pal.fc0[i].setARGB(std::max<U8CPU>(alpha0, 60), c[0], c[1], c[2]);
+        }
+        return pal;
+    }
+
+    // Colour index for a read's tag value, or -1 when the read has no such tag
+    int tagColourIndex(const bam1_t *b, const char tag[2]) {
+        const uint8_t *aux = bam_aux_get(b, tag);
+        if (!aux) return -1;
+        const size_t n = kTagColours.size();
+        auto hashed = [](const char *s, size_t len) {
+            uint32_t h = 2166136261u;  // FNV-1a
+            for (size_t i = 0; i < len; ++i) h = (h ^ (uint8_t) s[i]) * 16777619u;
+            return (int)(h % kTagColours.size());
+        };
+        switch (bam_aux_type(aux)) {
+            case 'c': case 'C': case 's': case 'S': case 'i': case 'I': {
+                const int64_t v = bam_aux2i(aux);
+                if (v >= 1) return (int)((v - 1) % (int64_t) n);
+                const std::string s = std::to_string(v);
+                return hashed(s.data(), s.size());
+            }
+            case 'A': {
+                const char c = bam_aux2A(aux);
+                return hashed(&c, 1);
+            }
+            case 'Z': case 'H': {
+                const char *s = bam_aux2Z(aux);
+                return s ? hashed(s, std::strlen(s)) : -1;
+            }
+            case 'f': case 'd': {
+                const std::string s = std::to_string(bam_aux2f(aux));
+                return hashed(s.data(), s.size());
+            }
+            default:
+                return -1;
+        }
+    }
+
     inline void
     chooseEdgeColor(const int edge_type, const SkPaint *&edgeColor, const Themes::BaseTheme &theme) {
         if (edge_type == 2) {
@@ -495,7 +558,8 @@ namespace Drawing {
 
     inline void drawLeftPointedRectangle(SkCanvas *const canvas, const float polygonH, const float yScaledOffset, const float start,
                                          const float width, const float xOffset, const SkPaint &faceColor,
-                                         SkPathBuilder &path, const float slop, bool edged, const SkPaint &edgeColor) {
+                                         SkPathBuilder &path, const float slop, bool edged, const SkPaint &edgeColor,
+                                         const SkPaint *highlight = nullptr) {
         const float startX = start + xOffset;
         const float midY = yScaledOffset + (polygonH * 0.5);
         const float endY = yScaledOffset + polygonH;
@@ -509,18 +573,22 @@ namespace Drawing {
         path.reset();
         addClosedPolygon(path, points, 5);
         canvas->drawPath(path.snapshot(), faceColor);
-        if (edged) {
+        if (edged || highlight) {
             points[0].fY += 0.5;
             points[4].fY += 0.5;
             path.reset();
             addClosedPolygon(path, points, 5);
-            canvas->drawPath(path.snapshot(), edgeColor);
+            const SkPath outline = path.snapshot();
+            // a selected read: a heavy line first, then its split/mate edge on top, so both show
+            if (highlight) canvas->drawPath(outline, *highlight);
+            if (edged) canvas->drawPath(outline, edgeColor);
         }
     }
 
     inline void drawRightPointedRectangle(SkCanvas *const canvas, const float polygonH, const float yScaledOffset, float start,
                                           float width, const float xOffset, const SkPaint &faceColor,
-                                          SkPathBuilder &path, const float slop, bool edged, const SkPaint &edgeColor) {
+                                          SkPathBuilder &path, const float slop, bool edged, const SkPaint &edgeColor,
+                                          const SkPaint *highlight = nullptr) {
 
         const float startX = start + xOffset;
         const float endY = yScaledOffset + polygonH;
@@ -535,12 +603,15 @@ namespace Drawing {
         path.reset();
         addClosedPolygon(path, points, 5);
         canvas->drawPath(path.snapshot(), faceColor);
-        if (edged) {
+        if (edged || highlight) {
             points[0].fY += 0.5;
             points[4].fY += 0.5;
             path.reset();
             addClosedPolygon(path, points, 5);
-            canvas->drawPath(path.snapshot(), edgeColor);
+            const SkPath outline = path.snapshot();
+            // a selected read: a heavy line first, then its split/mate edge on top, so both show
+            if (highlight) canvas->drawPath(outline, *highlight);
+            if (edged) canvas->drawPath(outline, edgeColor);
         }
     }
 
@@ -612,7 +683,8 @@ namespace Drawing {
     };
 
     // Lookup table of pre-created text blobs
-    std::array<sk_sp<SkTextBlob>, 16> lookup_table_bam_textblobs;
+    // Per thread: headless -v export draws several plots at once, one per thread
+    thread_local std::array<sk_sp<SkTextBlob>, 16> lookup_table_bam_textblobs;
 
     void initializeTextBlobs(const Themes::Fonts &fonts) {
         // Nibble to text
@@ -635,8 +707,8 @@ namespace Drawing {
                 "N"      // 15
         };
         // Only rebuild when the font changes; this used to run on every drawCollection call
-        static SkFont builtFor;
-        static bool built = false;
+        static thread_local SkFont builtFor;
+        static thread_local bool built = false;
         if (built && builtFor == fonts.overlay) {
             return;
         }
@@ -650,8 +722,8 @@ namespace Drawing {
 
     // Indel-length labels repeat heavily, so shape each length once per font
     const sk_sp<SkTextBlob>& indelLengthBlob(uint32_t length, const SkFont &font) {
-        static ankerl::unordered_dense::map<uint32_t, sk_sp<SkTextBlob>> cache;
-        static SkFont cachedFont;
+        static thread_local ankerl::unordered_dense::map<uint32_t, sk_sp<SkTextBlob>> cache;
+        static thread_local SkFont cachedFont;
         if (!(cachedFont == font) || cache.size() > 4096) {
             cache.clear();
             cachedFont = font;
@@ -857,16 +929,17 @@ namespace Drawing {
 
     void drawBlock(const bool plotPointedPolygons, const bool pointLeft, const bool edged, const float s, const float width,
                    const float pointSlop, const float pH, const float yScaledOffset, const float xOffset,
-                   SkCanvas *const canvas, SkPathBuilder &path, SkRect &rect, const SkPaint &faceColor, const SkPaint &edgeColor) {
+                   SkCanvas *const canvas, SkPathBuilder &path, SkRect &rect, const SkPaint &faceColor, const SkPaint &edgeColor,
+                   const SkPaint *highlight = nullptr) {
 
         if (plotPointedPolygons) {
             if (pointLeft) {
                 drawLeftPointedRectangle(canvas, pH, yScaledOffset, s, width,
-                                         xOffset, faceColor, path, pointSlop, edged, edgeColor);
+                                         xOffset, faceColor, path, pointSlop, edged, edgeColor, highlight);
 
             } else {
                 drawRightPointedRectangle(canvas, pH, yScaledOffset, s, width,
-                                          xOffset, faceColor, path, pointSlop, edged, edgeColor);
+                                          xOffset, faceColor, path, pointSlop, edged, edgeColor, highlight);
 
             }
         } else {
@@ -1073,10 +1146,16 @@ namespace Drawing {
         SkRect rect;
         SkPathBuilder path;
 
-        static std::vector<TextItemIns> text_ins;
-        static std::vector<TextItem> text_del;
+        // Reused between calls to save allocations; per thread, as plots may be drawn in parallel
+        static thread_local std::vector<TextItemIns> text_ins;
+        static thread_local std::vector<TextItem> text_del;
         text_ins.clear();
         text_del.clear();
+        // A selected read: a heavy line in the theme's selection colour, drawn under its split/mate edge
+        SkPaint highlightPaint = theme.ecSelected;
+        highlightPaint.setStyle(SkPaint::kStroke_Style);
+        highlightPaint.setAntiAlias(true);
+        highlightPaint.setStrokeWidth(std::fmax(2.0f, theme.ecSelected.getStrokeWidth()) * std::fmax(1.0f, monitorScale));
 
         const int regionBegin = cl.region->start;
         const int regionEnd = cl.region->end;
@@ -1126,6 +1205,7 @@ namespace Drawing {
         }
 
         cl.skipDrawingReads = true;
+        const TagPalette tagPalette = makeTagPalette(opts);
 
         for (const auto &a: cl.readQueue) {
             int Y = a.y;
@@ -1137,6 +1217,10 @@ namespace Drawing {
             const int mapq = a.delegate->core.qual;
             const float yScaledOffset = (Y * yScaling) + yOffset;
             chooseFacecolors(mapq, a, faceColor, theme);
+            if (tagPalette.on) {  // reads without the tag keep their usual colour
+                const int ti = tagColourIndex(a.delegate, tagPalette.tag);
+                if (ti >= 0) faceColor = mapq == 0 ? &tagPalette.fc0[ti] : &tagPalette.fc[ti];
+            }
             bool pointLeft, edged;
             if (plotPointedPolygons) {
                 pointLeft = (a.delegate->core.flag & 16) != 0;
@@ -1145,12 +1229,14 @@ namespace Drawing {
             }
             size_t nBlocks = a.blocks.size();
             assert (nBlocks >= 1);
-            if (drawEdges && a.edge_type != 1) {
+            const int edgeKind = a.edge_type & Segs::EDGE_KIND_MASK;
+            if (drawEdges && edgeKind != 1) {
                 edged = true;
-                chooseEdgeColor(a.edge_type, edgeColor, theme);
+                chooseEdgeColor(edgeKind, edgeColor, theme);
             } else {
                 edged = false;
             }
+            const SkPaint *highlight = (a.edge_type & Segs::EDGE_HIGHLIGHT) ? &highlightPaint : nullptr;
             double width, s, e; //, textW;
             int lastEnd = 1215752191;
             int starti = 0;
@@ -1171,7 +1257,7 @@ namespace Drawing {
                         e = (double)a.blocks[idx - 1].end - regionBegin;
                         width = (e - s) * xScaling;
                         drawBlock(plotPointedPolygons, pointLeft, edged, (float) s * xScaling, (float) width,
-                                  pointSlop, pH, yScaledOffset, xOffset, canvas, path, rect, *faceColor, *edgeColor);
+                                  pointSlop, pH, yScaledOffset, xOffset, canvas, path, rect, *faceColor, *edgeColor, highlight);
                         idx_begin = idx;
                     }
                 }
@@ -1180,7 +1266,7 @@ namespace Drawing {
                 e = (double)a.blocks[idx - 1].end - regionBegin;
                 width = (e - s) * xScaling;
                 drawBlock(plotPointedPolygons, pointLeft, edged, (float) s * xScaling, (float) width,
-                          pointSlop, pH, yScaledOffset, xOffset, canvas, path, rect, *faceColor, *edgeColor);
+                          pointSlop, pH, yScaledOffset, xOffset, canvas, path, rect, *faceColor, *edgeColor, highlight);
                 idx_begin = idx;
 
                 idx = 1;
@@ -1189,7 +1275,8 @@ namespace Drawing {
                 const float gapW = std::fmax(1.0f, monitorScale);
                 // Cuts stay inside the read's border, so the outline still runs unbroken across them
                 const float gapInset = std::fmin(pH * 0.25f,
-                        std::fmax(monitorScale, edged ? edgeColor->getStrokeWidth() : 0.0f));
+                        std::fmax(monitorScale, highlight ? highlightPaint.getStrokeWidth()
+                                                          : edged ? edgeColor->getStrokeWidth() : 0.0f));
                 for (; idx < nBlocks; ++idx) {
                     starti = (int) a.blocks[idx].start;
                     lastEnd = (int) a.blocks[idx - 1].end;
@@ -1220,7 +1307,7 @@ namespace Drawing {
                 e = (double)a.blocks[0].end - regionBegin;
                 width = (e - s) * xScaling;
                 drawBlock(plotPointedPolygons, pointLeft, edged, (float) s * xScaling, (float) width,
-                          pointSlop, pH, yScaledOffset, xOffset, canvas, path, rect, *faceColor, *edgeColor);
+                          pointSlop, pH, yScaledOffset, xOffset, canvas, path, rect, *faceColor, *edgeColor, highlight);
             }
 
             // add soft-clip blocks
@@ -2027,15 +2114,20 @@ namespace Drawing {
     //        }
         int step = length / 100000;
         step = (step) ? step : 1;
+        // bigWig values come one per base (no ends); bedGraph values span intervals
+        const uint32_t *ends = trk.bigWig_intervals->end;
         for (int i = 0; i < length; i += step) {
-            if ((int)trk.bigWig_intervals->start[i] < rgn.start) {
+            const int s0 = (int)trk.bigWig_intervals->start[i];
+            const int e0 = ends ? (int)ends[i] : s0 + 1;
+            if (e0 <= rgn.start || (!ends && s0 < rgn.start)) {
                 continue;
-            } else if ((int)trk.bigWig_intervals->start[i] >= rgn.end) {
+            } else if (s0 >= rgn.end) {
                 break;
             }
             v = trk.bigWig_intervals->value[i];
-            x = padX + (((float)trk.bigWig_intervals->start[i] - (float)rgn.start) * xScaling);
-            rect.setXYWH(x, startY - y_negativeValueOffset, std::fmax(1, xScaling), -v * availableSPace);
+            x = padX + ((float)(std::max(s0, rgn.start) - rgn.start) * xScaling);
+            const float xEnd = padX + ((float)(std::min(e0, rgn.end) - rgn.start) * xScaling);
+            rect.setXYWH(x, startY - y_negativeValueOffset, std::fmax(1, xEnd - x), -v * availableSPace);
             canvas->drawRect(rect, faceColour);
         }
         if (availableSPace > 2 * fonts.overlayHeight) {
@@ -2368,29 +2460,27 @@ namespace Drawing {
 
     inline SkColor getIntronColor(float support) {
         // stolen from https://vega.github.io/vega/docs/schemes/
-        static SkColor precomputedColors[30];
-        static bool initialized = false;
-
-        // Calculate the 30 colors exactly once
-        if (!initialized) {
+        // The 30 colours, built once (thread-safe: a static initialised by a lambda)
+        static const std::array<SkColor, 30> precomputedColors = [] {
+            std::array<SkColor, 30> c{};
             const int pal[5][3] = {
-                {197, 228, 195}, {202, 223, 149}, {245, 220, 130}, {235, 182, 95}, {228, 134, 78}, 
+                {197, 228, 195}, {202, 223, 149}, {245, 220, 130}, {235, 182, 95}, {228, 134, 78},
             };
             for (int i = 0; i < 30; ++i) {
                 float t = i / 29.0f;
                 float seg = t * 4.0f;
-                int i0 = (int)seg; 
+                int i0 = (int)seg;
                 if (i0 > 3) i0 = 3;
                 float u = seg - (float)i0;
-                
+
                 int R = pal[i0][0] + (pal[i0+1][0] - pal[i0][0]) * u;
                 int G = pal[i0][1] + (pal[i0+1][1] - pal[i0][1]) * u;
                 int B = pal[i0][2] + (pal[i0+1][2] - pal[i0][2]) * u;
-                
-                precomputedColors[i] = SkColorSetARGB(230, R, G, B);
+
+                c[i] = SkColorSetARGB(230, R, G, B);
             }
-            initialized = true;
-        }
+            return c;
+        }();
 
         // Clamp support to index bounds (0 to 29)
         int idx = (int)support - 1;
@@ -2463,6 +2553,54 @@ namespace Drawing {
     }
 
 
+
+    // Sashimi style for an intron track: each junction is an arc from donor to acceptor whose
+    // colour and thickness follow read support (as the bars do), labelled with the read count.
+    // Forward-strand (and unstranded) junctions arc above a shared baseline, reverse below
+    static void drawSashimi(SkCanvas *canvas, const std::vector<Utils::TrackBlock> &features, const Utils::Region &rgn,
+                            float padX, float xScaling, float top, float height, float gap, float monitorScale,
+                            const Themes::IniOptions &opts, const Themes::Fonts &fonts, const drawContext &ctx) {
+        const float base = top + height * 0.5f;
+        const float maxH = std::fmax(4.0f, height * 0.5f - gap - fonts.overlayHeight);
+        SkPaint baseLine = opts.theme.lcLightJoins;
+        canvas->drawLine(padX, base, padX + (float)(rgn.end - rgn.start) * xScaling, base, baseLine);
+        SkPaint p;
+        p.setAntiAlias(true);
+        p.setStyle(SkPaint::kStroke_Style);
+        p.setStrokeCap(SkPaint::kRound_Cap);
+        for (const auto &f : features) {
+            if (!f.anyToDraw || f.end < rgn.start || f.start > rgn.end) continue;
+            const float support = std::clamp(f.value, 1.0f, 30.0f);
+            const float t = (support - 1.0f) / 29.0f;
+            const float x1 = padX + (float)(f.start - rgn.start) * xScaling;
+            const float x2 = padX + (float)(f.end - rgn.start) * xScaling;
+            const float dir = f.strand == 2 ? 1.0f : -1.0f;  // reverse strand below the line
+            const float h = std::fmin(maxH, std::fmax(8.0f * monitorScale, (x2 - x1) * 0.4f));
+            const bool selected = ctx.selectedIntronStart == f.start && ctx.selectedIntronEnd == f.end
+                               && ctx.selectedIntronStrand == f.strand && ctx.selectedIntronChrom == rgn.chrom;
+            SkPathBuilder path;
+            path.moveTo(x1, base);
+            path.cubicTo(x1, base + dir * h * 1.33f, x2, base + dir * h * 1.33f, x2, base);  // peaks at h
+            const SkPath arc = path.snapshot();
+            const float width = monitorScale * (1.0f + 3.0f * t);
+            if (selected) {
+                SkPaint halo = opts.theme.ecSelected;
+                halo.setStyle(SkPaint::kStroke_Style);
+                halo.setAntiAlias(true);
+                halo.setStrokeWidth(width + 3.0f * monitorScale);
+                canvas->drawPath(arc, halo);
+            }
+            p.setColor(getIntronColor(support));
+            p.setStrokeWidth(width);
+            canvas->drawPath(arc, p);
+            if (x2 - x1 > 18.0f * monitorScale) {
+                const float tw = fonts.measureTextWidth(f.name);
+                const float ty = dir < 0 ? base - h - 2.0f * monitorScale : base + h + fonts.overlayHeight + 2.0f * monitorScale;
+                sk_sp<SkTextBlob> blob = SkTextBlob::MakeFromString(f.name.c_str(), fonts.overlay);
+                canvas->drawTextBlob(blob, (x1 + x2 - tw) * 0.5f, ty, opts.theme.tcDel);
+            }
+        }
+    }
 
     // Genotypes of a VCF/BCF track: one slim row per sample, coloured as in the variant list.
     // Each row has one lane per haplotype and each alt copy is a bar in a lane: a het is one
@@ -2613,6 +2751,191 @@ namespace Drawing {
         }
     }
 
+    // The file name (or the name given with 'name') in a box at the top left of a track
+    static void drawTrackNameLabel(HGW::GwTrack &trk, const Themes::IniOptions &opts, SkCanvas *const canvas,
+                                   const Themes::Fonts &fonts, float padX, float trackTop, float gap, float monitorScale) {
+        if (trk.name.empty()) {
+            std::filesystem::path fsp(trk.path);
+#if defined(_WIN32) || defined(_WIN64)
+            std::wstring ws = fsp.filename().wstring();
+            trk.name = std::string(ws.begin(), ws.end());
+#else
+            trk.name = fsp.filename();
+#endif
+        }
+        sk_sp<SkTextBlob> blob = SkTextBlob::MakeFromString(trk.name.c_str(), fonts.overlay);
+        const float text_width = fonts.measureTextWidth(trk.name);
+        const float rr = 2.5f * monitorScale;
+        SkRect rect = SkRect::MakeXYWH(padX + monitorScale, trackTop + gap + monitorScale,
+                                       text_width + 16 * monitorScale, fonts.overlayHeight * 2);
+        canvas->drawRoundRect(rect, rr, rr, opts.theme.bgPaint);
+        canvas->drawRoundRect(rect, rr, rr, opts.theme.lcLabel);
+        canvas->drawTextBlob(blob, padX + 8 * monitorScale, trackTop + gap + fonts.overlayHeight * 1.5f, opts.theme.tcDel);
+    }
+
+    static SkColor mixColour(SkColor a, SkColor b, float t) {
+        t = std::clamp(t, 0.0f, 1.0f);
+        auto ch = [&](unsigned x, unsigned y) { return (U8CPU) std::lround((float)x + ((float)y - (float)x) * t); };
+        return SkColorSetARGB(255, ch(SkColorGetR(a), SkColorGetR(b)), ch(SkColorGetG(a), SkColorGetG(b)),
+                              ch(SkColorGetB(a), SkColorGetB(b)));
+    }
+
+    // SEG copy-number segments: a row per sample, coloured by the segment mean (a log2 ratio):
+    // blue for losses, red for gains, fading to the background near zero
+    static void drawTrackSeg(HGW::GwTrack &trk, const Utils::Region &rgn, float padX, float trackTop, float height,
+                             float width, float xScaling, const Themes::IniOptions &opts, SkCanvas *const canvas,
+                             const Themes::Fonts &fonts, float gap, float monitorScale, bool labels) {
+        const int nRows = (int) trk.segSamples.size();
+        if (nRows == 0 || !trk.allBlocks.contains(rgn.chrom)) return;
+        const float top = trackTop + gap * 0.5f;
+        const float rowH = std::fmax(1.0f, (height - gap) / (float) nRows);
+        std::vector<Utils::TrackBlock> blocks;
+        trk.allBlocks[rgn.chrom].findOverlaps(rgn.start, rgn.end, blocks);
+        const SkColor bg = opts.theme.bgPaint.getColor();
+        const SkColor gain = SkColorSetRGB(214, 55, 55), loss = SkColorSetRGB(40, 96, 214), neutral = SkColorSetRGB(128, 128, 128);
+        SkPaint paint;
+        paint.setAntiAlias(false);
+        SkRect rect;
+        for (const auto &b : blocks) {
+            const float t = std::fmin(1.0f, std::fabs(b.value) / 1.5f);
+            paint.setColor(std::fabs(b.value) < 0.1f ? mixColour(bg, neutral, 0.2f)
+                                                     : mixColour(bg, b.value < 0 ? loss : gain, 0.15f + 0.85f * t));
+            const float x0 = padX + (float)(std::max(b.start, rgn.start) - rgn.start) * xScaling;
+            const float x1 = padX + (float)(std::min(b.end, rgn.end) - rgn.start) * xScaling;
+            rect.setLTRB(x0, top + (float) b.level * rowH, std::fmax(x0 + 1, x1),
+                         top + (float)(b.level + 1) * rowH - (rowH > 4 ? monitorScale : 0));
+            canvas->drawRect(rect, paint);
+        }
+        if (labels && rowH >= fonts.overlayHeight * 1.1f) {  // sample names at the right, clear of the track name
+            for (int i = 0; i < nRows; ++i) {
+                sk_sp<SkTextBlob> blob = SkTextBlob::MakeFromString(trk.segSamples[i].c_str(), fonts.overlay);
+                const float tw = fonts.measureTextWidth(trk.segSamples[i]);
+                canvas->drawTextBlob(blob, padX + width - tw - 6 * monitorScale,
+                                     top + (float) i * rowH + (rowH + fonts.overlayHeight) * 0.5f, opts.theme.tcDel);
+            }
+        }
+    }
+
+    // Index of the region showing chrom:pos, other than 'skip'; -1 if none
+    static int regionShowing(const std::vector<Utils::Region> &regions, const std::string &chrom, int pos, int skip) {
+        for (int i = 0; i < (int) regions.size(); ++i) {
+            if (i != skip && regions[i].chrom == chrom && pos >= regions[i].start && pos <= regions[i].end) return i;
+        }
+        return -1;
+    }
+
+    static SkPaint bedpeArcPaint(const SkPaint &faceColour, float monitorScale) {
+        SkPaint p = faceColour;
+        p.setStyle(SkPaint::kStroke_Style);
+        p.setStrokeWidth(1.5f * monitorScale);
+        p.setAntiAlias(true);
+        return p;
+    }
+
+    // An arc between x1 and x2 rising from 'base', at most 'maxH' tall
+    static void drawArc(SkCanvas *canvas, float x1, float x2, float base, float maxH, const SkPaint &paint) {
+        const float h = std::fmin(maxH, std::fmax(6.0f, std::fabs(x2 - x1) * 0.5f));
+        SkPathBuilder path;
+        path.moveTo(x1, base);
+        path.quadTo((x1 + x2) * 0.5f, base - 2.0f * h, x2, base);  // the curve peaks at h
+        canvas->drawPath(path.snapshot(), paint);
+    }
+
+    // BEDPE pairs within one region: arcs when both ends are in view, and a short curve towards
+    // the partner (labelled with its position) when it is elsewhere. Pairs whose other end is in
+    // another region shown side by side are drawn by drawBedpeLinks()
+    static void drawTrackBedpe(HGW::GwTrack &trk, const std::vector<Utils::Region> &regions, int regionIdx,
+                               float padX, float trackTop, float height, float xScaling,
+                               const Themes::IniOptions &opts, SkCanvas *const canvas, const Themes::Fonts &fonts,
+                               float gap, float monitorScale) {
+        const Utils::Region &rgn = regions[regionIdx];
+        if (!trk.allBlocks.contains(rgn.chrom)) return;
+        std::vector<Utils::TrackBlock> blocks;
+        trk.allBlocks[rgn.chrom].findOverlaps(rgn.start, rgn.end, blocks);
+        const float base = trackTop + height - gap;
+        const float maxH = std::fmax(4.0f, height - 3.0f * gap);
+        const SkPaint arc = bedpeArcPaint(trk.faceColour, monitorScale);
+        SkPaint tick = arc;
+        tick.setStrokeWidth(monitorScale);
+        for (const auto &b : blocks) {
+            if (b.parts.size() < 3) continue;
+            const int mid = (b.start + b.end) / 2;
+            const float x = padX + (float)(mid - rgn.start) * xScaling;
+            canvas->drawLine(x, base, x, base + gap * 0.6f, tick);
+            int ps = 0, pe = 0;
+            try { ps = std::stoi(b.parts[1]); pe = std::stoi(b.parts[2]); } catch (...) { continue; }
+            const std::string &pc = b.parts[0];
+            const int pmid = (ps + pe) / 2;
+            const bool sameView = pc == rgn.chrom && pmid >= rgn.start && pmid <= rgn.end;
+            if (sameView) {
+                if (b.vartype == "A") {
+                    drawArc(canvas, x, padX + (float)(pmid - rgn.start) * xScaling, base, maxH, arc);
+                }
+                continue;
+            }
+            if (regionShowing(regions, pc, pmid, regionIdx) >= 0) continue;  // drawn across regions
+            // Partner out of view: a curve leaving towards it, with its position
+            const bool left = pc == rgn.chrom && pmid < rgn.start;
+            const float w = std::fmin(40.0f * monitorScale, maxH);
+            const float xe = left ? x - w : x + w;
+            SkPathBuilder path;
+            path.moveTo(x, base);
+            path.quadTo(x, base - w, xe, base - w);
+            canvas->drawPath(path.snapshot(), arc);
+            if (opts.data_labels || height > fonts.overlayHeight * 3) {
+                std::string label = pc + ":" + std::to_string(pmid + 1);
+                const float tw = fonts.measureTextWidth(label);
+                const float tx = left ? xe - tw - 2 * monitorScale : xe + 2 * monitorScale;
+                sk_sp<SkTextBlob> blob = SkTextBlob::MakeFromString(label.c_str(), fonts.overlay);
+                canvas->drawTextBlob(blob, tx, base - w + fonts.overlayHeight * 0.4f, opts.theme.tcDel);
+            }
+        }
+    }
+
+    // BEDPE pairs whose two ends are in different regions shown side by side: one arc across
+    // the columns, drawn after the tracks so it is not clipped to either column
+    static void drawBedpeLinks(std::vector<HGW::GwTrack> &tracks, const std::vector<Utils::Region> &regions,
+                               SkCanvas *const canvas, const drawContext &ctx) {
+        if (regions.size() < 2) return;
+        float trackTop = ctx.tracksTop;
+        const float left = ctx.colLeft(0);
+        const float right = ctx.colLeft(regions.size() - 1) + ctx.colWidth(regions.size() - 1);
+        for (auto &trk : tracks) {
+            const float height = (float) trk.px_height;
+            if (height > 0 && trk.kind == HGW::BEDPE) {
+                const float base = trackTop + height - ctx.gap;
+                const SkPaint arc = bedpeArcPaint(trk.faceColour, ctx.monitorScale);
+                canvas->save();
+                canvas->clipRect({left, trackTop, right, std::fmin(trackTop + height, ctx.fb_height - ctx.sliderSpace)}, false);
+                for (int i = 0; i < (int) regions.size(); ++i) {
+                    const Utils::Region &rgn = regions[i];
+                    if (rgn.end <= rgn.start || !trk.allBlocks.contains(rgn.chrom)) continue;
+                    std::vector<Utils::TrackBlock> blocks;
+                    trk.allBlocks[rgn.chrom].findOverlaps(rgn.start, rgn.end, blocks);
+                    for (const auto &b : blocks) {
+                        if (b.parts.size() < 3) continue;
+                        int ps = 0, pe = 0;
+                        try { ps = std::stoi(b.parts[1]); pe = std::stoi(b.parts[2]); } catch (...) { continue; }
+                        const int pmid = (ps + pe) / 2;
+                        const std::string &pc = b.parts[0];
+                        if (pc == rgn.chrom && pmid >= rgn.start && pmid <= rgn.end) continue;  // drawn in its column
+                        const int j = regionShowing(regions, pc, pmid, i);
+                        // each pair once: from the end in the lower-numbered region
+                        if (j < 0 || j < i) continue;
+                        const Utils::Region &other = regions[j];
+                        const float xScaleI = (ctx.colWidth(i) - 2 * ctx.gap) / (float)(rgn.end - rgn.start);
+                        const float xScaleJ = (ctx.colWidth(j) - 2 * ctx.gap) / (float)(other.end - other.start);
+                        const float x1 = ctx.colLeft(i) + ctx.gap + (float)((b.start + b.end) / 2 - rgn.start) * xScaleI;
+                        const float x2 = ctx.colLeft(j) + ctx.gap + (float)(pmid - other.start) * xScaleJ;
+                        drawArc(canvas, x1, x2, base, std::fmax(4.0f, height - 3.0f * ctx.gap), arc);
+                    }
+                }
+                canvas->restore();
+            }
+            trackTop += (float) std::fmax(0.0, trk.px_height);
+        }
+    }
+
     void drawTracks(Themes::IniOptions &opts, SkCanvas *const canvas, std::vector<HGW::GwTrack> &tracks,
                     std::vector<Utils::Region> &regions, const Themes::Fonts &fonts, const drawContext& ctx,
                     std::vector<Segs::ReadCollection>* collections) {
@@ -2679,10 +3002,21 @@ namespace Drawing {
                 if (trk.kind != HGW::INTRON) {
                     trk.fetch(&rgn);
                 }
-                if (trk.kind == HGW::BIGWIG) {
+                if (trk.isSignal() || trk.kind == HGW::SEG || trk.kind == HGW::BEDPE) {
                     rgn.featuresInView[trackIdx].clear();  // no stale features if tracks were reordered
-                    drawTrackBigWig(trk, rgn, rect, padX, 0, trackTop, stepX, trk.px_height,
-                                    xScaling, t, opts, canvas, fonts, faceColour, ctx);
+                    if (trk.isSignal()) {
+                        drawTrackBigWig(trk, rgn, rect, padX, 0, trackTop, stepX, trk.px_height,
+                                        xScaling, t, opts, canvas, fonts, faceColour, ctx);
+                    } else if (trk.kind == HGW::SEG) {
+                        drawTrackSeg(trk, rgn, padX, trackTop, (float) trk.px_height, stepX - 2 * gap, xScaling, opts, canvas,
+                                     fonts, gap, monitorScale, regionIdx == 0 && opts.data_labels);
+                    } else {
+                        drawTrackBedpe(trk, regions, regionIdx, padX, trackTop, (float) trk.px_height, xScaling,
+                                       opts, canvas, fonts, gap, monitorScale);
+                    }
+                    if (trk.kind != HGW::BIGWIG && opts.data_labels && regionIdx == 0) {
+                        drawTrackNameLabel(trk, opts, canvas, fonts, padX, trackTop, gap, monitorScale);
+                    }
                     trackIdx += 1;
                     trackTop += trk.px_height;
                     canvas->restore();
@@ -2711,6 +3045,20 @@ namespace Drawing {
                     HGW::collectGFFTrackData(trk, features);
                 } else {
                     HGW::collectTrackData(trk, features);
+                }
+
+                if (trk.kind == HGW::INTRON && trk.sashimi) {
+                    for (auto &f : features) f.level = 0;
+                    rgn.featureLevels[trackIdx] = 1;
+                    drawSashimi(canvas, features, rgn, padX, xScaling, trackTop, (float) trk.px_height, gap,
+                                monitorScale, opts, fonts, ctx);
+                    if (opts.data_labels && regionIdx == 0) {
+                        drawTrackNameLabel(trk, opts, canvas, fonts, padX, trackTop, gap, monitorScale);
+                    }
+                    trackIdx += 1;
+                    trackTop += trk.px_height;
+                    canvas->restore();
+                    continue;
                 }
 
                 // Label fields chosen for this track replace the default feature label
@@ -2852,6 +3200,7 @@ namespace Drawing {
             }
             regionIdx += 1;
         }
+        drawBedpeLinks(tracks, regions, canvas, ctx);
         opts.theme.lcLightJoins.setAntiAlias(false);
 
     }

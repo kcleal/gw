@@ -63,6 +63,7 @@ Entry download(Entry entry,const std::string& directory,const std::shared_ptr<Do
     for(auto& c:name)if(!std::isalnum(static_cast<unsigned char>(c))&&c!='.'&&c!='-'&&c!='_')c='_';
     if(original.format=="ucsc-raw")name=original.assembly+"."+original.providerId+".tsv.gz";
     if(original.format=="ucsc-table")name=original.assembly+"."+original.providerId+".bed";
+    else if(original.provider=="ucsc"&&!original.assembly.empty()&&original.format!="ucsc-raw")name=original.assembly+"."+name; // hg38 and hg19 share file names
     for(auto& c:name)if(!std::isalnum(static_cast<unsigned char>(c))&&c!='.'&&c!='-'&&c!='_')c='_';
     const auto folder=std::filesystem::path(directory);std::filesystem::create_directories(folder);
     auto data=folder/name;

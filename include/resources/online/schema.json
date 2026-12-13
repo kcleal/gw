@@ -102,6 +102,10 @@
           },
           "description": {
             "type": "string"
+          },
+          "group": {
+            "type": "string",
+            "description": "Heading the Tracks window lists the entry under, e.g. a UCSC track group"
           }
         }
       }

@@ -1,6 +1,7 @@
 // imgui_track_manager.cpp
-// Track manager: lists alignment files, tracks and variant files with
-// per-item height, order and removal. Every action runs an existing command.
+// The Tracks window. At the top, the genome; then "Visible tracks" lists the open alignment
+// files, tracks and variant files with per-item height, order and removal (every action runs
+// an existing command); below it, the UCSC-style browse panels (imgui_track_browser.cpp).
 
 #include <algorithm>
 #include <cstring>
@@ -16,6 +17,10 @@
 #include "ui_style.h"
 
 namespace Menu {
+
+// imgui_track_browser.cpp
+static void drawTrackBrowserGenome(Manager::GwPlot* plot, bool& redraw);
+static void drawTrackBrowserGroups(Manager::GwPlot* plot, std::string& pending, bool& redraw);
 
 static std::string trackManagerLabel(const HGW::GwTrack& trk) {
     if (trk.kind == HGW::FType::ROI) return "Regions of interest";
@@ -133,8 +138,8 @@ void drawImGuiTrackManager(Manager::GwPlot* plot, bool* p_open, bool& redraw) {
 
     ImGuiIO& io = ImGui::GetIO();
     float ms = plot->remoteCommand ? 1.0f : std::max(plot->monitorScale, 1.0f);
-    ImGui::SetNextWindowSize(ImVec2(std::min(460.f * ms, io.DisplaySize.x * 0.9f),
-                                    std::min(380.f * ms, io.DisplaySize.y * 0.8f)),
+    ImGui::SetNextWindowSize(ImVec2(std::min(540.f * ms, io.DisplaySize.x * 0.9f),
+                                    std::min(640.f * ms, io.DisplaySize.y * 0.85f)),
                              ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f),
                             ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
@@ -172,12 +177,15 @@ void drawImGuiTrackManager(Manager::GwPlot* plot, bool* p_open, bool& redraw) {
         }
     };
 
+    drawTrackBrowserGenome(plot, redraw);
+    ImGui::Spacing();
+    ImGui::BeginChild("##tracks_body", ImVec2(0, 0), ImGuiChildFlags_None);
+    const bool visibleOpen = Themes::UI::collapsingHeader("Visible tracks###visible", ImGuiTreeNodeFlags_DefaultOpen);
+
     // Alignments ---------------------------------------------------------------
-    if (Themes::UI::collapsingHeader("Alignments", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (visibleOpen && !plot->bam_paths.empty()) {
+        Themes::UI::sectionHeading("Alignments");
         ImGui::PushID("alignments");  // rows in each section share index-based IDs
-        if (plot->bam_paths.empty()) {
-            ImGui::TextDisabled("No alignment files");
-        }
         for (int i = 0; i < (int)plot->bam_paths.size(); ++i) {
             ImGui::PushID(i);
             std::filesystem::path path(plot->bam_paths[i]);
@@ -233,7 +241,8 @@ void drawImGuiTrackManager(Manager::GwPlot* plot, bool* p_open, bool& redraw) {
     }
 
     // Tracks -------------------------------------------------------------------
-    if (Themes::UI::collapsingHeader("Tracks", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (visibleOpen) {
+        Themes::UI::sectionHeading("Tracks");
         ImGui::PushID("tracks");  // rows in each section share index-based IDs
         if (plot->remoteCommand) {
             for (int i = 0; i < (int)plot->remoteTracks.size(); ++i) {
@@ -304,7 +313,8 @@ void drawImGuiTrackManager(Manager::GwPlot* plot, bool* p_open, bool& redraw) {
     }
 
     // Variant files ------------------------------------------------------------
-    if (!plot->variantTracks.empty() && Themes::UI::collapsingHeader("Variant files", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (visibleOpen && !plot->variantTracks.empty()) {
+        Themes::UI::sectionHeading("Variant files");
         ImGui::PushID("variants");  // rows in each section share index-based IDs
         for (int i = 0; i < (int)plot->variantTracks.size(); ++i) {
             const auto& vt = plot->variantTracks[i];
@@ -321,6 +331,10 @@ void drawImGuiTrackManager(Manager::GwPlot* plot, bool* p_open, bool& redraw) {
         }
         ImGui::PopID();
     }
+
+    // Browse: UCSC-style track groups for the open genome
+    drawTrackBrowserGroups(plot, pending, redraw);
+    ImGui::EndChild();
 
     if (confirmItemClose(confirmBam ? "Close file?" : "Close track?", confirmBam ? "the file" : "the track",
                          confirmName, redraw)) {

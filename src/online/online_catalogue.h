@@ -8,6 +8,7 @@ struct Entry {
     std::string id, name, category, assembly, sample, technology, format;
     std::string url, indexURL, compressedIndexURL, source, release, attribution;
     std::string regionsURL, locus, provider, providerId, description, tableColumns;
+    std::string group;  // heading the Tracks window lists it under (UCSC track group)
     std::int64_t sizeBytes{-1};
     std::vector<std::string> bundle;
 };

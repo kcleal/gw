@@ -73,6 +73,7 @@ static bool closeOnEscape(bool* open = nullptr) {
 #include "menu_components/imgui/imgui_close_dialog.cpp"
 #include "menu_components/imgui/imgui_track_manager.cpp"
 #include "menu_components/imgui/imgui_genome_menu.cpp"
+#include "menu_components/imgui/imgui_track_browser.cpp"
 #include "menu_components/imgui/imgui_chromosome_list.cpp"
 #include "menu_components/imgui/imgui_label_table.cpp"
 #include "menu_components/imgui/imgui_command_bar.cpp"

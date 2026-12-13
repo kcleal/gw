@@ -8,9 +8,13 @@
 #include <iostream>
 #include <iterator>
 #include <memory>
+#include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <chrono>
+#include <cstdio>
 #include <stdexcept>
 #include <sstream>
 #include <string>
@@ -20,6 +24,7 @@
 #include "utils.h"
 
 #include "htslib/faidx.h"
+#include "htslib/hfile.h"
 
 #if defined(_WIN32) || defined(_WIN64)
     #include <windows.h>
@@ -727,13 +732,176 @@ namespace Utils {
     	ltrim(s);
 	}
 
+    bool isRemote(const std::string& path) {
+        const size_t sep = path.find("://");
+        if (sep == std::string::npos || sep == 0 || sep > 16) return false;
+        for (size_t i = 0; i < sep; ++i) {
+            const char c = path[i];
+            if (!(std::isalnum((unsigned char)c) || c == '+' || c == '-' || c == '.')) return false;
+        }
+        std::string scheme = path.substr(0, sep);
+        std::transform(scheme.begin(), scheme.end(), scheme.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+        return scheme != "file";
+    }
+
+    std::string httpUrlFor(const std::string& path) {
+        auto split = [&](size_t skip, std::string& bucket, std::string& key) {
+            const std::string rest = path.substr(skip);
+            const size_t slash = rest.find('/');
+            bucket = rest.substr(0, slash);
+            key = slash == std::string::npos ? "" : rest.substr(slash + 1);
+        };
+        std::string bucket, key;
+        if (startsWith(path, "gs://")) {
+            split(5, bucket, key);
+            return "https://storage.googleapis.com/" + bucket + "/" + key;
+        }
+        if (startsWith(path, "s3://")) {
+            split(5, bucket, key);
+            const char* region = std::getenv("AWS_DEFAULT_REGION");
+            const std::string host = (region && *region) ? std::string(".s3.") + region + ".amazonaws.com" : ".s3.amazonaws.com";
+            return "https://" + bucket + host + "/" + key;
+        }
+        return path;
+    }
+
+    static RemoteSettings g_remote;
+    static std::chrono::steady_clock::time_point g_gcsTokenTime;
+    static bool g_gcsTokenFromCommand = false;
+
+    static void setEnv(const char* key, const std::string& value, bool overwrite) {
+        if (value.empty()) return;
+        if (!overwrite && std::getenv(key)) return;
+#if defined(_WIN32) || defined(_WIN64)
+        _putenv_s(key, value.c_str());
+#else
+        setenv(key, value.c_str(), 1);
+#endif
+    }
+
+    const RemoteSettings& remoteSettings() { return g_remote; }
+
+    void applyRemoteSettings(const RemoteSettings& s, bool overwrite) {
+        g_remote = s;
+        setEnv("GW_SSH_KEY", s.ssh_key, overwrite);
+        setEnv("GW_SSH_KNOWN_HOSTS", s.ssh_known_hosts, overwrite);
+        setEnv("AWS_PROFILE", s.aws_profile, overwrite);
+        setEnv("AWS_DEFAULT_REGION", s.aws_region, overwrite);
+        setEnv("GCS_REQUESTER_PAYS_PROJECT", s.gcs_project, overwrite);
+    }
+
+    bool ensureGcsToken(std::string& err) {
+#if defined(__EMSCRIPTEN__)
+        (void) err;
+        return true;
+#else
+        const std::string& cmd = g_remote.gcs_token_command;
+        const char* have = std::getenv("GCS_OAUTH_TOKEN");
+        const bool fresh = g_gcsTokenFromCommand
+                         ? std::chrono::steady_clock::now() - g_gcsTokenTime < std::chrono::minutes(50)
+                         : (have && *have);  // a token the user exported is theirs to renew
+        if (cmd.empty() || fresh) return true;
+#if defined(_WIN32) || defined(_WIN64)
+        FILE* pipe = _popen(cmd.c_str(), "r");
+#else
+        FILE* pipe = popen(cmd.c_str(), "r");
+#endif
+        if (!pipe) {
+            err = "could not run '" + cmd + "'";
+            return false;
+        }
+        std::string token;
+        char buf[512];
+        while (std::fgets(buf, sizeof(buf), pipe)) token += buf;
+#if defined(_WIN32) || defined(_WIN64)
+        const int status = _pclose(pipe);
+#else
+        const int status = pclose(pipe);
+#endif
+        trim(token);
+        if (status != 0 || token.empty() || token.find_first_of(" \t\n") != std::string::npos) {
+            err = "'" + cmd + "' did not print a token";
+            return false;
+        }
+        setEnv("GCS_OAUTH_TOKEN", token, true);
+        g_gcsTokenTime = std::chrono::steady_clock::now();
+        g_gcsTokenFromCommand = true;
+        return true;
+#endif
+    }
+
 #if !defined(__EMSCRIPTEN__)
+    // The first of the usual ssh key files that exists
+    static std::string defaultSshKey() {
+        const char* home = std::getenv("HOME");
+        if (!home) return "";
+        for (const char* name : {"id_ed25519", "id_ecdsa", "id_rsa"}) {
+            const std::string p = std::string(home) + "/.ssh/" + name;
+            if (std::filesystem::exists(p)) return p;
+        }
+        return "";
+    }
+
+    void applyRemoteCredentials(CURL* curl, const std::string& url) {
+        if (!curl) return;
+        if (startsWith(url, "https://storage.googleapis.com/")) {
+            const char* token = std::getenv("GCS_OAUTH_TOKEN");
+            if (token && *token) {
+                // libcurl keeps the list until the handle is cleaned up; one per process is enough
+                static thread_local struct curl_slist* headers = nullptr;
+                static thread_local std::string lastToken;
+                if (lastToken != token) {
+                    if (headers) curl_slist_free_all(headers);
+                    lastToken = token;
+                    headers = curl_slist_append(nullptr, ("Authorization: Bearer " + lastToken).c_str());
+                }
+                curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+            }
+        }
+        if (startsWith(url, "sftp://") || startsWith(url, "scp://")) {
+            // libcurl keeps pointers to these strings, so they live as long as the thread
+            static thread_local std::string key, pub, known;
+            const char* k = std::getenv("GW_SSH_KEY");
+            key = (k && *k) ? k : defaultSshKey();
+            if (!key.empty()) curl_easy_setopt(curl, CURLOPT_SSH_PRIVATE_KEYFILE, key.c_str());
+            const char* p = std::getenv("GW_SSH_PUBKEY");
+            pub = (p && *p) ? p : "";
+            if (!pub.empty()) curl_easy_setopt(curl, CURLOPT_SSH_PUBLIC_KEYFILE, pub.c_str());
+            // Host keys are checked against known_hosts, as ssh does
+            const char* kh = std::getenv("GW_SSH_KNOWN_HOSTS");
+            const char* home = std::getenv("HOME");
+            known = (kh && *kh) ? kh : (home ? std::string(home) + "/.ssh/known_hosts" : "");
+            if (!known.empty() && std::filesystem::exists(known)) curl_easy_setopt(curl, CURLOPT_SSH_KNOWNHOSTS, known.c_str());
+            curl_easy_setopt(curl, CURLOPT_SSH_AUTH_TYPES, (long)CURLSSH_AUTH_ANY);
+        }
+    }
+
     size_t WriteCallback(void* contents, size_t size, size_t nmemb, void* userp) {
         ((std::stringstream*)userp)->write((char*)contents, size * nmemb);
         return size * nmemb;
     }
 
     std::string fetchOnlineFileContent(const std::string& url) {
+        const bool viaCurl = startsWith(url, "http://") || startsWith(url, "https://") || startsWith(url, "ftp://")
+                          || startsWith(url, "ftps://") || startsWith(url, "sftp://") || startsWith(url, "scp://");
+        if (!viaCurl) {
+            // s3://, gs:// and anything else htslib knows: it handles their sign-in
+            hFILE* fp = hopen(url.c_str(), "r");
+            if (!fp) {
+                std::cerr << "Error: could not open " << url << std::endl;
+                throw std::runtime_error("Error fetching URL");
+            }
+            std::string content;
+            char buf[65536];
+            ssize_t n;
+            while ((n = hread(fp, buf, sizeof(buf))) > 0) content.append(buf, (size_t)n);
+            const bool failed = n < 0;
+            if (hclose(fp) != 0 || failed) {
+                std::cerr << "Error: reading " << url << " failed" << std::endl;
+                throw std::runtime_error("Error fetching URL");
+            }
+            return content;
+        }
         CURL* curl;
         CURLcode res;
         std::stringstream ss;
@@ -741,6 +909,9 @@ namespace Utils {
         curl = curl_easy_init();
         if(curl) {
             curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+            curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+            curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
+            applyRemoteCredentials(curl, url);
             curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteCallback);
             curl_easy_setopt(curl, CURLOPT_WRITEDATA, &ss);
             res = curl_easy_perform(curl);

@@ -1,42 +1,57 @@
 # Online files
 
 Native GW and the full client-side WASM build share **Open → Local file / Online
-file**. Local file retains each platform's existing picker. Online file uses
-four tabs, a searchable catalogue and recent files (saved alongside the other
-settings in `.gw.ini`). Index paths are discovered automatically; overrides are
-hidden under **Configure paths**. Variant browser and Annotation track are
-independent checkboxes, so a VCF can be opened in both modes. The Open action
-stays at the bottom of the dialog. The remote-rendered
-WASM UI leaves online opening to its hosting application.
+file**. Local file retains each platform's existing picker. Online file opens a
+file at a web address: its kind (reference, alignment, track, variant) follows
+from the file name, recent addresses are kept in `.gw.ini`, index paths are
+discovered automatically and overrides sit under **Configure paths**. Variant
+browser and Annotation track are independent checkboxes, so a VCF can be opened
+in both modes. The remote-rendered WASM UI leaves online opening to its hosting
+application.
+
+Annotation tracks are browsed in **Main menu → Tracks**, under UCSC's track
+groups, for the open genome. Catalogue entries with a `group` are listed there;
+other non-reference entries appear under *Example data*.
 
 The bundled catalogue is compiled into GW, so native installations do not need
 an extra resource directory. Edit `catalogue.json`, then run
 `python3 include/resources/online/update_catalogue.py`; commit both JSON and `.inc`.
 
-## UCSC discovery and file sizes
+## Curated UCSC tracks
 
-In **Tracks**, enter an assembly ID (for example `hg38`) and a search term, then
-press **Search UCSC** or Enter. A known online reference pre-fills the assembly.
-GW uses UCSC's targeted `/search` endpoint restricted to `trackDb`; it does not
-download the enormous whole-assembly `/list/tracks` response. Up to 300 matching
-tracks are listed. Selecting a result resolves its `/list/schema` metadata to
-an indexed bigBed, bigGenePred, bigWig or supported indexed VCF file. Database
-tracks without a directly readable indexed file offer Download, converting
-compatible tables into local BED annotations. Other table schemas are available as
-compressed TSV dumps. Track groups remain visible but have no data file of their
-own. A live regional REST/Ensembl feature adapter is a future extension.
+`ucsc_tracks.py` lists, per genome (hg38, hg19, hs1), the UCSC tracks offered in
+the Tracks window and the group each sits under. It asks UCSC's `/list/schema`
+endpoint for each track's file (bigBed, bigWig, indexed VCF) or, for database
+tables, the columns; sends a HEAD request for the size; and rewrites the
+`provider: "ucsc"` entries of `catalogue.json`, leaving others alone. A track
+UCSC no longer serves is reported and skipped. Re-run it, then
+`update_catalogue.py`, to refresh the list:
 
-Queries are asynchronous, limited to one new UCSC request per second, and
-cached for eight searches and 128 selections. Searching does not affect the
-rendering path. UCSC metadata can contain duplicate settings; the provider
-adapter accepts those while GW's catalogue parser still rejects duplicate keys.
+```sh
+python3 include/resources/online/ucsc_tracks.py
+python3 include/resources/online/update_catalogue.py
+```
 
-Hover information marks regional files as indexed/streamed. Plain
-BED/VCF/GFF/GTF files show their whole-file download size when known. Selecting
-an unknown-sized non-indexed file triggers a cached background HEAD request;
-no body is downloaded to measure its size. Unknown or CORS-hidden lengths stay
-unknown. Pasted file URLs receive the same check when editing finishes. The
-optional catalogue `sizeBytes` field can provide a known size directly.
+Database tables (`format: "ucsc-table"`) are fetched from UCSC's bulk-download
+server the first time they are ticked and converted to BED in `gw_downloads`
+beside `.gw.ini` (`<assembly>.<track>.bed`); later they open from there.
+Gene tables keep exon blocks and coding intervals; RepeatMasker keeps the repeat
+name.
+
+## Searching UCSC
+
+**More UCSC tracks** in the Tracks window searches UCSC's targeted `/search`
+endpoint restricted to `trackDb` for the open genome; it does not download the
+enormous whole-assembly `/list/tracks` response. Up to 300 matches are listed.
+Ticking a result resolves its `/list/schema` metadata to an indexed file or a
+table, then opens it as above. Track groups and tables without intervals report
+why they cannot be drawn. One search request is sent at a time, at most one per
+second. UCSC metadata can contain duplicate settings; the provider adapter
+accepts those while GW's catalogue parser still rejects duplicate keys.
+
+Selecting an unknown-sized non-indexed file in Online file triggers a cached
+background HEAD request; no body is downloaded to measure its size. The optional
+catalogue `sizeBytes` field can provide a known size directly.
 
 ## Lab catalogues
 

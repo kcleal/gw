@@ -150,6 +150,27 @@ static void buildGenomeList(Manager::GwPlot* plot, GenomeMenuState& s) {
             s.items.push_back(std::move(item));
         }
         std::error_code ec;
+        // Reference files opened recently
+        for (const auto& path : plot->recentItems("recent-files")) {
+            const std::string name = genomeLower(path);
+            bool reference = false;
+            for (const char* ext : {".fa", ".fasta", ".fna", ".fa.gz", ".fasta.gz", ".fna.gz", ".fa.bgz", ".2bit"}) {
+                const std::string e = ext;
+                if (name.size() > e.size() && name.compare(name.size() - e.size(), e.size(), e) == 0) reference = true;
+            }
+            if (!reference || (!Utils::isRemote(path) && !std::filesystem::exists(path, ec))) continue;
+            bool listed = false;
+            for (const auto& item : s.items) listed = listed || samePath(item.entry.url, path);
+            if (listed) continue;
+            GenomeItem item;
+            item.key = item.label = std::filesystem::path(path).filename().string();
+            item.label += "  (recent)";
+            item.entry.category = "reference";
+            item.entry.assembly = item.key;
+            item.entry.url = path;
+            item.local = item.scanned = !Utils::isRemote(path);
+            s.items.push_back(std::move(item));
+        }
         const std::filesystem::path folder = Online::downloadDirectory(plot->opts.ini_path);
         for (const auto& f : std::filesystem::directory_iterator(folder, ec)) {
             const std::string path = f.path().string();

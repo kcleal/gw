@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <strings.h>
 #include <vector>
 
 #include "menu.h"
@@ -24,7 +25,9 @@ namespace {
 struct CommandBarState {
     char buf[1024] = {};
     std::string lastText;             // text after the previous frame, to spot user edits
-    std::vector<const char*> matches; // commands offered for the current text
+    std::vector<std::string> matches; // commands, then feature names, offered for the current text
+    size_t commandMatches = 0;        // matches before this index are commands
+    std::string matchedFor;           // the text 'matches' was made for
     int selected = -1;                // row in matches, -1 for none
     int historyPos = -1;              // index into commandHistory, -1 when not browsing
     bool focusInput = false;          // give the text box the keyboard
@@ -57,13 +60,25 @@ void setBarText(CommandBarState& s, const std::string& text) {
 }
 
 void updateMatches(CommandBarState& s) {
+    s.plot->updateFeatureNames();
+    // the index finishing in the background also changes the list
+    const std::string key = std::string(s.buf) + (s.plot->featureNames ? "#" + std::to_string(s.plot->featureNames->size()) : "");
+    if (key == s.matchedFor) return;
+    s.matchedFor = key;
     s.matches.clear();
     const size_t len = std::strlen(s.buf);
     for (const char* cmd : commandList) {
-        if (std::strncmp(cmd, s.buf, len) == 0 && cmd[len] != '\0') s.matches.push_back(cmd);
+        if (std::strncmp(cmd, s.buf, len) == 0 && cmd[len] != '\0') s.matches.emplace_back(cmd);
+    }
+    s.commandMatches = s.matches.size();
+    // Feature names (genes...) once two characters of a single word are typed
+    if (len >= 2 && std::strchr(s.buf, ' ') == nullptr && std::strchr(s.buf, ':') == nullptr) {
+        for (const auto* f : s.plot->featureNamesStartingWith(s.buf, 40)) s.matches.push_back(f->name);
     }
     if (s.selected >= (int)s.matches.size()) s.selected = -1;
 }
+
+bool isFeatureRow(const CommandBarState& s, int i) { return i >= (int)s.commandMatches; }
 
 // Commands that run as soon as they are picked from the list
 bool runsWithoutArguments(const Manager::GwPlot* plot, const char* cmd) {
@@ -163,7 +178,14 @@ void runCommand(Manager::GwPlot* plot, CommandBarState& s, const std::string& te
 }
 
 // A list row was chosen with Enter or the pointer
-void chooseCommand(Manager::GwPlot* plot, CommandBarState& s, const char* cmd, bool& redraw) {
+void chooseCommand(Manager::GwPlot* plot, CommandBarState& s, int row, bool& redraw) {
+    if (row < 0 || row >= (int)s.matches.size()) return;
+    const std::string picked = s.matches[row];
+    if (isFeatureRow(s, row)) {  // a gene or other named feature: go there
+        runCommand(plot, s, picked, redraw);
+        return;
+    }
+    const char* cmd = picked.c_str();
     if (runsWithoutArguments(plot, cmd)) {
         runCommand(plot, s, cmd, redraw);
         return;
@@ -175,8 +197,8 @@ void chooseCommand(Manager::GwPlot* plot, CommandBarState& s, const char* cmd, b
     s.focusInput = true;
 }
 
-// List of commands above the bar. Returns the row chosen with the pointer, or null.
-const char* drawCommandList(Manager::GwPlot* plot, CommandBarState& s, float barTop) {
+// List of commands above the bar. Returns the row chosen with the pointer, or -1.
+int drawCommandList(Manager::GwPlot* plot, CommandBarState& s, float barTop) {
     const ImGuiIO& io = ImGui::GetIO();
     const Themes::BaseTheme& theme = plot->opts.theme;
     const float ms = std::max(1.f, plot->monitorScale);
@@ -189,6 +211,8 @@ const char* drawCommandList(Manager::GwPlot* plot, CommandBarState& s, float bar
 
     float longest = 0;
     for (const char* cmd : commandList) longest = std::max(longest, ImGui::CalcTextSize(cmd).x);
+    const float tagW = ImGui::CalcTextSize("  feature").x;
+    for (int i = (int)s.commandMatches; i < n; ++i) longest = std::max(longest, ImGui::CalcTextSize(s.matches[i].c_str()).x + tagW);
     const float roomAbove = barTop - plot->topMenuSpace / ms - padT * 2;
     const int rows = std::max(1, std::min({n, 12, (int)((roomAbove - padT * 2) / step)}));
     const float scrollbar = n > rows ? ImGui::GetStyle().ScrollbarSize : 0;
@@ -216,12 +240,13 @@ const char* drawCommandList(Manager::GwPlot* plot, CommandBarState& s, float bar
     const bool pointerMoved = io.MouseDelta.x != 0 || io.MouseDelta.y != 0;
     const float rowW = ImGui::GetContentRegionAvail().x;
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    const char* chosen = nullptr;
+    int chosen = -1;
+    const ImU32 dimCol = ImGui::GetColorU32(ImGuiCol_TextDisabled);
     for (int i = 0; i < n; ++i) {
-        const char* cmd = s.matches[i];
+        const char* cmd = s.matches[i].c_str();
         const ImVec2 p = ImGui::GetCursorScreenPos();
         ImGui::PushID(i);
-        if (ImGui::InvisibleButton("##row", ImVec2(rowW, step))) chosen = cmd;
+        if (ImGui::InvisibleButton("##row", ImVec2(rowW, step))) chosen = i;
         ImGui::PopID();
         if (ImGui::IsItemHovered() && pointerMoved) s.selected = i;  // the dot follows the pointer
         const float midY = p.y + step * 0.5f;
@@ -233,6 +258,12 @@ const char* drawCommandList(Manager::GwPlot* plot, CommandBarState& s, float bar
             }
         }
         std::string name = cmd;
+        if (isFeatureRow(s, i)) {
+            dl->AddText(ImVec2(textX, p.y + padT * 0.5f), textCol, cmd);
+            const float w = ImGui::CalcTextSize(cmd).x;
+            dl->AddText(ImVec2(textX + w + charW, p.y + padT * 0.5f), dimCol, "feature");
+            continue;
+        }
         if (getCommandSwitchValue(plot->opts, name, plot->drawLine) == 1) {
             const float x = 25.f;
             dl->PathLineTo(ImVec2(x + charW * 1.5f, midY));
@@ -341,7 +372,7 @@ void drawImGuiCommandBar(Manager::GwPlot* plot, bool& redraw) {
 
     if (entered) {
         if (s.selected >= 0 && s.selected < (int)s.matches.size()) {
-            chooseCommand(plot, s, s.matches[s.selected], redraw);
+            chooseCommand(plot, s, s.selected, redraw);
         } else {
             runCommand(plot, s, s.buf, redraw);
         }
@@ -365,9 +396,9 @@ void drawImGuiCommandBar(Manager::GwPlot* plot, bool& redraw) {
                             (active || s.popupHeld || s.focusInput || s.hasReplace);
     s.popupShown = false;
     if (listWanted) {
-        const char* chosen = drawCommandList(plot, s, barTop);
+        const int chosen = drawCommandList(plot, s, barTop);
         s.popupShown = true;
-        if (chosen) {
+        if (chosen >= 0) {
             s.popupHeld = false;
             chooseCommand(plot, s, chosen, redraw);
         } else if (s.popupHeld && !ImGui::IsMouseDown(0)) {

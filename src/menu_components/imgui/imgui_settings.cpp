@@ -500,6 +500,75 @@ static void settingsTabAbout(const char* heading, const char* text) {
     ImGui::Spacing();
 }
 
+// ----------------------------------------------------------------------------
+// Remote access: the [remote] section, applied to the environment as it is edited
+// ----------------------------------------------------------------------------
+static void drawRemoteAccess(Themes::IniOptions& opts, Manager::GwPlot* plot) {
+    struct Field { const char* key; const char* label; const char* hint; const char* env; float width; };
+    static const Field fields[] = {
+        {"ssh_key", "SSH private key", "~/.ssh/id_ed25519 (default: id_ed25519, id_ecdsa or id_rsa)", "GW_SSH_KEY", 420.f},
+        {"ssh_known_hosts", "SSH known hosts", "~/.ssh/known_hosts", "GW_SSH_KNOWN_HOSTS", 420.f},
+        {"aws_profile", "AWS profile", "default", "AWS_PROFILE", 200.f},
+        {"aws_region", "AWS region", "us-east-1", "AWS_DEFAULT_REGION", 200.f},
+        {"gcs_project", "GCS requester-pays project", "my-project", "GCS_REQUESTER_PAYS_PROJECT", 200.f},
+        {"gcs_token_command", "GCS token command", "gcloud auth print-access-token", "", 420.f},
+    };
+    static char bufs[6][512];
+    static bool loaded = false;
+    if (!loaded) {
+        // get(), not [], so looking does not add an empty [remote] to .gw.ini
+        const auto sec = opts.myIni.get("remote");
+        for (int i = 0; i < 6; ++i) {
+            const std::string v = sec.has(fields[i].key) ? sec.get(fields[i].key) : "";
+            std::snprintf(bufs[i], sizeof(bufs[i]), "%s", v.c_str());
+        }
+        loaded = true;
+    }
+    bool changed = false;
+    for (int i = 0; i < 6; ++i) {
+        const Field& f = fields[i];
+        ImGui::PushID(i);
+        ImGui::SetNextItemWidth(f.width);
+        if (ImGui::InputTextWithHint(f.label, f.hint, bufs[i], sizeof(bufs[i]))) {
+            opts.myIni["remote"][f.key] = bufs[i];
+            changed = true;
+        }
+        if (f.env[0] && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+            const char* now = std::getenv(f.env);
+            ImGui::SetTooltip("Sets %s%s%s", f.env, now ? ", now " : "", now ? now : "");
+        }
+        ImGui::PopID();
+    }
+    if (changed) opts.applyRemoteSettings(true);
+
+    ImGui::Spacing();
+    ImGui::SeparatorText("Signed in now");
+    auto status = [](const char* what, bool ok, const char* how) {
+        ImGui::TextUnformatted(what);
+        ImGui::SameLine(220.f);
+        if (ok) ImGui::TextUnformatted(how);
+        else ImGui::TextDisabled("%s", how);
+    };
+    const char* gcs = std::getenv("GCS_OAUTH_TOKEN");
+    status("Google Cloud Storage", gcs && *gcs, gcs && *gcs ? "token set" : "no token: public buckets only");
+    ImGui::SameLine();
+    ImGui::BeginDisabled(bufs[5][0] == '\0');
+    const bool getToken = ImGui::SmallButton("Get token");
+    ImGui::EndDisabled();
+    if (getToken) {
+        std::string err;
+        if (!Utils::ensureGcsToken(err) && plot) plot->appendCommandOutput("Error: " + err + "\n");
+    }
+    const bool awsEnv = std::getenv("AWS_ACCESS_KEY_ID") != nullptr;
+    const char* home = std::getenv("HOME");
+    const bool awsFile = home && std::filesystem::exists(std::string(home) + "/.aws/credentials");
+    status("Amazon S3", awsEnv || awsFile,
+           awsEnv ? "keys from the environment" : awsFile ? "keys from ~/.aws/credentials" : "no keys: public buckets only");
+    const char* agent = std::getenv("SSH_AUTH_SOCK");
+    status("SSH (sftp, scp)", true, agent && *agent ? "ssh-agent, then the key file" : "the key file");
+    ImGui::TextDisabled("Alignment and variant files read over sftp use ssh-agent or ~/.ssh/id_rsa.");
+}
+
 void drawImGuiSettings(
     Manager::GwPlot* plot,
     bool* p_open,
@@ -616,6 +685,16 @@ void drawImGuiSettings(
             ImGui::EndTabItem();
         }
 
+        if (Themes::UI::tabItem("Remote access")) {
+            settingsTabAbout("Remote access",
+                "How GW signs in to files given as sftp://, scp://, s3:// or gs:// paths. Nothing secret is kept "
+                "here: keys stay in their files or ssh-agent, AWS keys in ~/.aws/credentials or the environment. "
+                "Variables already set in your shell take precedence when GW starts.");
+            ImGui::BeginDisabled(static_cast<bool>(plot->remoteCommand));
+            drawRemoteAccess(opts, plot);
+            ImGui::EndDisabled();
+            ImGui::EndTabItem();
+        }
         if (Themes::UI::tabItem("Custom theme")) {
             settingsTabAbout("Custom theme", "Build your own colour theme. The preview updates as you edit.");
             ImGui::BeginDisabled(static_cast<bool>(plot->remoteCommand));

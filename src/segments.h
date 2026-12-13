@@ -99,6 +99,11 @@ namespace Segs {
 //        Align(bam1_t *src) { delegate = src; }
 //    };
 
+    // Align::edge_type holds the read's edge (1 normal, 2 split, 3 mate unmapped) in its low bits,
+    // and this bit when the read is highlighted: the highlight is drawn as well as the edge, outside it
+    constexpr int EDGE_HIGHLIGHT = 8;
+    constexpr int EDGE_KIND_MASK = 7;
+
     struct EXPORT Align {
         bam1_t *delegate;
         int cov_start, cov_end, orient_pattern, left_soft_clip, right_soft_clip, y, edge_type, sort_tag;

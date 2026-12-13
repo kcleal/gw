@@ -248,6 +248,10 @@ namespace Themes {
         bool mods_unmodified{false};
         int edge_highlights;
         int font_size;
+        std::string colour_by_tag;  // two-letter SAM tag that picks each read's colour ('colour-by'), "" for off
+        bool sync_regions{false};  // panning or zooming one region moves the others the same way ('sync-regions')
+        // Variant files given with -v show only records passing all of these ('--vcf-filter', e.g. "BD=FP,FN")
+        std::vector<std::string> vcf_filters;
         int splice_cluster_eps{2};
         int min_junction_reads{2};
 
@@ -260,6 +264,9 @@ namespace Themes {
         int translation_code{1};       // NCBI genetic code number
 
         bool readIni();
+        // [remote] of .gw.ini, put in the environment for htslib and libcurl (see Utils::RemoteSettings)
+        Utils::RemoteSettings remoteSettingsFromIni();
+        void applyRemoteSettings(bool overwrite);
         static std::filesystem::path writeDefaultIni(std::filesystem::path &homedir, std::filesystem::path &home_config, std::filesystem::path &gwIni);
         void getOptionsFromIni();
         void getOptionsFromSessionIni(mINI::INIStructure& seshIni);

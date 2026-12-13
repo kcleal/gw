@@ -92,6 +92,28 @@ static tile, for example to page through variants with the mouse wheel.
 
 Folders of pre-made images (`-i`) are always shown as tiles.
 
+### Choosing which variants to review
+
+`--vcf-filter` shows only the records of the `-v` file that match `FIELD OP VALUE`. Fields are
+`CHROM`, `ID`, `QUAL`, `FILTER`, `TYPE` (SNP, INDEL, MNP, BND, OTHER) and any INFO or FORMAT tag,
+written plainly (`SVTYPE`) or as `INFO.SVTYPE` / `FORMAT.GQ`. Operators are `=`, `!=`, `>`, `>=`,
+`<` and `<=`; `=` and `!=` take a comma-separated list. A FORMAT field matches if any sample does.
+Repeat the option, or join conditions with `&&`, to require all of them.
+
+```shell
+gw hg38 -b a.bam -v calls.vcf.gz --vcf-filter "FILTER=PASS" --vcf-filter "QUAL>=30"
+gw hg38 -b a.bam -v sv.vcf.gz --vcf-filter "SVTYPE=DEL,DUP && SVLEN<-1000"
+```
+
+Benchmarking output from hap.py, vcfeval (`--output-mode ga4gh`) or Aardvark marks each call TP,
+FP or FN in `FORMAT/BD`. To step through the errors, labelled by their class:
+
+```shell
+gw hg38 -b sample.bam -v happy.vcf.gz --vcf-filter "BD=FP,FN" --parse-label bd --labels FP,FN,TP
+gw hg38 -b sample.bam -v happy.vcf.gz --vcf-filter "BD=TP"                  # true positives
+gw hg38 -b sample.bam -v happy.vcf.gz --vcf-filter "BD=FP,FN" -n -o out/   # an image of each error
+```
+
 ## Saving and loading labels
 
 The file icon at the right of the **Variant List** header saves labels to a file and loads them

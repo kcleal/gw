@@ -64,6 +64,17 @@ struct ImFont;  // Forward declaration for Dear ImGui font handle
 
 namespace Manager {
 
+    // A .2bit genome is converted once to an indexed FASTA in the GW downloads folder and
+    // 'reference' becomes that FASTA. False (with a message) if the conversion failed
+    bool resolveTwoBitReference(std::string &reference, const std::string &iniPath);
+
+    // A named feature (gene, transcript, BED name) from the loaded tracks, for typing a name
+    struct FeatureName {
+        std::string name, chrom;
+        int start{0}, end{0};
+    };
+
+
     class CloseException : public std::exception {};
 
     typedef ankerl::unordered_dense::map< std::string, std::vector<int>> map_t;
@@ -231,6 +242,8 @@ namespace Manager {
         std::string inputText;
 
         std::string target_qname;
+        // Highlighted, with all its alignments, once reads are next loaded (a jump from the split-read view)
+        std::string pendingHighlightQname;
 
         std::vector<std::string> bam_paths;
         // Display names for alignment files, keyed by their bam_paths entry. Kept per
@@ -329,6 +342,11 @@ namespace Manager {
             int uid{0};
             int regionSelection{-1};
             int bamIdx{0};  // bams/headers index of the read
+            // The clicked insertion, expanded across every loaded read that has one there
+            struct InsPileRow { std::string seq; std::string qname; bool rev{false}; bool clicked{false}; };
+            std::vector<InsPileRow> insPile;
+            std::string insPileLocus;  // e.g. "chr1:10,240"
+            int insPileSpanning{0};    // reads spanning the insertion site, with an insertion or not
         };
         std::vector<ReadPopup> readPopups;
 
@@ -529,6 +547,22 @@ namespace Manager {
         void drawBackground();
         void drawScreen(bool force_buffered_reads=false);
         void drawScreenNoBuffer();
+        // With opts.sync_regions, a pan or zoom of one region is applied to every other region
+        void syncLinkedRegions();
+        // Recently opened files ("recent-files") and visited regions ("recent-regions"), newest first,
+        // kept in .gw.ini for the menus and the genome chooser
+        void rememberRecent(const std::string &section, const std::string &value);
+        std::vector<std::string> recentItems(const std::string &section) const;
+        // Names of features in the loaded tracks, sorted case-insensitively. Rebuilt in the
+        // background when the tracks change; call updateFeatureNames() once a frame
+        void updateFeatureNames();
+        void waitForFeatureNames();  // finish a background scan (a name was typed and entered)
+        const FeatureName* findFeatureName(const std::string &name) const;
+        std::vector<const FeatureName*> featureNamesStartingWith(const std::string &prefix, size_t max) const;
+        std::shared_ptr<const std::vector<FeatureName>> featureNames;
+        std::future<std::shared_ptr<std::vector<FeatureName>>> featureNamesJob;
+        std::string featureNamesKey;
+        std::vector<Utils::Region> syncSnapshot;
         void drawSelectedBase(SkCanvas *canvas);
         void runDraw(bool force_buffered_reads=false);
         void runDrawOnCanvas(SkCanvas *canvas, bool force_buffered_reads=false);

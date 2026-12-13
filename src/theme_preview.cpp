@@ -87,7 +87,7 @@ sk_sp<SkImage> renderThemePreview(const Themes::IniOptions& source, int width, i
         cl.readQueue.emplace_back(record);
         auto& read = cl.readQueue.back(); Segs::align_init(&read, 0, false);
         read.y = row; read.orient_pattern = sample.orientation;
-        if (row == 10) read.edge_type = 4;
+        if (row == 10) read.edge_type |= Segs::EDGE_HIGHLIGHT;
         if (row == 11) for (int i = 0; i < 3; ++i) {
             Segs::ModItem mod; mod.index = 15 + i * 15; mod.n_mods = 1;
             mod.mods[0] = "mhx"[i]; mod.quals[0] = 3; mod.strands[0] = false;

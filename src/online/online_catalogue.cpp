@@ -57,7 +57,7 @@ std::vector<Entry> parseCatalogue(const std::string& text, bool allowMountedPath
         if(root.get("version")!="1"||!root.object.count("entries")||root.object.at("entries").type!='[')throw std::runtime_error("Expected catalogue version 1 and entries");
         for(const auto& j:root.object.at("entries").array){Entry e;
 #define FIELD(f) e.f=j.get(#f)
-            FIELD(id);FIELD(name);FIELD(category);FIELD(assembly);FIELD(sample);FIELD(technology);FIELD(format);FIELD(url);FIELD(indexURL);FIELD(compressedIndexURL);FIELD(source);FIELD(release);FIELD(attribution);FIELD(regionsURL);FIELD(locus);FIELD(provider);FIELD(providerId);FIELD(description);FIELD(tableColumns);
+            FIELD(id);FIELD(name);FIELD(category);FIELD(assembly);FIELD(sample);FIELD(technology);FIELD(format);FIELD(url);FIELD(indexURL);FIELD(compressedIndexURL);FIELD(source);FIELD(release);FIELD(attribution);FIELD(regionsURL);FIELD(locus);FIELD(provider);FIELD(providerId);FIELD(description);FIELD(tableColumns);FIELD(group);
 #undef FIELD
             if(j.object.count("sizeBytes")){
                 const auto size=j.get("sizeBytes");size_t used=0;
@@ -79,7 +79,7 @@ std::vector<Entry> parseCatalogue(const std::string& text, bool allowMountedPath
 }
 std::string encodeEntry(const Entry& e){std::string out="{\"version\":1,\"entries\":[{";bool first=true;
 #define FIELD(f) if(!first)out+=',';first=false;out+=quote(#f)+":"+quote(e.f)
-    FIELD(id);FIELD(name);FIELD(category);FIELD(assembly);FIELD(sample);FIELD(technology);FIELD(format);FIELD(url);FIELD(indexURL);FIELD(compressedIndexURL);FIELD(source);FIELD(release);FIELD(attribution);FIELD(regionsURL);FIELD(locus);FIELD(provider);FIELD(providerId);FIELD(description);FIELD(tableColumns);
+    FIELD(id);FIELD(name);FIELD(category);FIELD(assembly);FIELD(sample);FIELD(technology);FIELD(format);FIELD(url);FIELD(indexURL);FIELD(compressedIndexURL);FIELD(source);FIELD(release);FIELD(attribution);FIELD(regionsURL);FIELD(locus);FIELD(provider);FIELD(providerId);FIELD(description);FIELD(tableColumns);FIELD(group);
 #undef FIELD
     out+=",\"sizeBytes\":"+std::to_string(e.sizeBytes);
     out+=",\"bundle\":[";first=true;for(const auto& id:e.bundle){if(!first)out+=',';first=false;out+=quote(id);}out+=']';

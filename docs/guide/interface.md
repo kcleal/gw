@@ -56,10 +56,10 @@ The button at the top-left (1).
 
 | Item | Purpose |
 |------|---------|
-| **Open file** | **Local file** opens a file browser; **Online file** browses online genomes, data catalogues and UCSC tables |
+| **Open file** | **Local file** opens a file browser; **Online file** opens a file from a web address |
 | **Close file** | Choose loaded files to close |
 | **Undo**, **Redo** | [Undo]({{ site.baseurl }}/guide/commands.html#undo) the last change, or put it back |
-| **Tracks** | The [track manager](#tracks-panel): reorder, resize and close alignments and tracks |
+| **Tracks** | The [Tracks window](#tracks-panel): the genome, the open files and tracks, and annotation tracks to add |
 | **Variants** | The Variants panel — shown once a variant file is open for review |
 | **Tools** | The [Tools panel](#tools-panel): count, filter, find, markers, save and sort |
 | **Command bar** | Show or hide the command bar |
@@ -122,8 +122,11 @@ side of the window.
 
 ## Tracks panel
 
-**Main menu → Tracks** lists every loaded file. Move files up or down, set panel heights, show a
-BAM header, switch on the intron track, hide a file with the eye button, or close it.
+**Main menu → Tracks** opens the Tracks window. At the top, choose the genome and filter the
+track lists. **Visible tracks** lists every loaded file: move files up or down, set panel heights,
+show a BAM header, switch on the intron track, hide a file with the eye button, or close it.
+Below it, annotation tracks for the genome are grouped as in the UCSC Genome Browser; tick one to
+add it ([Browsing tracks]({{ site.baseurl }}/guide/remote.html#browsing-tracks)).
 
 ![The track manager]({{ site.baseurl }}/assets/images/v2/track_manager.png)
 

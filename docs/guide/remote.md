@@ -12,8 +12,9 @@ description: Remote data access, online genomes and embedding GW
 ## Online genomes and files
 
 GW loads online reference genomes directly — when GW starts without a reference, the Reference
-genome chooser lists them. **Main menu → Open file → Online file** browses the same catalogue
-along with online data, and can download files into a session.
+genome chooser lists them, and the genome can be changed later from the chromosome list or the
+top of the Tracks window. **Main menu → Open file → Online file** opens any other file from its web
+address, and can download it (with its index) instead.
 
 The `online` command prints links for the current region in online genome browsers:
 
@@ -22,26 +23,63 @@ online        # using the loaded genome tag
 online hg19
 ```
 
+## Browsing tracks
+
+**Main menu → Tracks** shows the genome at the top, then **Visible tracks** (the files and tracks
+that are open), then the annotation tracks GW knows for that genome, grouped under the UCSC
+Genome Browser's headings:
+
+- **Mapping and Sequencing** — GC percent, gaps, mappability, problematic regions
+- **Genes and Gene Predictions** — GENCODE, MANE, NCBI RefSeq, CCDS
+- **Phenotype and Literature** — ClinVar, GenCC, GeneReviews, Orphanet, GWAS Catalog
+- **Variation** — dbSNP, gnomAD structural variants and constraint, long-read SVs
+- **Regulation**, **Comparative Genomics** (PhyloP, PhastCons) and **Repeats** (RepeatMasker,
+  simple repeats, segmental duplications)
+
+Tick a track to open it; untick it to close it. Lists are provided for hg38, hg19 and T2T (hs1).
+Indexed files (bigBed, bigWig, indexed VCF) are streamed, reading only the region in view. Tracks
+that UCSC keeps as database tables show their download size: the first time one is ticked, GW
+downloads it into the `gw_downloads` folder next to `.gw.ini` and converts it to BED, and later it
+opens the local copy. Hover over a track for its description, source and address. **Filter
+tracks** at the top narrows every group at once.
+
+**More UCSC tracks** searches all of UCSC's tracks for the open genome (for example *GTEx* or
+*methylation*); results are ticked the same way. Container tracks and table schemas that cannot be
+drawn report why when ticked.
+
+The track lists are built by `include/resources/online/ucsc_tracks.py`, which checks every file
+with UCSC before it is listed.
+
 ## UCSC tables
 
-The online files dialog (**Main menu → Open file → Online file**) includes a **Search UCSC** interface. Enter an
-assembly (e.g. `hg38`) and a search term to query UCSC table tracks directly:
-
-- Matching tracks are listed with their name, assembly and description
-- Select a track and click **Download** to fetch it as a local BED file, which GW then draws as a
-  track
-- Some results are only available as a raw table dump — these download but cannot be drawn
-
-This is the quickest way to pull annotation tracks (genes, repeats, regulatory features and more)
-from UCSC into a GW session without leaving the app.
+UCSC database tables, ticked in the Tracks window or opened from a search, are fetched from UCSC's
+bulk-download server and converted to BED, keeping exon blocks and coding intervals for gene tables
+and the repeat name for RepeatMasker.
 
 ## Direct remote data access
 
-GW reads remote data over HTTP/HTTPS or FTP. Provide full URLs:
+GW reads remote data over HTTP/HTTPS, FTP, SFTP/SCP, Amazon S3 and Google Cloud Storage. Provide
+full URLs, on the command line or to `load`:
 
 ```shell
 gw https://example.org/ref.fa -b https://example.org/your.bam -r chr1
+gw hg38 -b s3://bucket/your.bam --track gs://bucket/genes.bed.gz
+gw hg38 -b sftp://user@server/data/your.bam
 ```
+
+How GW signs in is set in **Settings → Remote access** (the `[remote]` section of `.gw.ini`).
+Nothing secret is stored there:
+
+| Setting | Used for |
+| --- | --- |
+| SSH private key | `sftp://` and `scp://`; by default `~/.ssh/id_ed25519`, `id_ecdsa` or `id_rsa`, and ssh-agent |
+| SSH known hosts | host keys checked for `sftp://` and `scp://`; default `~/.ssh/known_hosts` |
+| AWS profile, region | `s3://`; keys come from `~/.aws/credentials` or `AWS_ACCESS_KEY_ID` |
+| GCS requester-pays project | `gs://` buckets that bill the reader |
+| GCS token command | `gs://`; a command printing an access token, e.g. `gcloud auth print-access-token`, run when needed and again after 50 minutes |
+
+Environment variables already set in your shell (`GW_SSH_KEY`, `AWS_PROFILE`, `GCS_OAUTH_TOKEN`
+...) take precedence when GW starts. Public buckets need no settings.
 
 ## Secure access
 

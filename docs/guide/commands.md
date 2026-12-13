@@ -33,8 +33,9 @@ chr1:10000
 ```
 
 Additionally, if you have tracks loaded, such as a bed file of genes, you can type the name of a gene
-or feature into the command box to navigate to that feature. Note, this feature only really works with non-indexed
-files, because when using indexed files, GW will only load the data that is on-screen, rather than the whole file.
+or feature into the command box to navigate to that feature. Names are read from every loaded
+BED, GFF3 and GTF track, indexed ones included (gene names, gene and transcript ids), and the
+command bar suggests matching names once two letters are typed. Case is ignored.
 
 ```shell
 hTERT
@@ -125,6 +126,16 @@ tcIns          - text-colour of insertions
 tcLabels       - text-colour of labels
 tcBackground   - text-colour of background
 ```
+<br>
+
+- ## colour-by, color-by
+
+Colour reads by the value of a tag. Each value gets its own colour, so `colour-by HP` shows the
+haplotypes and `colour-by RG` the read groups. Reads without the tag keep their usual colour.
+
+    colour-by HP
+    colour-by off
+
 <br>
 
 - ## count
@@ -411,6 +422,22 @@ Indels (gaps in alignments) will be labelled with text if they have length ≥ '
 Toggle small indels: insertions, and the cuts that mark deletions too small to show as a gap.
 Indels of 'indel-length' or longer are always shown.
 
+Click a read at an insertion to see every read's inserted sequence at that site, stacked and
+coloured by base, at the bottom of the read popup.
+
+<br>
+
+- ## introns
+
+Add or remove the splice-junction track for a BAM. Junctions are drawn as bars by default;
+`introns sashimi` draws them as arcs labelled with their read counts instead, and `introns bars`
+switches back.
+
+    introns            # toggle for the first BAM
+    introns 1          # the second BAM
+    introns sashimi
+    introns bars
+
 <br>
 
 - ## labels
@@ -446,6 +473,15 @@ or `load genome`.
     load ideogram hg19       # preset ideogram for a genome tag
     load track a.bed
     load genome hg38         # switch reference genome by tag
+    load hg38.2bit           # a .2bit genome is converted once to an indexed FASTA
+
+Tracks can be bedGraph (`.bedgraph`, `.bdg`), SEG copy number (`.seg`) and BEDPE (`.bedpe`), as
+well as BED, GFF3, GTF, VCF/BCF, bigWig and bigBed. Files can be remote: `http(s)://`, `ftp://`,
+`sftp://`, `scp://`, `s3://` and `gs://` are read directly; see
+[remote access]({{ site.baseurl }}/guide/remote.html#direct-remote-data-access).
+
+**Main menu → Open file → Recent** and **Main menu → Go to recent** list the last files and regions
+you opened.
 
 <br>
 
@@ -733,6 +769,17 @@ inverted or opposite-strand partner. Display only.
 
 <br>
 
+- ## sync-regions
+
+Link the region views: panning or zooming one region moves or zooms the others on the same
+chromosome by the same amount.
+
+    sync-regions        # toggle
+    sync-regions on
+    sync-regions off
+
+<br>
+
 - ## tab-track-height
 
 Set the track pane height as a fraction of the window (0.0–1.0).
@@ -877,6 +924,15 @@ If you are viewing a VCF then columns can be parsed e.g:
 Valid fields are chrom, pos, id, ref, alt, qual, filter, info, format. Just to note,
 you can press ENTER to repeat the last command, which can save typing this
 command over and over.
+<br>
+
+- ## view-command
+
+Print the `gw` command that reopens the current view: reference, BAMs, regions, tracks, theme,
+filters and display commands. It is also copied to the clipboard.
+
+    view-command
+
 <br>
 
 - ## ylim

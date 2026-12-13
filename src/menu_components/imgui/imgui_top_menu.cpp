@@ -202,7 +202,35 @@ void drawImGuiTopMenu(Manager::GwPlot* plot, float gap, float overlayHeight, boo
 #endif
         }
         if(ImGui::MenuItem("Online file",nullptr,false,!plot->remoteCommand)) onlineFileDialogOpen=true;
+        if (!plot->remoteCommand) {
+            const std::vector<std::string> recent = plot->recentItems("recent-files");
+            if (!recent.empty()) {
+                ImGui::SeparatorText("Recent");
+                for (size_t i = 0; i < recent.size(); ++i) {
+                    const std::string &path = recent[i];
+                    std::string name = std::filesystem::path(path).filename().string();
+                    if (name.empty()) name = path;
+                    ImGui::PushID((int) i);
+                    if (ImGui::MenuItem(name.c_str())) execCommand(plot, "load " + path, redraw);
+                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("%s", path.c_str());
+                    ImGui::PopID();
+                }
+            }
+        }
         ImGui::EndMenu();
+        }
+        if (!plot->remoteCommand) {
+            const std::vector<std::string> places = plot->recentItems("recent-regions");
+            ImGui::BeginDisabled(places.empty());
+            if (ImGui::BeginMenu("Go to recent")) {
+                for (size_t i = 0; i < places.size(); ++i) {
+                    ImGui::PushID((int) i);
+                    if (ImGui::MenuItem(places[i].c_str())) execCommand(plot, "goto " + places[i], redraw);
+                    ImGui::PopID();
+                }
+                ImGui::EndMenu();
+            }
+            ImGui::EndDisabled();
         }
         bool hasFiles = !plot->bam_paths.empty() || !plot->tracks.empty() || !plot->variantTracks.empty() || (plot->remoteCommand && !plot->remoteTracks.empty());
         if (ImGui::MenuItem("Close file", nullptr, false, hasFiles)) {
@@ -428,6 +456,52 @@ void drawImGuiTopMenu(Manager::GwPlot* plot, float gap, float overlayHeight, boo
                     plot->processed = false;
                 }
             }
+            ImGui::PopItemFlag();
+            ImGui::EndMenu();
+        }
+        ImGui::EndDisabled();
+        // Splice junctions for every alignment file: none, bars (the usual style) or sashimi arcs
+        ImGui::BeginDisabled(plot->bam_paths.empty() && !plot->remoteCommand);
+        if (ImGui::BeginMenu("Introns")) {
+            ImGui::PushItemFlag(ImGuiItemFlags_AutoClosePopups, false);
+            const int nBams = (int) plot->bam_paths.size();
+            int shown = 0, sashimi = 0;  // intron tracks, and how many are drawn as arcs
+            std::vector<bool> has(nBams, false);
+            for (const auto& t : plot->tracks) {
+                if (t.kind != HGW::FType::INTRON || t.bamIndex < 0 || t.bamIndex >= nBams || has[t.bamIndex]) continue;
+                has[t.bamIndex] = true;
+                ++shown;
+                sashimi += t.sashimi ? 1 : 0;
+            }
+            const bool local = !plot->remoteCommand;
+            const bool off = local && shown == 0;
+            const bool bars = local && shown == nBams && nBams > 0 && sashimi == 0;
+            const bool arcs = local && shown == nBams && nBams > 0 && sashimi == nBams;
+            std::vector<std::string> cmds;
+            if (ImGui::MenuItem("Off", nullptr, off) && !off) {
+                if (local) {
+                    for (int i = 0; i < nBams; ++i) if (has[i]) cmds.push_back("introns " + std::to_string(i));
+                } else {
+                    cmds.push_back("introns");
+                }
+            }
+            for (int style = 0; style < 2; ++style) {
+                const bool on = style == 0 ? bars : arcs;
+                const char* name = style == 0 ? "bars" : "sashimi";
+                if (ImGui::MenuItem(style == 0 ? "Bars" : "Sashimi", nullptr, on) && !on) {
+                    if (local) {
+                        for (int i = 0; i < nBams; ++i) cmds.push_back(std::string("introns ") + name + " " + std::to_string(i));
+                    } else {
+                        cmds.push_back(std::string("introns ") + name);
+                    }
+                }
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip(style == 0 ? "Junctions as bars, shaded by read support"
+                                                 : "Junctions as arcs labelled with read counts:\nforward strand above, reverse below");
+                }
+            }
+            for (const auto& c : cmds) execCommand(plot, c, redraw);
+            if (!cmds.empty()) plot->processed = false;
             ImGui::PopItemFlag();
             ImGui::EndMenu();
         }

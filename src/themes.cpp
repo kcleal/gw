@@ -15,6 +15,7 @@
 #include "menu.h"
 #include "themes.h"
 #include "glfw_keys.h"
+#include "parser.h"
 #include "defaultIni.hpp"
 #include "ankerl_unordered_dense.h"
 #include "gw_fonts.h"
@@ -1150,6 +1151,24 @@ namespace Themes {
         return outPath;
     }
 
+    Utils::RemoteSettings IniOptions::remoteSettingsFromIni() {
+        Utils::RemoteSettings s;
+        if (!myIni.has("remote")) return s;
+        auto &r = myIni["remote"];
+        auto get = [&](const char *k) { return r.has(k) ? r[k] : std::string(); };
+        s.ssh_key = Parse::tilde_to_home(get("ssh_key"));
+        s.ssh_known_hosts = Parse::tilde_to_home(get("ssh_known_hosts"));
+        s.aws_profile = get("aws_profile");
+        s.aws_region = get("aws_region");
+        s.gcs_project = get("gcs_project");
+        s.gcs_token_command = get("gcs_token_command");
+        return s;
+    }
+
+    void IniOptions::applyRemoteSettings(bool overwrite) {
+        Utils::applyRemoteSettings(remoteSettingsFromIni(), overwrite);
+    }
+
     bool IniOptions::readIni() {
 
         std::filesystem::path path;
@@ -1227,6 +1246,7 @@ namespace Themes {
         mINI::INIFile file(ini_path);
         file.read(myIni);
         getOptionsFromIni();
+        applyRemoteSettings(false);
         return true;
     }
 

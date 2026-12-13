@@ -102,6 +102,9 @@ static void execReadPopupCommand(Manager::GwPlot* plot,
         }
         execCommand(plot, cmd_str, redraw);
         plot->regionSelection = previousRegionSelection;
+        // a split-read jump that failed (e.g. a chromosome missing from the reference) loads no
+        // reads, so its highlight would wait for some later, unrelated reload
+        if (plot->processed) plot->pendingHighlightQname.clear();
     }
 
 // Magnifying glass icon (Find)
@@ -506,12 +509,289 @@ static std::vector<RowData> parseAnsiRows(const std::string& ansiText)
 // Info popup draw
 // ─────────────────────────────────────────────────────────────────────────────
 
+// ── Split-read view ─────────────────────────────────────────────────────────
+// A read with an SA tag: one row per alignment, in the order the pieces occur along the read.
+// Clicking a row goes to that alignment.
+struct SplitPiece {
+    std::string chrom;
+    long long pos{0};     // 1-based leftmost reference position
+    int refLen{0};
+    int qs{0}, qe{0};     // query interval, in the read's original orientation
+    int mapq{0};
+    int readLen{0};       // the whole read, clips included
+    bool rev{false};
+    bool clicked{false};  // the alignment the popup was opened on
+};
+
+static bool cigarSpan(const std::string& cigar, int& lead, int& aligned, int& total, int& refLen) {
+    lead = aligned = total = refLen = 0;
+    long n = 0;
+    bool seenAligned = false;
+    for (char c : cigar) {
+        if (std::isdigit((unsigned char)c)) { n = n * 10 + (c - '0'); continue; }
+        switch (c) {
+            case 'M': case '=': case 'X': aligned += n; total += n; refLen += n; seenAligned = true; break;
+            case 'I': aligned += n; total += n; break;
+            case 'D': case 'N': refLen += n; break;
+            case 'S': case 'H': total += n; if (!seenAligned) lead += n; break;
+            case 'P': break;
+            default: return false;
+        }
+        n = 0;
+    }
+    return total > 0 && aligned > 0;
+}
+
+static bool makePiece(const std::string& chrom, long long pos, bool rev, const std::string& cigar, int mapq, SplitPiece& out) {
+    int lead, aligned, total, refLen;
+    if (!cigarSpan(cigar, lead, aligned, total, refLen)) return false;
+    out.chrom = chrom;
+    out.pos = pos;
+    out.rev = rev;
+    out.mapq = mapq;
+    out.refLen = refLen;
+    out.readLen = total;
+    out.qs = rev ? total - (lead + aligned) : lead;
+    out.qe = out.qs + aligned;
+    return true;
+}
+
+// The clicked alignment and its SA pieces, read from the popup's SAM line; empty if no SA tag
+static std::vector<SplitPiece> splitPieces(const std::string& sam, int& readLen) {
+    std::vector<SplitPiece> pieces;
+    std::vector<std::string> f;
+    size_t start = 0;
+    const std::string line = sam.substr(0, sam.find('\n'));
+    while (start <= line.size()) {
+        size_t tab = line.find('\t', start);
+        if (tab == std::string::npos) tab = line.size();
+        f.push_back(line.substr(start, tab - start));
+        start = tab + 1;
+    }
+    if (f.size() < 12) return pieces;
+    std::string sa;
+    for (size_t i = 11; i < f.size(); ++i) {
+        if (f[i].rfind("SA:Z:", 0) == 0) { sa = f[i].substr(5); break; }
+    }
+    if (sa.empty()) return pieces;
+    try {
+        SplitPiece self;
+        if (!makePiece(f[2], std::stoll(f[3]), (std::stoi(f[1]) & 16) != 0, f[5], std::stoi(f[4]), self)) return {};
+        self.clicked = true;
+        pieces.push_back(self);
+    } catch (...) { return {}; }
+    size_t p = 0;
+    while (p < sa.size()) {
+        size_t semi = sa.find(';', p);
+        if (semi == std::string::npos) semi = sa.size();
+        const std::string entry = sa.substr(p, semi - p);
+        p = semi + 1;
+        std::vector<std::string> e;
+        size_t q = 0;
+        while (q <= entry.size()) {
+            size_t comma = entry.find(',', q);
+            if (comma == std::string::npos) comma = entry.size();
+            e.push_back(entry.substr(q, comma - q));
+            q = comma + 1;
+        }
+        if (e.size() < 5) continue;
+        SplitPiece piece;
+        try {
+            if (makePiece(e[0], std::stoll(e[1]), e[2] == "-", e[3], std::stoi(e[4]), piece)) pieces.push_back(piece);
+        } catch (...) {}
+    }
+    readLen = 0;
+    for (const auto& piece : pieces) readLen = std::max(readLen, std::max(piece.readLen, piece.qe));
+    std::sort(pieces.begin(), pieces.end(), [](const SplitPiece& a, const SplitPiece& b) { return a.qs < b.qs; });
+    return pieces;
+}
+
+// "chr1:1,234,567"
+static std::string splitLocus(const SplitPiece& pc) {
+    std::string n = std::to_string(pc.pos);
+    for (int i = (int) n.size() - 3; i > 0; i -= 3) n.insert((size_t) i, ",");
+    return pc.chrom + ":" + n;
+}
+
+static float splitRowHeight() { return ImGui::GetTextLineHeight() + 6.0f; }
+
+// Height the split-read view takes for 'n' alignments
+static float splitMapHeight(size_t n) {
+    return ImGui::GetTextLineHeight() + 6.0f + (float) n * splitRowHeight() + 4.0f;
+}
+
+// One row per alignment, top to bottom in the order of the read (5' to 3' as sequenced): its
+// location on the left, and on the right where it lies along the read, pointing the way it maps.
+// Returns a 'goto' command when a row was clicked
+static std::string drawSplitMap(const std::vector<SplitPiece>& pieces, int readLen, float width) {
+    std::string cmd;
+    if (pieces.size() < 2 || readLen <= 0) return cmd;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const float lineH = ImGui::GetTextLineHeight();
+    const float rowH = splitRowHeight();
+    const ImU32 textCol = ImGui::GetColorU32(ImGuiCol_Text);
+    const ImU32 dimCol = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+    const ImU32 accent = ImGui::GetColorU32(ImGuiCol_CheckMark);
+    const ImU32 barCol = ImGui::GetColorU32(ImGuiCol_CheckMark, 0.45f);  // the clicked one is full strength
+    const ImU32 barHov = ImGui::GetColorU32(ImGuiCol_CheckMark, 0.7f);
+    const ImU32 trackCol = ImGui::GetColorU32(ImGuiCol_Separator);
+    const ImU32 rowHov = ImGui::GetColorU32(ImGuiCol_HeaderHovered);
+
+    // Columns: locus | mapq | diagram
+    float locW = ImGui::CalcTextSize("Location").x, mqW = ImGui::CalcTextSize("q60").x;
+    std::vector<std::string> loci;
+    for (const auto& pc : pieces) {
+        loci.push_back(splitLocus(pc));
+        locW = std::max(locW, ImGui::CalcTextSize(loci.back().c_str()).x);
+        mqW = std::max(mqW, ImGui::CalcTextSize(("q" + std::to_string(pc.mapq)).c_str()).x);
+    }
+    const float pad = 4.0f, gap = 12.0f, tipW = 6.0f;
+    const float locX = origin.x + pad;
+    const float mqX = locX + locW + gap;
+    const float left = mqX + mqW + gap + tipW;      // room for a tip pointing left
+    const float right = origin.x + width - pad - tipW;
+    const float scale = std::max(0.0f, right - left) / (float) readLen;
+
+    char head[96];
+    std::snprintf(head, sizeof(head), "Read order, %d bp", readLen);
+    dl->AddText(ImVec2(locX, origin.y + 2.0f), dimCol, "Location");
+    dl->AddText(ImVec2(left - tipW, origin.y + 2.0f), dimCol, head);
+
+    float y = origin.y + lineH + 6.0f;
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    const bool hoveredWin = ImGui::IsWindowHovered();
+    for (size_t i = 0; i < pieces.size(); ++i) {
+        const SplitPiece& pc = pieces[i];
+        const float yTop = y, yBot = y + rowH, mid = (yTop + yBot) * 0.5f;
+        const bool hov = hoveredWin && mouse.x >= origin.x && mouse.x <= origin.x + width && mouse.y >= yTop && mouse.y < yBot;
+        if (hov) dl->AddRectFilled(ImVec2(origin.x, yTop), ImVec2(origin.x + width, yBot), rowHov, 3.0f);
+
+        const float ty = yTop + (rowH - lineH) * 0.5f;
+        dl->AddText(ImVec2(locX, ty), pc.clicked ? accent : textCol, loci[i].c_str());
+        const std::string mq = "q" + std::to_string(pc.mapq);
+        dl->AddText(ImVec2(mqX + mqW - ImGui::CalcTextSize(mq.c_str()).x, ty), dimCol, mq.c_str());
+
+        // the read, then this alignment's part of it; the tip sits outside the bar so it always shows
+        dl->AddLine(ImVec2(left, mid), ImVec2(right, mid), trackCol, 1.0f);
+        const float x0 = left + (float) pc.qs * scale;
+        const float x1 = std::max(x0 + 3.0f, left + (float) pc.qe * scale);
+        const float h = std::max(4.0f, (rowH - 6.0f) * 0.5f);
+        ImVec2 poly[5];
+        if (pc.rev) {
+            poly[0] = ImVec2(x0 - tipW, mid); poly[1] = ImVec2(x0, mid - h); poly[2] = ImVec2(x1, mid - h);
+            poly[3] = ImVec2(x1, mid + h); poly[4] = ImVec2(x0, mid + h);
+        } else {
+            poly[0] = ImVec2(x0, mid - h); poly[1] = ImVec2(x1, mid - h); poly[2] = ImVec2(x1 + tipW, mid);
+            poly[3] = ImVec2(x1, mid + h); poly[4] = ImVec2(x0, mid + h);
+        }
+        dl->AddConvexPolyFilled(poly, 5, pc.clicked ? accent : (hov ? barHov : barCol));
+
+        if (hov) {
+            ImGui::SetTooltip("Read bases %d-%d, %s:%lld-%lld (%c strand)%s\nClick to go there", pc.qs + 1, pc.qe,
+                              pc.chrom.c_str(), pc.pos, pc.pos + std::max(1, pc.refLen) - 1, pc.rev ? '-' : '+',
+                              pc.clicked ? "\nThe alignment you clicked" : "");
+            if (ImGui::IsMouseClicked(0)) {
+                const long long padBp = std::max(50LL, (long long) pc.refLen / 5);
+                cmd = "goto " + pc.chrom + ":" + std::to_string(std::max(1LL, pc.pos - padBp)) + "-"
+                    + std::to_string(pc.pos + pc.refLen + padBp);
+            }
+        }
+        y += rowH;
+    }
+    ImGui::Dummy(ImVec2(width, splitMapHeight(pieces.size())));
+    return cmd;
+}
+
+static ImU32 baseColour(char b, const Themes::BaseTheme& t) {
+    auto conv = [](const SkPaint& p) {
+        const SkColor c = p.getColor();
+        return IM_COL32(SkColorGetR(c), SkColorGetG(c), SkColorGetB(c), 255);
+    };
+    switch (b) {
+        case 'A': return conv(t.fcA);
+        case 'C': return conv(t.fcC);
+        case 'G': return conv(t.fcG);
+        case 'T': return conv(t.fcT);
+        default:  return conv(t.fcN);
+    }
+}
+
+// Every loaded read's insertion at the clicked site, stacked and left-aligned, longest first
+static float insPileHeight(const Manager::GwPlot::ReadPopup& rp, float lineH) {
+    if (rp.insPile.empty()) return 0.0f;
+    const int shown = std::min<int>((int) rp.insPile.size(), 12);
+    return ImGui::GetFrameHeightWithSpacing() + shown * lineH + ImGui::GetStyle().ScrollbarSize + 8.0f;
+}
+
+static void drawInsertionPile(const Manager::GwPlot::ReadPopup& rp, ImFont* mono, const Themes::BaseTheme& theme) {
+    if (rp.insPile.empty()) return;
+    size_t minLen = SIZE_MAX, maxLen = 0;
+    for (const auto& r : rp.insPile) { minLen = std::min(minLen, r.seq.size()); maxLen = std::max(maxLen, r.seq.size()); }
+    char head[160];
+    if (minLen == maxLen) {
+        std::snprintf(head, sizeof(head), "Insertions at %s: %d of %d reads, %zu bp###inspile", rp.insPileLocus.c_str(),
+                      (int) rp.insPile.size(), std::max(rp.insPileSpanning, (int) rp.insPile.size()), maxLen);
+    } else {
+        std::snprintf(head, sizeof(head), "Insertions at %s: %d of %d reads, %zu-%zu bp###inspile", rp.insPileLocus.c_str(),
+                      (int) rp.insPile.size(), std::max(rp.insPileSpanning, (int) rp.insPile.size()), minLen, maxLen);
+    }
+    if (!ImGui::CollapsingHeader(head, ImGuiTreeNodeFlags_DefaultOpen)) return;
+    ImGui::PushFont(mono);
+    const float lineH = ImGui::GetTextLineHeight() + 2.0f;
+    const float charW = ImGui::CalcTextSize("NNNNNNNNNN").x / 10.0f;
+    const int shown = std::min<int>((int) rp.insPile.size(), 12);
+    const float lenColW = ImGui::CalcTextSize("00000 bp  ").x;
+    const float contentW = lenColW + (float) std::min<size_t>(maxLen, 5000) * charW + 8.0f;
+    ImGui::SetNextWindowContentSize(ImVec2(contentW, (float) rp.insPile.size() * lineH));
+    ImGui::BeginChild("##inspilechild", ImVec2(0, shown * lineH + ImGui::GetStyle().ScrollbarSize + 4.0f),
+                      ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar | ImGuiWindowFlags_NoNav);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImU32 dim = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+    const ImU32 accent = ImGui::GetColorU32(ImGuiCol_CheckMark);
+    const float scrollX = ImGui::GetScrollX();
+    const float winW = ImGui::GetWindowWidth();
+    ImGuiListClipper clipper;
+    clipper.Begin((int) rp.insPile.size(), lineH);
+    while (clipper.Step()) {
+        for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+            const auto& row = rp.insPile[i];
+            const ImVec2 c = ImGui::GetCursorScreenPos();
+            char len[24];
+            std::snprintf(len, sizeof(len), "%5zu bp", row.seq.size());
+            dl->AddText(ImVec2(c.x, c.y + 1.0f), row.clicked ? accent : dim, len);
+            // only the bases that are on screen
+            const int first = std::max(0, (int)((scrollX - lenColW) / charW));
+            const int last = std::min((int) std::min<size_t>(row.seq.size(), 5000), first + (int)(winW / charW) + 2);
+            char b[2] = {0, 0};
+            for (int k = first; k < last; ++k) {
+                b[0] = row.seq[k];
+                dl->AddText(ImVec2(c.x + lenColW + (float) k * charW, c.y + 1.0f), baseColour(row.seq[k], theme), b);
+            }
+            ImGui::Dummy(ImVec2(contentW, lineH));
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+                ImGui::SetTooltip("%s (%c)%s", row.qname.c_str(), row.rev ? '-' : '+', row.clicked ? "\nthe clicked read" : "");
+            }
+        }
+    }
+    clipper.End();
+    ImGui::EndChild();
+    ImGui::PopFont();
+}
+
 void drawImGuiInfoPopup(Manager::GwPlot* plot) {
     popupTheme = &plot->opts.theme;
         if (plot->readPopups.empty()) return;
 
         // Per-popup row cache keyed on popup UID.
         static std::unordered_map<int, std::vector<RowData>> rowCache;
+        if (rowCache.size() > plot->readPopups.size()) {  // popups closed elsewhere, e.g. by de-selecting the read
+            for (auto it = rowCache.begin(); it != rowCache.end();) {
+                const bool open = std::any_of(plot->readPopups.begin(), plot->readPopups.end(),
+                                              [&](const Manager::GwPlot::ReadPopup& p) { return p.uid == it->first; });
+                it = open ? std::next(it) : rowCache.erase(it);
+            }
+        }
 
         auto& style = ImGui::GetStyle();
         float ms    = std::max(plot->monitorScale, 1.0f);
@@ -568,7 +848,15 @@ void drawImGuiInfoPopup(Manager::GwPlot* plot) {
                        + style.ScrollbarSize
                        + style.WindowPadding.x * 2
                        + style.CellPadding.x * 2 + 2;
-            float winH = titleH + style.WindowPadding.y * 2 + tableH;
+            int splitReadLen = 0;
+            const std::vector<SplitPiece> split = splitPieces(rp.sam, splitReadLen);
+            const float splitH = split.size() >= 2 ? splitMapHeight(split.size()) + style.ItemSpacing.y : 0.0f;
+            float winH = titleH + style.WindowPadding.y * 2 + tableH + splitH;
+            if (!rp.insPile.empty()) {
+                ImGui::PushFont(seqFont);
+                winH += insPileHeight(rp, ImGui::GetTextLineHeight() + 2.0f) + style.ItemSpacing.y;
+                ImGui::PopFont();
+            }
 
             // ── Position: right-flush with screen, top at first alignment track ──
             // Cascade multiple popups so they do not stack at the same position.
@@ -640,6 +928,18 @@ void drawImGuiInfoPopup(Manager::GwPlot* plot) {
 
                 if (drawTitleIconButton("Copy as SAM", 1, drawClipboardIcon) && !rp.sam.empty()) {
                     ImGui::SetClipboardText(rp.sam.c_str());
+                }
+            }
+
+            if (split.size() >= 2) {
+                const std::string go = drawSplitMap(split, splitReadLen, ImGui::GetContentRegionAvail().x);
+                if (!go.empty()) {
+                    if (plot->remoteCommand) {
+                        plot->remoteCommand(go);
+                    } else {
+                        plot->pendingHighlightQname = rp.qname;  // marked again in the region it opens
+                        pendingAction = PendingReadPopupAction{rp, go};
+                    }
                 }
             }
 
@@ -782,6 +1082,7 @@ void drawImGuiInfoPopup(Manager::GwPlot* plot) {
                 }
                 ImGui::EndTable();
             }
+            drawInsertionPile(rp, seqFont, plot->opts.theme);
 
             ImGui::End();
 

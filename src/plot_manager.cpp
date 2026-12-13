@@ -1,5 +1,6 @@
 #include "include/core/SkPathBuilder.h"
 #include "online/online_files.h"
+#include "online/downloads.h"
 
 #include <algorithm>
 #include <iomanip>
@@ -123,12 +124,28 @@ namespace Manager {
 
     std::mutex g_mutex;
 
+    // A .2bit genome is replaced by an indexed FASTA converted from it once into the GW downloads
+    // folder, so everything that reads the reference (including CRAM decoding) sees a FASTA
+    bool resolveTwoBitReference(std::string &reference, const std::string &iniPath) {
+        std::string lower = reference;
+        std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return (char) std::tolower(c); });
+        if (!Utils::endsWith(lower, ".2bit")) return true;
+        const std::string dir = iniPath.empty() ? (std::filesystem::temp_directory_path() / "gw_downloads").string()
+                                                : Online::downloadDirectory(iniPath);
+        std::string err;
+        const std::string fasta = HGW::twoBitAsFasta(reference, dir, err);
+        if (fasta.empty()) {
+            std::cerr << "Error: " << err << std::endl;
+            return false;
+        }
+        reference = fasta;
+        return true;
+    }
+
 #ifndef __EMSCRIPTEN__  // the browser build mounts remote references instead
     // Load a FASTA index, suppressing htslib's stderr chatter for remote URLs.
     static faidx_t* fai_load_quiet(const char* path) {
-        bool isRemote = (strncmp(path, "http://", 7) == 0 ||
-                         strncmp(path, "https://", 8) == 0 ||
-                         strncmp(path, "ftp://", 6) == 0);
+        bool isRemote = Utils::isRemote(path);
         int old_stderr = -1;
         if (isRemote) {
             fflush(stderr);
@@ -211,7 +228,10 @@ namespace Manager {
                 }
             }
 #else
-            fai = fai_load_quiet(reference.c_str());
+            if (resolveTwoBitReference(reference, opts.ini_path)) {
+                this->reference = reference;  // the converted FASTA, for everything that reads the reference
+                fai = fai_load_quiet(reference.c_str());
+            }
             if (fai == nullptr) {
                 std::cerr << "Error: reference genome could not be opened " << reference << std::endl;
                 std::exit(-1);
@@ -227,7 +247,7 @@ namespace Manager {
             std::vector<std::string> track_paths_temp = Utils::split(opts.myIni["tracks"][opts.genome_tag], ',');
             tracks.reserve(track_paths.size() + track_paths_temp.size());
             for (const auto &trk_item: track_paths_temp) {
-                if (!Utils::is_file_exist(trk_item)) {
+                if (!Utils::isRemote(trk_item) && !Utils::is_file_exist(trk_item)) {
                     if (terminalOutput) {
                         std::cerr << "Warning: track file does not exists - " << trk_item << std::endl;
                     }
@@ -237,7 +257,7 @@ namespace Manager {
                     tracks.back().track_label_parser_rules = opts.track_label_parser_rules;
                     tracks.back().open(trk_item, true);
                     tracks.back().variant_distance = &opts.variant_distance;
-                    tracks.back().setPaint((tracks.back().kind == HGW::FType::BIGWIG) ? opts.theme.fcBigWig : opts.theme.fcTrack);
+                    tracks.back().setPaint(tracks.back().isSignal() ? opts.theme.fcBigWig : opts.theme.fcTrack);
                 }
             }
             if (opts.myIni["tracks"].has(opts.genome_tag + "_ideogram")) {
@@ -252,7 +272,7 @@ namespace Manager {
             tracks.back().track_label_parser_rules = opts.track_label_parser_rules;
             tracks.back().open(tp, true);
             tracks.back().variant_distance = &opts.variant_distance;
-            tracks.back().setPaint((tracks.back().kind == HGW::FType::BIGWIG) ? opts.theme.fcBigWig : opts.theme.fcTrack);
+            tracks.back().setPaint(tracks.back().isSignal() ? opts.theme.fcBigWig : opts.theme.fcTrack);
         }
         samMaxY = 0;
         yScaling = 0;
@@ -1275,7 +1295,7 @@ namespace Manager {
                 std::cerr << "Warning: could not mount remote genome, continuing without reference" << std::endl;
             }
 #else
-            fai = fai_load_quiet(reference.c_str());
+            fai = resolveTwoBitReference(reference, opts.ini_path) ? fai_load_quiet(reference.c_str()) : nullptr;
             if (fai == nullptr) {
                 std::cerr << "Error: reference genome could not be opened " << reference << std::endl;
                 std::exit(-1);
@@ -1309,7 +1329,7 @@ namespace Manager {
             if (Utils::startsWith(item.first, "ideogram") || Utils::startsWith(item.first, "genome")) {
                 continue;
             }
-            bool maybe_online = (Utils::startsWith(item.second, "http") || Utils::startsWith(item.second, "ftp"));
+            bool maybe_online = Utils::isRemote(item.second);
             if (!maybe_online && !std::filesystem::exists(item.second)) {
                 std::cerr << item.first << " data file does not exists: " << item.second << std::endl;
                 continue;
@@ -1321,7 +1341,7 @@ namespace Manager {
                 tracks.emplace_back(HGW::GwTrack());
                 tracks.back().track_label_parser_rules = opts.track_label_parser_rules;
                 tracks.back().open(item.second, true);
-                tracks.back().setPaint((tracks.back().kind == HGW::FType::BIGWIG) ? opts.theme.fcBigWig : opts.theme.fcTrack);
+                tracks.back().setPaint(tracks.back().isSignal() ? opts.theme.fcBigWig : opts.theme.fcTrack);
                 tracks.back().variant_distance = &opts.variant_distance;
                 trackKeys.push_back(item.first);
             } else if (Utils::startsWith(item.first, "region")) {
@@ -2085,6 +2105,11 @@ namespace Manager {
                 idx += 1;
             }
         }
+        if (!pendingHighlightQname.empty()) {
+            target_qname = pendingHighlightQname;
+            pendingHighlightQname.clear();
+            highlightQname();
+        }
     }
 
     bool GwPlot::bamHidden(int bamIdx) const {
@@ -2562,7 +2587,223 @@ namespace Manager {
         rasterCanvas->drawPaint(opts.theme.bgPaint);
     }
 
+    void GwPlot::rememberRecent(const std::string &section, const std::string &value) {
+        // Only for people at the window: scripts and image runs leave .gw.ini alone
+        if (value.empty() || window == nullptr || remoteCommand || opts.ini_path.empty()) return;
+        std::vector<std::string> items = recentItems(section);
+        items.erase(std::remove(items.begin(), items.end(), value), items.end());
+        items.insert(items.begin(), value);
+        if (items.size() > 12) items.resize(12);
+        auto &saved = opts.myIni[section];
+        saved.clear();
+        for (size_t i = 0; i < items.size(); ++i) saved[std::to_string(i)] = items[i];
+        opts.saveSettings();
+    }
+
+    std::vector<std::string> GwPlot::recentItems(const std::string &section) const {
+        std::vector<std::string> items;
+        if (!opts.myIni.has(section)) return items;
+        const auto &saved = opts.myIni.get(section);
+        for (int i = 0; i < 12; ++i) {
+            const std::string key = std::to_string(i);
+            if (saved.has(key) && !saved.get(key).empty()) items.push_back(saved.get(key));
+        }
+        return items;
+    }
+
+    // Gene and transcript names from an indexed GFF3/GTF, or names (column 4) from an indexed BED
+    static void scanFeatureNames(const std::string &path, HGW::FType kind, std::vector<FeatureName> &out) {
+        htsFile *fp = hts_open(path.c_str(), "r");
+        if (!fp) return;
+        kstring_t str = {0, 0, nullptr};
+        auto attr = [](const std::string &attrs, const char *key, bool gtf) -> std::string {
+            const std::string k = gtf ? std::string(key) + " \"" : std::string(key) + "=";
+            size_t p = 0;
+            while ((p = attrs.find(k, p)) != std::string::npos) {
+                if (p == 0 || attrs[p - 1] == ';' || attrs[p - 1] == ' ') break;
+                p += 1;
+            }
+            if (p == std::string::npos) return "";
+            p += k.size();
+            const size_t e = attrs.find(gtf ? '"' : ';', p);
+            return attrs.substr(p, e == std::string::npos ? std::string::npos : e - p);
+        };
+        const bool gtf = kind == HGW::GTF_IDX;
+        size_t lines = 0;
+        while (hts_getline(fp, '\n', &str) >= 0 && ++lines < 20000000) {
+            if (str.l == 0 || str.s[0] == '#') continue;
+            std::string line(str.s, str.l);
+            std::vector<std::string> f = Utils::split(line, '\t');
+            if (kind == HGW::BED_IDX) {
+                if (f.size() < 4 || f[3].empty()) continue;
+                try { out.push_back({f[3], f[0], std::stoi(f[1]), std::stoi(f[2])}); } catch (...) {}
+                continue;
+            }
+            if (f.size() < 9 || (f[2] != "gene" && f[2] != "transcript" && f[2] != "mRNA")) continue;
+            int s = 0, e = 0;
+            try { s = std::stoi(f[3]) - 1; e = std::stoi(f[4]); } catch (...) { continue; }
+            // the gene's name and its ids; a transcript adds its own ids
+            const bool isGene = f[2] == "gene";
+            std::vector<std::string> keys = {"gene_name", "Name"};
+            if (isGene) keys.push_back("gene_id");
+            else { keys.push_back("transcript_id"); keys.push_back("transcript_name"); }
+            for (const auto &key : keys) {
+                std::string v = attr(f[8], key.c_str(), gtf);
+                if (!gtf && v.rfind("gene:", 0) == 0) v = v.substr(5);
+                if (!v.empty()) out.push_back({v, f[0], s, e});
+            }
+        }
+        free(str.s);
+        hts_close(fp);
+    }
+
+    // Sorted by name, one entry per name and chromosome spanning all of its records
+    static void finishFeatureNames(std::vector<FeatureName> &v) {
+        std::sort(v.begin(), v.end(), [](const FeatureName &a, const FeatureName &b) {
+            const int c = strcasecmp(a.name.c_str(), b.name.c_str());
+            return c != 0 ? c < 0 : a.chrom < b.chrom;
+        });
+        std::vector<FeatureName> merged;
+        merged.reserve(v.size());
+        for (auto &f : v) {
+            if (!merged.empty() && merged.back().name == f.name && merged.back().chrom == f.chrom) {
+                merged.back().start = std::min(merged.back().start, f.start);
+                merged.back().end = std::max(merged.back().end, f.end);
+            } else {
+                merged.push_back(std::move(f));
+            }
+        }
+        v.swap(merged);
+    }
+
+    void GwPlot::updateFeatureNames() {
+        std::string key;
+        for (const auto &t : tracks) key += t.path + "|";
+        if (featureNamesJob.valid() &&
+            featureNamesJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            featureNames = featureNamesJob.get();
+        }
+        if (key == featureNamesKey) return;
+        featureNamesKey = key;
+        // In-memory tracks are read here, files with an index are scanned in the background
+        auto names = std::make_shared<std::vector<FeatureName>>();
+        std::vector<std::pair<std::string, HGW::FType>> files;
+        for (auto &t : tracks) {
+            if (t.kind == HGW::GFF3_IDX || t.kind == HGW::GTF_IDX || t.kind == HGW::BED_IDX) {
+                files.emplace_back(t.path, t.kind);
+            } else if (t.kind == HGW::BED_NOI || t.kind == HGW::GFF3_NOI || t.kind == HGW::GTF_NOI || t.kind == HGW::BEDPE) {
+                for (auto &kv : t.allBlocks) {
+                    for (const auto &b : kv.second.data) {
+                        if (!b.name.empty()) names->push_back({b.name, b.chrom, b.start, b.end});
+                    }
+                }
+            }
+        }
+#ifdef __EMSCRIPTEN__
+        files.clear();  // no background threads in the browser build
+#endif
+        featureNamesJob = std::async(files.empty() ? std::launch::deferred : std::launch::async,
+                                     [names, files]() {
+            for (const auto &f : files) scanFeatureNames(f.first, f.second, *names);
+            finishFeatureNames(*names);
+            return names;
+        });
+        if (files.empty()) featureNames = featureNamesJob.get();
+    }
+
+    void GwPlot::waitForFeatureNames() {
+        updateFeatureNames();
+        if (featureNamesJob.valid()) featureNames = featureNamesJob.get();
+    }
+
+    const FeatureName* GwPlot::findFeatureName(const std::string &name) const {
+        if (!featureNames || name.empty()) return nullptr;
+        const auto &v = *featureNames;
+        auto it = std::lower_bound(v.begin(), v.end(), name, [](const FeatureName &a, const std::string &n) {
+            return strcasecmp(a.name.c_str(), n.c_str()) < 0;
+        });
+        const FeatureName *found = nullptr;
+        for (; it != v.end() && strcasecmp(it->name.c_str(), name.c_str()) == 0; ++it) {
+            if (it->name == name) return &*it;  // exact case first
+            if (!found) found = &*it;
+        }
+        return found;
+    }
+
+    std::vector<const FeatureName*> GwPlot::featureNamesStartingWith(const std::string &prefix, size_t max) const {
+        std::vector<const FeatureName*> out;
+        if (!featureNames || prefix.empty()) return out;
+        const auto &v = *featureNames;
+        auto it = std::lower_bound(v.begin(), v.end(), prefix, [](const FeatureName &a, const std::string &n) {
+            return strcasecmp(a.name.c_str(), n.c_str()) < 0;
+        });
+        for (; it != v.end() && out.size() < max; ++it) {
+            if (strncasecmp(it->name.c_str(), prefix.c_str(), prefix.size()) != 0) break;
+            if (!out.empty() && out.back()->name == it->name) continue;  // one row per name
+            out.push_back(&*it);
+        }
+        return out;
+    }
+
+    void GwPlot::syncLinkedRegions() {
+        auto snapshot = [&]() {
+            syncSnapshot.clear();
+            for (const auto &r : regions) {
+                Utils::Region s;
+                s.chrom = r.chrom;
+                s.start = r.start;
+                s.end = r.end;
+                syncSnapshot.push_back(s);
+            }
+        };
+        if (!opts.sync_regions || regions.size() < 2 || syncSnapshot.size() != regions.size()) {
+            snapshot();
+            return;
+        }
+        int changed = -1;
+        for (int i = 0; i < (int) regions.size(); ++i) {
+            const auto &r = regions[i], &s = syncSnapshot[i];
+            if (r.chrom != s.chrom) { snapshot(); return; }  // a jump elsewhere is not a pan
+            if (r.start != s.start || r.end != s.end) {
+                if (changed >= 0) { snapshot(); return; }  // more than one moved: nothing to follow
+                changed = i;
+            }
+        }
+        if (changed < 0) return;
+        const auto &moved = regions[changed], &before = syncSnapshot[changed];
+        const double oldW = std::max(1, before.end - before.start), newW = std::max(1, moved.end - moved.start);
+        const double ratio = newW / oldW;
+        const double shift = ((double) moved.start + moved.end - before.start - before.end) * 0.5;  // same distance in bp
+        const bool zoomed = (moved.end - moved.start) != (before.end - before.start);
+        for (int i = 0; i < (int) regions.size(); ++i) {
+            if (i == changed) continue;
+            Utils::Region &r = regions[i];
+            const double centre = (r.start + r.end) * 0.5 + shift;
+            const double w = std::max(1.0, (r.end - r.start) * ratio);
+            const int oldStart = r.start;
+            r.start = std::max(0, (int) std::lround(centre - w * 0.5));
+            r.end = std::max(r.start + 1, (int) std::lround(r.start + w));
+            if (r.start == oldStart && !zoomed) continue;
+            fetchRefSeq(r);
+            r.featuresInView.clear();
+            for (auto &cl : collections) {
+                if (cl.regionIdx != i) continue;
+                cl.region = &regions[i];
+                cl.resetDrawState();
+                if (processed && !zoomed && cl.regionLen < opts.low_memory && visibleBams() > 0) {
+                    HGW::appendReadsAndCoverage(cl, bams[cl.bamIdx], headers[cl.bamIdx], indexes[cl.bamIdx], opts,
+                                                (bool) opts.max_coverage, r.start < oldStart, &samMaxY, filters, pool, r);
+                } else {
+                    processed = false;  // reloaded in full
+                }
+            }
+        }
+        imageCacheQueue.clear();
+        snapshot();
+    }
+
     void GwPlot::drawScreen(bool force_buffered_reads) {
+        syncLinkedRegions();
         // Every alignment redraw can reflect visual edits (including track drags).
         // Preserve the alignment frame queue used for partial redraws, but retire
         // all generated variant images so the next tiled view uses current settings.
@@ -2669,6 +2910,7 @@ namespace Manager {
     }
 
     void GwPlot::drawScreenNoBuffer() {
+        syncLinkedRegions();
         if (!variantTracks.empty()) imageCache.clear();
         //        std::chrono::high_resolution_clock::time_point initial = std::chrono::high_resolution_clock::now();
         frameId += 1;
@@ -3025,7 +3267,7 @@ namespace Manager {
             processed = false;
             imageCache.clear();
             imageCacheQueue.clear();
-            for (auto &t : tracks) { t.setPaint(t.kind == HGW::FType::BIGWIG ? opts.theme.fcBigWig : opts.theme.fcTrack); }
+            for (auto &t : tracks) { t.setPaint(t.isSignal() ? opts.theme.fcBigWig : opts.theme.fcTrack); }
         }
 
         redraw_before = redraw;

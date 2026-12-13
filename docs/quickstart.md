@@ -31,8 +31,11 @@ Drag-and-drop files onto the window, or use **Main menu → Open file**:
 
 - **Local file** — a file browser for BAM/CRAM alignments, VCF/BCF variants and tracks
   (BED/GFF/GTF/bigBed/bigWig)
-- **Online file** — online genomes, data catalogues and a
-  [UCSC table search]({{ site.baseurl }}/guide/remote.html#ucsc-tables)
+- **Online file** — a file at a web address (BAM/CRAM, VCF/BCF, tracks or a FASTA reference)
+
+For annotation tracks, open **Main menu → Tracks**: pick the genome at the top, then tick tracks
+under UCSC-style headings such as *Genes and Gene Predictions* or *Repeats*
+([Browsing tracks]({{ site.baseurl }}/guide/remote.html#browsing-tracks)).
 
 Alignment files stack vertically; tracks appear below them.
 

@@ -245,6 +245,8 @@ void drawImGuiOpenDialog(Manager::GwPlot* plot,
             std::string trackPath = path;  // addTrack takes a non-const reference
             if (!plot->addTrack(trackPath, true, plot->opts.vcf_as_tracks, plot->opts.bed_as_tracks))
                 failedFiles.push_back(sel.filename().string());
+            else
+                plot->rememberRecent("recent-files", path);
         }
     };
     auto finishRouting = [&]() {
