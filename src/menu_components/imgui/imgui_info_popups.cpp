@@ -37,6 +37,155 @@ struct PopupTitleIconClip {
 
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Docked popup groups
+// ─────────────────────────────────────────────────────────────────────────────
+// Docked, every popup of one kind shares a window in the right-hand dock (see dockSlot). The
+// window shows one popup at a time and a drop-down picks among them; a new popup is shown as
+// it arrives. Undocked, each popup is a window of its own, as before.
+
+struct PopupItem { int uid; std::string label; };
+
+// Width of the right-hand dock in ImGui coordinates
+static float popupDockWidth(const Manager::GwPlot* plot) {
+    return (plot->fb_width - plot->drawingWidth()) / plot->monitorScale;
+}
+
+// The popup a docked group shows: a newly opened one, else the one picked, else the newest
+static int shownPopupUid(Manager::GwPlot* plot, int kind, const std::vector<PopupItem>& items) {
+    int newest = -1;
+    for (const auto& it : items) newest = std::max(newest, it.uid);
+    int& shown = plot->popupShown[kind];
+    if (newest > plot->popupNewest[kind]) {
+        shown = newest;
+        plot->popupNewest[kind] = newest;
+    }
+    if (std::none_of(items.begin(), items.end(), [&](const PopupItem& it) { return it.uid == shown; }))
+        shown = newest;
+    return shown;
+}
+
+static const char* popupGroupTitle(int kind) {
+    switch (kind) {
+        case Manager::GwPlot::PopupRead: return "Read info##dock_popup_read";
+        case Manager::GwPlot::PopupCoverage: return "Coverage##dock_popup_cov";
+        case Manager::GwPlot::PopupTrack: return "Track info##dock_popup_track";
+        case Manager::GwPlot::PopupSequence: return "Sequence##dock_popup_seq";
+        default: return "Amino acids##dock_popup_aa";
+    }
+}
+
+// Before Begin: a docked group fills its slot of the dock, and starts at the top when it
+// switches to another popup
+static void placeDockedPopup(Manager::GwPlot* plot, int kind, int shownUid) {
+    static int lastShown[Manager::GwPlot::PopupKindCount]{-1, -1, -1, -1, -1};
+    const float dockW = popupDockWidth(plot);
+    const DockSlotRect slot = dockSlot(plot, DockRead + kind);
+    ImGui::SetNextWindowPos(ImVec2(ImGui::GetIO().DisplaySize.x - dockW, slot.y), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(dockW, slot.h), ImGuiCond_Always);
+    if (lastShown[kind] != shownUid) ImGui::SetNextWindowScroll(ImVec2(0, 0));
+    lastShown[kind] = shownUid;
+}
+
+// Begin for an info popup, docked or floating
+static bool beginInfoPopup(Manager::GwPlot* plot, int kind, bool docked, const char* title,
+                           bool* open, ImGuiWindowFlags flags) {
+    if (!docked) return Themes::UI::begin(title, open, flags);
+    flags |= ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize;
+    flags &= ~(ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+    pushDockTitleColors();
+    const bool visible = Themes::UI::begin(title, open, flags);
+    ImGui::PopStyleColor(3);
+    ImGui::PopStyleVar(2);
+    plot->popupCollapsed[kind] = ImGui::IsWindowCollapsed();
+    return visible;
+}
+
+// After the title-bar icons: the dock toggle (in title-bar slot `slot`), and when docked the
+// resize handle and a row with the drop-down and Close all. Returns true for Close all.
+static bool drawPopupGroupControls(Manager::GwPlot* plot, int kind, bool docked, int slot,
+                                   const std::vector<PopupItem>& items, int shownUid) {
+    bool dockedNow = plot->popupDocked[kind];
+    drawDockTitleButton(dockedNow, slot);
+    plot->popupDocked[kind] = dockedNow;
+    if (!docked) return false;
+    drawDockResizeHandle(plot, popupDockWidth(plot));
+
+    // Newest first, numbered in the order they were opened
+    int shownIdx = 0;
+    for (int i = 0; i < (int)items.size(); ++i) if (items[i].uid == shownUid) shownIdx = i;
+    auto itemLabel = [&](int i) {
+        return std::to_string(i + 1) + "/" + std::to_string(items.size()) + "  " + items[i].label;
+    };
+    bool closeAll = false;
+    const char* closeAllLabel = "Close all";
+    const float closeAllW = items.size() > 1
+        ? ImGui::CalcTextSize(closeAllLabel).x + ImGui::GetStyle().FramePadding.x * 2 + ImGui::GetStyle().ItemSpacing.x
+        : 0.0f;
+    ImGui::SetNextItemWidth(std::max(60.0f, ImGui::GetContentRegionAvail().x - closeAllW));
+    const std::string preview = itemLabel(shownIdx);
+    ImGui::BeginDisabled(items.size() < 2);
+    if (ImGui::BeginCombo("##popup_pick", preview.c_str())) {
+        for (int i = (int)items.size() - 1; i >= 0; --i) {
+            ImGui::PushID(items[i].uid);
+            if (ImGui::Selectable(itemLabel(i).c_str(), items[i].uid == shownUid))
+                plot->popupShown[kind] = items[i].uid;
+            ImGui::PopID();
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::EndDisabled();
+    if (items.size() > 1) {
+        ImGui::SameLine();
+        if (ImGui::Button(closeAllLabel)) closeAll = true;
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
+            ImGui::SetTooltip("Close every popup in this window");
+    }
+    return closeAll;
+}
+
+// Height of the controls row drawPopupGroupControls adds to a docked window
+static float popupGroupControlsH() { return ImGui::GetFrameHeightWithSpacing(); }
+
+static std::string withCommas(long long v) {
+    std::string s = std::to_string(v < 0 ? -v : v), out;
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (i && (s.size() - i) % 3 == 0) out += ',';
+        out += s[i];
+    }
+    return v < 0 ? "-" + out : out;
+}
+
+// "qname  chr1:12,345" from the SAM text of a read popup
+static std::string readPopupLabel(const Manager::GwPlot::ReadPopup& rp) {
+    std::vector<std::string> f;
+    size_t p = 0;
+    while (f.size() < 4 && p <= rp.sam.size()) {
+        size_t t = rp.sam.find('\t', p);
+        if (t == std::string::npos) t = rp.sam.size();
+        f.push_back(rp.sam.substr(p, t - p));
+        p = t + 1;
+    }
+    std::string label = !rp.qname.empty() ? rp.qname : (f.empty() ? std::string() : f[0]);
+    if (f.size() >= 4) {
+        try { label += "  " + f[2] + ":" + withCommas(std::stoll(f[3])); } catch (...) {}
+    }
+    return label.empty() ? "Read" : label;
+}
+
+// "chr1:10,000-10,100" from the header line of a sequence popup
+static std::string seqPopupLabel(const Manager::GwPlot::SeqPopup& sp) {
+    size_t hdr = sp.ansi.find('>');
+    if (hdr == std::string::npos) return sp.kind == Manager::GwPlot::SeqPopup::AminoAcid ? "Amino acids" : "Sequence";
+    size_t eol = sp.ansi.find('\n', hdr);
+    std::string region = sp.ansi.substr(hdr + 1, eol == std::string::npos ? std::string::npos : eol - hdr - 1);
+    while (!region.empty() && (region.back() == '\r' || region.back() == ' ')) region.pop_back();
+    return region;
+}
+
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Helpers
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -811,6 +960,12 @@ void drawImGuiInfoPopup(Manager::GwPlot* plot) {
         };
         std::optional<PendingReadPopupAction> pendingAction;
 
+        const int kind = Manager::GwPlot::PopupRead;
+        const bool docked = plot->popupDocked[kind];
+        std::vector<PopupItem> items;
+        for (const auto& p : plot->readPopups) items.push_back({p.uid, readPopupLabel(p)});
+        const int shownUid = docked ? shownPopupUid(plot, kind, items) : -1;
+
         for (size_t popupIdx = 0; popupIdx < plot->readPopups.size(); ++popupIdx) {
             auto& rp = plot->readPopups[popupIdx];
             // Build row cache once per popup.
@@ -818,6 +973,7 @@ void drawImGuiInfoPopup(Manager::GwPlot* plot) {
                 rowCache[rp.uid] = parseAnsiRows(rp.ansi);
             auto& rows = rowCache[rp.uid];
             if (rows.empty()) { toRemove.push_back(rp.uid); continue; }
+            if (docked && rp.uid != shownUid) continue;
 
             // ── Per-popup column widths and window size ───────────────────────
             float labelColW = 0;
@@ -825,6 +981,10 @@ void drawImGuiInfoPopup(Manager::GwPlot* plot) {
                 float w = ImGui::CalcTextSize(row.label.c_str()).x
                         + style.FramePadding.x * 2 + 4;
                 if (w > labelColW) labelColW = w;
+            }
+            if (docked) {  // values take the width the dock leaves
+                valColW = std::max(120.0f, popupDockWidth(plot) - labelColW - style.ScrollbarSize
+                                           - style.WindowPadding.x * 2 - style.CellPadding.x * 4 - 2);
             }
             // Sequence rows wrap over up to seqMaxLines lines in the monospace font
             ImFont* seqFont = plot->monoFont ? plot->monoFont : ImGui::GetFont();
@@ -864,16 +1024,20 @@ void drawImGuiInfoPopup(Manager::GwPlot* plot) {
             float cascadeOffset = (float)popupIdx * 20.0f;
             float defX = std::max(0.0f, io.DisplaySize.x - winW - cascadeOffset);
             float defY = (plot->refSpace + plot->covY) / ms + cascadeOffset;
-            ImGui::SetNextWindowPos(ImVec2(defX, defY), ImGuiCond_Appearing);
-            ImGui::SetNextWindowSize(ImVec2(winW, winH), ImGuiCond_Appearing);
-            ImGui::SetNextWindowSizeConstraints(ImVec2(300, 100), ImVec2(FLT_MAX, FLT_MAX));
+            if (docked) {
+                placeDockedPopup(plot, kind, rp.uid);
+            } else {
+                ImGui::SetNextWindowPos(ImVec2(defX, defY), ImGuiCond_Appearing);
+                ImGui::SetNextWindowSize(ImVec2(winW, winH), ImGuiCond_Appearing);
+                ImGui::SetNextWindowSizeConstraints(ImVec2(300, 100), ImVec2(FLT_MAX, FLT_MAX));
+            }
 
             bool windowOpen = true;
             ImGuiWindowFlags flags = ImGuiWindowFlags_NoFocusOnAppearing
                                    | ImGuiWindowFlags_NoNav;
 
-            std::string winTitle = "Read info##readpopup" + std::to_string(rp.uid);
-            Themes::UI::begin(winTitle.c_str(), &windowOpen, flags);
+            std::string winTitle = docked ? popupGroupTitle(kind) : "Read info##readpopup" + std::to_string(rp.uid);
+            beginInfoPopup(plot, kind, docked, winTitle.c_str(), &windowOpen, flags);
             closeOnEscape(&windowOpen);
 
             // ── Read action buttons in title bar ──────────────────────────────
@@ -930,6 +1094,7 @@ void drawImGuiInfoPopup(Manager::GwPlot* plot) {
                     ImGui::SetClipboardText(rp.sam.c_str());
                 }
             }
+            const bool closeAll = drawPopupGroupControls(plot, kind, docked, 4, items, rp.uid);
 
             if (split.size() >= 2) {
                 const std::string go = drawSplitMap(split, splitReadLen, ImGui::GetContentRegionAvail().x);
@@ -1084,11 +1249,15 @@ void drawImGuiInfoPopup(Manager::GwPlot* plot) {
             }
             drawInsertionPile(rp, seqFont, plot->opts.theme);
 
+            if (docked) plot->popupDockWant[kind] = winH + popupGroupControlsH();
             ImGui::End();
 
             if (!windowOpen) {
                 toRemove.push_back(rp.uid);
                 rowCache.erase(rp.uid);
+            }
+            if (closeAll) {
+                for (const auto& it : items) { toRemove.push_back(it.uid); rowCache.erase(it.uid); }
             }
         }
 
@@ -1159,7 +1328,14 @@ void drawImGuiInfoPopup(Manager::GwPlot* plot) {
 
         std::vector<int> toRemove;
 
+        const int kind = Manager::GwPlot::PopupCoverage;
+        const bool docked = plot->popupDocked[kind];
+        std::vector<PopupItem> items;
+        for (const auto& p : plot->covPopups) items.push_back({p.uid, p.chromPos});
+        const int shownUid = docked ? shownPopupUid(plot, kind, items) : -1;
+
         for (auto& cp : plot->covPopups) {
+            if (docked && cp.uid != shownUid) continue;
             // ── Parse the captured coverage line ─────────────────────────────
             std::string plain = stripAnsiCodes(cp.ansi);
             size_t s0 = 0;
@@ -1193,7 +1369,9 @@ void drawImGuiInfoPopup(Manager::GwPlot* plot) {
 
             // 4 inner separators + window border on each side
             float tableW = wCov + wA + wT + wC + wG + 4.f;
-            float winW   = tableW + kWinPad * 2.f + style.WindowBorderSize * 2.f + 30.f;
+            // room in the title bar for the copy and dock buttons beside the close button
+            float winW   = std::max(tableW + kWinPad * 2.f + style.WindowBorderSize * 2.f + 30.f,
+                                    textW(cp.chromPos.c_str()) + titleH * 4.f);
             float winH   = titleH + tableH + kWinPad * 2.f;
 
             // ── Position near click, clamped to screen ────────────────────────
@@ -1203,8 +1381,12 @@ void drawImGuiInfoPopup(Manager::GwPlot* plot) {
             posX = std::max(0.f, std::min(posX, io.DisplaySize.x - winW));
             posY = std::max(0.f, std::min(posY, io.DisplaySize.y - winH));
 
-            ImGui::SetNextWindowPos(ImVec2(posX, posY), ImGuiCond_Appearing);
-            ImGui::SetNextWindowSize(ImVec2(winW, winH), ImGuiCond_Appearing);
+            if (docked) {
+                placeDockedPopup(plot, kind, cp.uid);
+            } else {
+                ImGui::SetNextWindowPos(ImVec2(posX, posY), ImGuiCond_Appearing);
+                ImGui::SetNextWindowSize(ImVec2(winW, winH), ImGuiCond_Appearing);
+            }
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(kWinPad, kWinPad));
 
             ImGuiWindowFlags flags = ImGuiWindowFlags_NoFocusOnAppearing
@@ -1214,8 +1396,8 @@ void drawImGuiInfoPopup(Manager::GwPlot* plot) {
                                    | ImGuiWindowFlags_NoScrollbar;
 
             bool windowOpen = true;
-            std::string winTitle = cp.chromPos + "##covpopup" + std::to_string(cp.uid);
-            Themes::UI::begin(winTitle.c_str(), &windowOpen, flags);
+            std::string winTitle = docked ? popupGroupTitle(kind) : cp.chromPos + "##covpopup" + std::to_string(cp.uid);
+            beginInfoPopup(plot, kind, docked, winTitle.c_str(), &windowOpen, flags);
             closeOnEscape(&windowOpen);
             ImGui::PopStyleVar();  // WindowPadding
 
@@ -1248,6 +1430,7 @@ void drawImGuiInfoPopup(Manager::GwPlot* plot) {
                 if (hov && ImGui::IsMouseClicked(0))
                     ImGui::SetClipboardText(clipText.c_str());
             }
+            const bool closeAll = drawPopupGroupControls(plot, kind, docked, 1, items, cp.uid);
 
             // ── Compact 2-row table: header + counts ─────────────────────────
             ImGuiTableFlags tflags = ImGuiTableFlags_SizingFixedFit
@@ -1274,10 +1457,13 @@ void drawImGuiInfoPopup(Manager::GwPlot* plot) {
                 ImGui::PopStyleColor();
             }
 
+            if (docked) plot->popupDockWant[kind] = winH + popupGroupControlsH();
             ImGui::End();
 
             if (!windowOpen)
                 toRemove.push_back(cp.uid);
+            if (closeAll)
+                for (const auto& it : items) toRemove.push_back(it.uid);
         }
 
         // Remove closed popups.
@@ -2072,11 +2258,32 @@ void drawImGuiTrackPopup(Manager::GwPlot* plot) {
 
         std::vector<int> toRemove;
 
+        // Drop-down labels: the feature's name, where it has one, and the region
+        const int kind = Manager::GwPlot::PopupTrack;
+        const bool docked = plot->popupDocked[kind];
+        std::vector<PopupItem> items;
+        for (const auto& p : plot->trackPopups) {
+            if (rowCache.find(p.uid) == rowCache.end())
+                rowCache[p.uid] = parseTrackRows(p.ansi);
+            std::string name, region;
+            for (const auto& row : rowCache[p.uid]) {
+                if (row.label == "region" && region.empty()) region = row.plainValue;
+                else if (name.empty() && (row.label == "Name" || row.label == "name" || row.label == "ID" ||
+                                          row.label == "gene_name" || row.label == "gene" || row.label == "Parent"))
+                    name = row.plainValue;
+            }
+            if (region.empty() && !p.chrom.empty()) region = p.chrom + ":" + withCommas(p.clickPos + 1);
+            std::string label = name.empty() ? region : region.empty() ? name : name + "  " + region;
+            items.push_back({p.uid, label.empty() ? "Feature" : label});
+        }
+        const int shownUid = docked ? shownPopupUid(plot, kind, items) : -1;
+
         for (auto& tp : plot->trackPopups) {
             if (rowCache.find(tp.uid) == rowCache.end())
                 rowCache[tp.uid] = parseTrackRows(tp.ansi);
             auto& rows = rowCache[tp.uid];
             if (rows.empty()) { toRemove.push_back(tp.uid); continue; }
+            if (docked && tp.uid != shownUid) continue;
 
             // Compute column widths and window size
             float labelColW = 0;
@@ -2084,6 +2291,10 @@ void drawImGuiTrackPopup(Manager::GwPlot* plot) {
                 float w = ImGui::CalcTextSize(row.label.c_str()).x
                         + style.FramePadding.x * 2 + 4;
                 if (w > labelColW) labelColW = w;
+            }
+            if (docked) {  // values take the width the dock leaves
+                valColW = std::max(100.0f, popupDockWidth(plot) - labelColW - style.ScrollbarSize
+                                           - style.WindowPadding.x * 2 - style.CellPadding.x * 4 - 2);
             }
             float tableH = (float)rows.size() * rowH_plain;
             float winW = labelColW + valColW
@@ -2099,16 +2310,20 @@ void drawImGuiTrackPopup(Manager::GwPlot* plot) {
             float defY = std::min(tp.y, io.DisplaySize.y - winH);
             if (defX < 0) defX = 0;
             if (defY < 0) defY = 0;
-            ImGui::SetNextWindowPos(ImVec2(defX, defY), ImGuiCond_Appearing);
-            ImGui::SetNextWindowSize(ImVec2(winW, winH), ImGuiCond_Appearing);
-            ImGui::SetNextWindowSizeConstraints(ImVec2(300, 0), ImVec2(FLT_MAX, FLT_MAX));
+            if (docked) {
+                placeDockedPopup(plot, kind, tp.uid);
+            } else {
+                ImGui::SetNextWindowPos(ImVec2(defX, defY), ImGuiCond_Appearing);
+                ImGui::SetNextWindowSize(ImVec2(winW, winH), ImGuiCond_Appearing);
+                ImGui::SetNextWindowSizeConstraints(ImVec2(300, 0), ImVec2(FLT_MAX, FLT_MAX));
+            }
 
             bool windowOpen = true;
             ImGuiWindowFlags flags = ImGuiWindowFlags_NoFocusOnAppearing
                                    | ImGuiWindowFlags_NoNav;
 
-            std::string winTitle = "Track info##trackpopup" + std::to_string(tp.uid);
-            Themes::UI::begin(winTitle.c_str(), &windowOpen, flags);
+            std::string winTitle = docked ? popupGroupTitle(kind) : "Track info##trackpopup" + std::to_string(tp.uid);
+            beginInfoPopup(plot, kind, docked, winTitle.c_str(), &windowOpen, flags);
             closeOnEscape(&windowOpen);
 
             // Clipboard icon in title bar
@@ -2154,6 +2369,7 @@ void drawImGuiTrackPopup(Manager::GwPlot* plot) {
                     }
                 }
             }
+            const bool closeAll = drawPopupGroupControls(plot, kind, docked, 1, items, tp.uid);
 
             // Two-column table: label button | value (all plain text, no color rows)
             ImGuiTableFlags tflags = ImGuiTableFlags_SizingFixedFit
@@ -2201,6 +2417,7 @@ void drawImGuiTrackPopup(Manager::GwPlot* plot) {
             }
 
             float fitW = ImGui::GetWindowWidth();  // widened when feature data opens
+            float dockWant = 0;  // docked: height the window wants, with the feature data shown in full
             if (!tp.details.empty()) {
                 ImGui::SetNextItemOpen(tp.detailsOpen, ImGuiCond_Always);
                 bool open = ImGui::TreeNodeEx("Feature data", ImGuiTreeNodeFlags_NoTreePushOnOpen);
@@ -2219,7 +2436,17 @@ void drawImGuiTrackPopup(Manager::GwPlot* plot) {
                     const float lineH = rowH_plain;
                     const float frameH = style.WindowPadding.y * 2 + style.ScrollbarSize;
                     float dataHeight;
-                    if (tp.fitHeight) {
+                    if (docked) {
+                        // The data fills the dock window and scrolls; the window asks for room
+                        // to show it all
+                        int nLines = (int)fd.shared.size() + (fd.header.empty() ? 0 : 1) + (int)fd.cells.size();
+                        if (fd.vcf) nLines += (fd.shared.size() > fd.infoStart ? 1 : 0) + (fd.formatKeys.empty() ? 0 : 1 + (int)fd.formatKeys.size());
+                        const float rowLineH = fd.vcf ? ImGui::GetTextLineHeight() + style.CellPadding.y * 2 : lineH;
+                        const float wantData = (float)std::max(nLines, 1) * rowLineH + frameH
+                                             + (fd.vcf && !fd.formatKeys.empty() ? style.FramePadding.y * 2 : 0.0f);
+                        dockWant = ImGui::GetCursorPosY() + wantData + style.WindowPadding.y;
+                        dataHeight = std::max(ImGui::GetContentRegionAvail().y, lineH + frameH);
+                    } else if (tp.fitHeight) {
                         // Opening: show up to ~14 rows (shared values, header, one row per
                         // GFF child line), but keep the window on screen. The user can drag
                         // it taller afterwards.
@@ -2251,7 +2478,7 @@ void drawImGuiTrackPopup(Manager::GwPlot* plot) {
                                       ImGuiWindowFlags_HorizontalScrollbar);
                     float needW = fd.vcf ? drawVcfFeatureData(tp, fd) : drawFeatureData(plot, tp, fd);
                     ImGui::EndChild();
-                    if (tp.fitHeight) {
+                    if (tp.fitHeight && !docked) {
                         // Opening: widen to show every column, within the screen
                         float want = needW + style.WindowPadding.x * 4 + style.ScrollbarSize + 4;
                         float room = io.DisplaySize.x - ImGui::GetWindowPos().x;
@@ -2262,9 +2489,13 @@ void drawImGuiTrackPopup(Manager::GwPlot* plot) {
             // Keep the top anchored and fit the contents: always while the feature data
             // is closed, and once when it opens. While open the height is the user's, so
             // the window can be dragged taller to see every exon.
-            if (!ImGui::IsWindowCollapsed() && (tp.fitHeight || !tp.detailsOpen))
+            if (docked) {
+                plot->popupDockWant[kind] = dockWant > 0 ? dockWant
+                    : ImGui::GetCursorPosY() + style.WindowPadding.y - style.ItemSpacing.y;
+            } else if (!ImGui::IsWindowCollapsed() && (tp.fitHeight || !tp.detailsOpen)) {
                 ImGui::SetWindowSize(ImVec2(fitW,
                     ImGui::GetCursorPosY() + style.WindowPadding.y - style.ItemSpacing.y));
+            }
             tp.fitHeight = false;
             ImGui::End();
 
@@ -2272,6 +2503,8 @@ void drawImGuiTrackPopup(Manager::GwPlot* plot) {
                 toRemove.push_back(tp.uid);
                 rowCache.erase(tp.uid);
             }
+            if (closeAll)
+                for (const auto& it : items) toRemove.push_back(it.uid);
         }
 
         if (!toRemove.empty()) {
@@ -2382,11 +2615,25 @@ static std::string complementAnsiSeq(const std::string& ansi, bool reverse) {
 
         std::vector<int> toRemove;
 
+        // Reference and amino-acid popups dock as two groups
+        std::vector<PopupItem> groupItems[2];
+        for (const auto& p : plot->seqPopups)
+            groupItems[p.kind == Manager::GwPlot::SeqPopup::AminoAcid].push_back({p.uid, seqPopupLabel(p)});
+        int groupShown[2]{-1, -1};
+        for (int g = 0; g < 2; ++g) {
+            const int k = g ? Manager::GwPlot::PopupAminoAcid : Manager::GwPlot::PopupSequence;
+            if (plot->popupDocked[k] && !groupItems[g].empty()) groupShown[g] = shownPopupUid(plot, k, groupItems[g]);
+        }
+
         for (auto& rp : plot->seqPopups) {
             auto& rc  = cache[rp.uid];
             auto& sel = selStates[rp.uid];
 
             const bool isAA = (rp.kind == Manager::GwPlot::SeqPopup::AminoAcid);
+            const int kind = isAA ? Manager::GwPlot::PopupAminoAcid : Manager::GwPlot::PopupSequence;
+            const bool docked = plot->popupDocked[kind];
+            const std::vector<PopupItem>& items = groupItems[isAA];
+            if (docked && rp.uid != groupShown[isAA]) continue;
             int& strand = strandModes[rp.uid];
             if (isAA) strand = 0;
             const char* strandNote = strand == 1 ? " complement" : strand == 2 ? " reverse complement" : "";
@@ -2454,17 +2701,22 @@ static std::string complementAnsiSeq(const std::string& ansi, bool reverse) {
                 float defY = std::min(rp.y, io.DisplaySize.y - defH);
                 if (defX < 0) defX = 0;
                 if (defY < 0) defY = 0;
-                ImGui::SetNextWindowPos(ImVec2(defX, defY), ImGuiCond_Appearing);
-                ImGui::SetNextWindowSize(ImVec2(defW, defH), ImGuiCond_Appearing);
-                ImGui::SetNextWindowSizeConstraints(ImVec2(200, 100), ImVec2(FLT_MAX, FLT_MAX));
+                if (docked) {
+                    placeDockedPopup(plot, kind, rp.uid);
+                } else {
+                    ImGui::SetNextWindowPos(ImVec2(defX, defY), ImGuiCond_Appearing);
+                    ImGui::SetNextWindowSize(ImVec2(defW, defH), ImGuiCond_Appearing);
+                    ImGui::SetNextWindowSizeConstraints(ImVec2(200, 100), ImVec2(FLT_MAX, FLT_MAX));
+                }
             }
             bool windowOpen = true;
             // Keep the window title stable so ImGui doesn't recreate the window
             // every frame (which would reset focus and break text selection).
-            std::string winTitle = (rc.region.empty() ? defaultTitle : rc.region)
+            std::string winTitle = docked ? std::string(popupGroupTitle(kind))
+                                 : (rc.region.empty() ? defaultTitle : rc.region)
                                  + winSuffix + std::to_string(rp.uid);
-            Themes::UI::begin(winTitle.c_str(), &windowOpen,
-                         ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
+            beginInfoPopup(plot, kind, docked, winTitle.c_str(), &windowOpen,
+                           ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
             closeOnEscape(&windowOpen);
 
             // ── Clipboard icon in title bar ───────────────────────────────────
@@ -2559,11 +2811,14 @@ static std::string complementAnsiSeq(const std::string& ansi, bool reverse) {
                 float textY     = winPos.y + (titleBarH - ImGui::GetTextLineHeight()) * 0.5f;
                 ImDrawList* dl  = ImGui::GetWindowDrawList();
                 ImU32 titleCol  = ImGui::GetColorU32(ImGuiCol_Text);
-                // Cover the original title with the window background colour
+                // Cover the original title with the title bar colour (the dock's own when docked)
+                if (docked) pushDockTitleColors();
+                const ImU32 titleBg = ImGui::GetColorU32(ImGuiCol_TitleBgActive);
+                if (docked) ImGui::PopStyleColor(3);
                 dl->AddRectFilled(
                     ImVec2(winPos.x + padL, winPos.y + 1),
                     ImVec2(winPos.x + padL + ImGui::CalcTextSize(winTitle.c_str()).x + 20, winPos.y + titleBarH - 1),
-                    ImGui::GetColorU32(ImGuiCol_TitleBgActive));
+                    titleBg);
                 dl->AddText(ImVec2(winPos.x + padL, textY), titleCol, displayRegion.c_str());
             }
 
@@ -2604,6 +2859,11 @@ static std::string complementAnsiSeq(const std::string& ansi, bool reverse) {
                 }
             }
 
+            // Dock toggle left of the clipboard icon, or of the strand toggles
+            const bool closeAll = drawPopupGroupControls(plot, kind, docked, isAA ? 1 : 3, items, rp.uid);
+            if (closeAll)
+                for (const auto& it : items) toRemove.push_back(it.uid);
+
             // Block key events (e.g. Cmd+C) from reaching GwPlot while this window is focused
             if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows))
                 ImGui::GetIO().WantCaptureKeyboard = true;
@@ -2622,7 +2882,10 @@ static std::string complementAnsiSeq(const std::string& ansi, bool reverse) {
             }
 
             // ── Scrollable sequence area ───────────────────────────────────────
-            float seqH = std::min(maxSeqH, ImGui::GetContentRegionAvail().y);
+            // Docked, the sequence fills the dock window
+            const float seqTop = ImGui::GetCursorPosY();
+            float seqH = docked ? std::max(ImGui::GetTextLineHeightWithSpacing() * 2, ImGui::GetContentRegionAvail().y)
+                                : std::min(maxSeqH, ImGui::GetContentRegionAvail().y);
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
             ImGui::BeginChild("##refseq", ImVec2(0, seqH), ImGuiChildFlags_None,
                               ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoNav |
@@ -2860,6 +3123,7 @@ static std::string complementAnsiSeq(const std::string& ansi, bool reverse) {
             ImGui::PopFont();
             ImGui::PopStyleVar();  // ItemSpacing
             ImGui::EndChild();
+            if (docked) plot->popupDockWant[kind] = seqTop + numLines * rowH + style.WindowPadding.y + 4.0f;
             ImGui::End();
 
             if (!windowOpen) {
@@ -2870,6 +3134,11 @@ static std::string complementAnsiSeq(const std::string& ansi, bool reverse) {
         }
 
         if (!toRemove.empty()) {
+            for (int uid : toRemove) {
+                cache.erase(uid);
+                selStates.erase(uid);
+                strandModes.erase(uid);
+            }
             plot->seqPopups.erase(
                 std::remove_if(plot->seqPopups.begin(), plot->seqPopups.end(),
                                [&](const Manager::GwPlot::SeqPopup& p) {

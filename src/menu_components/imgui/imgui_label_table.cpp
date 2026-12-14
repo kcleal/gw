@@ -911,12 +911,10 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
         ImGuiWindowFlags windowFlags = ImGuiWindowFlags_NoFocusOnAppearing;
         if (plot->labelTableDocked) {
             initW = (plot->fb_width - plot->drawingWidth()) / plot->monitorScale;
-            // A docked Tools window sits above; see dockSplitY for the collapsed cases
-            float dockTop = 0.0f;
-            if (plot->commandDialogOpen && plot->toolsDocked)
-                dockTop = dockSplitY(plot, io.DisplaySize.y);
-            ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - initW, dockTop), ImGuiCond_Always);
-            ImGui::SetNextWindowSize(ImVec2(initW, io.DisplaySize.y - dockTop), ImGuiCond_Always);
+            // Docked Tools and info popups sit above; see dockSlot
+            const DockSlotRect slot = dockSlot(plot, DockVariants);
+            ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - initW, slot.y), ImGuiCond_Always);
+            ImGui::SetNextWindowSize(ImVec2(initW, slot.h), ImGuiCond_Always);
             windowFlags |= ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize;
         } else {
             if (wasDocked) {

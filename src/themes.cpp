@@ -757,6 +757,7 @@ namespace Themes {
         scale_bar = true;
         alignments = true;
         data_labels = true;
+        dock_windows = false;
 
         scroll_speed = 0.15;
         tab_track_height = 0.25;
@@ -854,6 +855,12 @@ namespace Themes {
             data_labels = sub["data_labels"] == "true";
         } else {
             sub["data_labels"] = "false";
+            update_ini = true;
+        }
+        if (sub.has("dock_windows")) {
+            dock_windows = sub["dock_windows"] == "true";
+        } else {
+            sub["dock_windows"] = "false";
             update_ini = true;
         }
         if (sub.has("sv_arcs")) {

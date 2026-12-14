@@ -53,6 +53,7 @@ static const char* getOptionTooltip(const std::string& key) {
         {"variant_distance", "Ignore VCF/BCF track variants spanning more than this distance"},
         {"sv_arcs", "Draw arcs instead of blocks for VCF/BCF tracks"},
         {"data_labels", "Add labels for data tracks"},
+        {"dock_windows", "Dock Tools, Variants and the info popups (read, coverage, track, sequence) on the right [true, false]"},
         {"session_file", "Path to the session file used to save/restore state"},
         {"labels", "Comma-separated label choices shown in the label table"},
         {"parse_label", "Field of the variant file read as the label, e.g. filter, qual or info.SU"},
@@ -234,6 +235,7 @@ static bool renderIniWidget(
         if (ImGui::Checkbox(key.c_str(), &b)) {
             opt.value = b ? "true" : "false";
             applyBoolOption(opt, opts);
+            if (plot && key == "dock_windows") plot->setAllDocked(b);
             if (plot && (key == "mods_unmodified")) {
                 plot->processed = false;  // reads are drawn again, not just the cached image
                 plot->imageCache.clear();

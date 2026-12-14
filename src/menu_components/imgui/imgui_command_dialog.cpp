@@ -193,13 +193,69 @@ static void pushDockTitleColors() {
     Themes::UI::pushStrongTitleColors();
 }
 
-// Where a docked Variants table starts when Tools is docked above it. Collapsed
-// windows shrink to their title bar and the other window takes the rest.
-static float dockSplitY(const Manager::GwPlot* plot, float displayH) {
-    float titleH = ImGui::GetFrameHeight();
-    if (plot->toolsCollapsed) return titleH;
-    if (plot->labelTableCollapsed) return displayH - titleH;
-    return displayH * 0.5f;
+// Windows sharing the right-hand dock, top to bottom: Tools, a window per kind of info
+// popup (in Manager::GwPlot::PopupKind order), then Variants
+enum DockSlotId { DockTools = 0, DockRead, DockCoverage, DockTrack, DockSequence, DockAminoAcid,
+                  DockVariants, DockSlotCount };
+
+struct DockSlotRect { float y{0}, h{0}; };
+
+// Stacks the docked windows down the dock. A collapsed window takes its title bar and an info
+// popup the height its contents want, while there is room; Tools and Variants share the rest.
+// With neither of those open the lowest window reaches the bottom of the dock.
+static DockSlotRect dockSlot(const Manager::GwPlot* plot, int id) {
+    const float H = ImGui::GetIO().DisplaySize.y;
+    const float titleH = ImGui::GetFrameHeight();
+    constexpr float flexible = -1.0f;
+    bool present[DockSlotCount]{}, collapsed[DockSlotCount]{}, done[DockSlotCount]{};
+    float want[DockSlotCount]{}, h[DockSlotCount]{};
+
+    present[DockTools] = plot->commandDialogOpen && plot->toolsDocked;
+    collapsed[DockTools] = plot->toolsCollapsed;
+    want[DockTools] = flexible;
+    present[DockVariants] = plot->labelTableDialogOpen && plot->labelTableDocked && !plot->variantTracks.empty();
+    collapsed[DockVariants] = plot->labelTableCollapsed;
+    want[DockVariants] = flexible;
+    for (int k = 0; k < Manager::GwPlot::PopupKindCount; ++k) {
+        const int s = DockRead + k;
+        present[s] = plot->popupDocked[k] && plot->hasPopups(k);
+        collapsed[s] = plot->popupCollapsed[k];
+        const float w = plot->popupDockWant[k] > 0 ? plot->popupDockWant[k] : 240.0f;
+        want[s] = std::max(titleH * 3.0f, w);
+    }
+    present[id] = true;  // the window asking is being drawn
+
+    float room = H;
+    int open = 0;
+    for (int s = 0; s < DockSlotCount; ++s) {
+        if (!present[s]) { done[s] = true; continue; }
+        if (collapsed[s]) { h[s] = titleH; room -= titleH; done[s] = true; continue; }
+        ++open;
+    }
+    while (open > 0) {
+        const float fair = std::max(titleH, room / (float)open);
+        bool fitted = false;
+        for (int s = 0; s < DockSlotCount; ++s) {
+            if (done[s] || want[s] == flexible || want[s] > fair) continue;
+            h[s] = want[s]; room -= want[s]; done[s] = true; --open; fitted = true;
+        }
+        if (fitted) continue;
+        for (int s = 0; s < DockSlotCount; ++s) {
+            if (done[s]) continue;
+            h[s] = fair; done[s] = true;
+        }
+        room = 0;
+        open = 0;
+    }
+    if (room > 0.5f) {  // no window took the rest: the lowest open one does
+        for (int s = DockSlotCount - 1; s >= 0; --s) {
+            if (present[s] && !collapsed[s]) { h[s] += room; break; }
+        }
+    }
+    DockSlotRect r;
+    for (int s = 0; s < id; ++s) if (present[s]) r.y += h[s];
+    r.h = std::max(titleH, h[id]);
+    return r;
 }
 
 static void drawDockTitleButton(bool& docked, int slot) {
@@ -280,19 +336,18 @@ void drawImGuiCommandDialog(Manager::GwPlot* plot,
     // ImGui display coordinates are logical pixels in the remote canvas.
     float ms = plot->remoteCommand ? 1.0f : std::max(plot->monitorScale, 1.0f);
 
-    // Tools shares the right-hand dock with the Variants table: same width, Tools
-    // on top (collapsible), Variants below. Undocked it floats on the right.
+    // Tools shares the right-hand dock with the info popups and the Variants table: same
+    // width, Tools on top (collapsible), the others below. Undocked it floats on the right.
     (void)ms;
     float topOff = plot->topMenuSpace / plot->monitorScale;
     float botOff = plot->sliderSpace / plot->monitorScale;
-    bool variantsDocked = plot->labelTableDialogOpen && plot->labelTableDocked && !plot->variantTracks.empty();
     static bool wasDocked = false;
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoFocusOnAppearing;
     float dockW = (plot->fb_width - plot->drawingWidth()) / plot->monitorScale;
     if (plot->toolsDocked && dockW > 0) {
-        float h = variantsDocked ? dockSplitY(plot, io.DisplaySize.y) : io.DisplaySize.y;
-        ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - dockW, 0), ImGuiCond_Always);
-        ImGui::SetNextWindowSize(ImVec2(dockW, h), ImGuiCond_Always);
+        const DockSlotRect slot = dockSlot(plot, DockTools);
+        ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - dockW, slot.y), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(dockW, slot.h), ImGuiCond_Always);
         flags |= ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize;
     } else {
         float w = std::min(plot->labelTableWidth, io.DisplaySize.x);

@@ -106,7 +106,7 @@ The second button (2) holds switches for what is drawn.
 ## Tools panel
 
 **Main menu → Tools**. Each section opens to a small form. The `D` button docks the panel to the
-side of the window.
+right of the window, where it shares the dock with the popups and the Variants table.
 
 ![The Tools panel]({{ site.baseurl }}/assets/images/v2/tools.png){: width="272" }
 
@@ -136,13 +136,29 @@ genome are grouped as in the UCSC Genome Browser; tick one to add it
 
 Click a read to open its popup: SAM fields, tags, and the sequence around the clicked base. The
 buttons in the title bar go to the mate, add the mate as a new region, find the read's other
-alignments, or copy the record as SAM. Popups can be moved and stay open while you browse.
+alignments, or copy the record as SAM. Popups stay open while you browse.
 
 ![Read popup with the sequence around the clicked base]({{ site.baseurl }}/assets/images/v2/read_popup.png)
 
 Click the coverage for per-base counts, or a track feature for its fields.
 
 ![Coverage popup]({{ site.baseurl }}/assets/images/v2/coverage_popup.png){: width="489" }
+
+### Docked popups
+
+Popups open as floating windows by default. Docked, they sit on the right, one window for each
+kind: **Read info**, **Coverage**,
+**Track info**, **Sequence** and **Amino acids**. The windows stack under the Tools panel, and
+the plot narrows to make room. Each window shows one popup at a time. A new popup is shown as it
+opens, and the drop-down at the top switches back to earlier ones (`2/3` is the second of three
+opened). **Close all** closes every popup of that kind, and the close button closes the one
+shown. Drag the dock's left edge to make it wider, and click the arrow in a title to collapse its window.
+
+Press `D` in a floating popup's title bar to dock that kind, and `D` in a docked window's title
+bar to undock it again: each popup becomes a window of its own that you can move. Set
+`dock_windows` in **Settings → General** (or the `[general]` section of `.gw.ini`) to `true` to
+start with Tools, the Variants table and every popup docked, or `false` (the default) to start
+with them all floating.
 
 ## Command bar
 

@@ -133,9 +133,39 @@ namespace Manager {
         float labelTableWidth{260.0f}; // logical pixels; dock width, resized from the left edge
         int lastDrawingWidth{0};
         std::string cachedTileLayout;
+        // Info popups (Read info, coverage, Track info, Sequence, Amino acids). Docked, each kind
+        // is one window in the right-hand dock showing one popup, with a drop-down for the rest.
+        enum PopupKind { PopupRead = 0, PopupCoverage, PopupTrack, PopupSequence, PopupAminoAcid, PopupKindCount };
+        bool popupDocked[PopupKindCount]{};
+        bool popupCollapsed[PopupKindCount]{};
+        int popupShown[PopupKindCount]{-1, -1, -1, -1, -1};   // uid each docked group shows
+        int popupNewest[PopupKindCount]{-1, -1, -1, -1, -1};  // newest uid seen, so a new popup is shown
+        float popupDockWant[PopupKindCount]{};                 // height each docked group's contents want
+        bool hasPopups(int kind) const {
+            switch (kind) {
+                case PopupRead: return !readPopups.empty();
+                case PopupCoverage: return !covPopups.empty();
+                case PopupTrack: return !trackPopups.empty();
+                default:
+                    for (const auto& sp : seqPopups)
+                        if ((sp.kind == SeqPopup::AminoAcid) == (kind == PopupAminoAcid)) return true;
+                    return false;
+            }
+        }
+        bool dockedPopupsOpen() const {
+            for (int k = 0; k < PopupKindCount; ++k)
+                if (popupDocked[k] && hasPopups(k)) return true;
+            return false;
+        }
+        // Docks or floats Tools, Variants and every kind of info popup ('dock_windows' in .gw.ini)
+        void setAllDocked(bool docked) {
+            toolsDocked = labelTableDocked = docked;
+            for (bool& d : popupDocked) d = docked;
+        }
         bool rightDockOpen() const {
             return showUIOverlay && !drawToBackWindow &&
-                   ((labelTableDialogOpen && labelTableDocked) || (commandDialogOpen && toolsDocked));
+                   ((labelTableDialogOpen && labelTableDocked) || (commandDialogOpen && toolsDocked) ||
+                    dockedPopupsOpen());
         }
         int drawingWidth() const {
             if (!rightDockOpen())

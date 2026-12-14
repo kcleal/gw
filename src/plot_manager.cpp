@@ -194,6 +194,7 @@ namespace Manager {
         this->bam_paths = bampaths;
         this->regions = regions;
         this->opts = opt;
+        setAllDocked(opts.dock_windows);
         frameId = 0;
         redraw = true;
         processed = false;

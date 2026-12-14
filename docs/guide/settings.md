@@ -24,6 +24,11 @@ setting unchanged.
 The config file is `.gw.ini`, usually in your home directory or under `~/.config`. You can edit
 it by hand — delete it and GW creates a fresh one on restart.
 
+`dock_windows` (General) docks the Tools panel, the Variants table and the read, coverage,
+track and sequence popups on the right of the window when `true`, or opens them all as
+floating windows when `false` (the default)
+([Docked popups]({{ site.baseurl }}/guide/interface.html#docked-popups)).
+
 Each section can also be opened from the command bar: `settings`, `general`, `genomes`,
 `interaction`, `labelling`, `navigation`, `tracks`, `thresholds`, `keymap`.
 
