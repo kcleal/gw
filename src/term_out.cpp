@@ -91,6 +91,7 @@ namespace Term {
         out << termcolor::green << "tlen-y                           " << termcolor::reset << "Toggle --tlen-y option\n";
         out << termcolor::green << "track-height     target? number? " << termcolor::reset << "Resize one track or the alignment panel. Use\n                                 'track-height' alone to list current heights\n";
         out << termcolor::green << "track-labels     track? fields?  " << termcolor::reset << "Choose the fields shown as feature labels on a track e.g.\n                                 'track-labels 0 INFO:SVTYPE,INFO:SVLEN', or 'auto' to reset\n";
+        out << termcolor::green << "track-scroll     track? mode?    " << termcolor::reset << "Fit a track's rows to its height, or keep them readable\n                                 and scroll e.g. 'track-scroll 0 scroll'\n";
         out << termcolor::green << "undo                             " << termcolor::reset << "Undo the last change to the view, display, filters or layout\n";
         out << termcolor::green << "unhide           bam0/track0?    " << termcolor::reset << "Show hidden files or tracks e.g. 'unhide bam1', or 'unhide' for all\n";
         out << termcolor::green << "var, v           vcf_column?     " << termcolor::reset << "Print variant information e.g. 'var', 'var info',\n                                 or a list of columns 'var pos qual format.SU'\n";
@@ -526,6 +527,15 @@ namespace Term {
                    "        track-labels 0 INFO:SVTYPE,INFO:SVLEN # show SV type and length\n"
                    "        track-labels genes gene_name,gene_biotype\n"
                    "        track-labels 0 auto                   # back to the default label\n\n";
+        } else if (s == "track-scroll") {
+            out << "    Choose how a track shows more feature rows than fit its height.\n"
+                   "        fit     rows shrink so that every row is shown (the default)\n"
+                   "        scroll  rows keep a readable height, with labels; the track gets a scroll\n"
+                   "                bar, and the mouse wheel over it scrolls its rows\n"
+                   "    Examples:\n"
+                   "        track-scroll                 # list tracks and their mode\n"
+                   "        track-scroll 0               # switch track 0 between fit and scroll\n"
+                   "        track-scroll genes scroll    # match a track by name\n\n";
         } else if (s == "theme") {
             out << "    Switch the theme.\n        Currently 'igv', 'dark', 'slate', 'tide' or 'frost' themes are supported.\n\n";
         } else if (s == "translate") {

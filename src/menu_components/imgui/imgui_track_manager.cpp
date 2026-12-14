@@ -1,7 +1,8 @@
 // imgui_track_manager.cpp
-// The Tracks window. At the top, the genome; then "Visible tracks" lists the open alignment
+// The Tracks window. "Visible tracks" lists the open alignment
 // files, tracks and variant files with per-item height, order and removal (every action runs
-// an existing command); below it, the UCSC-style browse panels (imgui_track_browser.cpp).
+// an existing command); below it, "Add tracks": the genome, a filter, and the UCSC-style
+// browse panels for that genome (imgui_track_browser.cpp).
 
 #include <algorithm>
 #include <cstring>
@@ -177,8 +178,6 @@ void drawImGuiTrackManager(Manager::GwPlot* plot, bool* p_open, bool& redraw) {
         }
     };
 
-    drawTrackBrowserGenome(plot, redraw);
-    ImGui::Spacing();
     ImGui::BeginChild("##tracks_body", ImVec2(0, 0), ImGuiChildFlags_None);
     const bool visibleOpen = Themes::UI::collapsingHeader("Visible tracks###visible", ImGuiTreeNodeFlags_DefaultOpen);
 
@@ -282,6 +281,22 @@ void drawImGuiTrackManager(Manager::GwPlot* plot, bool* p_open, bool& redraw) {
                 ImGui::TableSetColumnIndex(1);
                 heightSlider(i, std::clamp(fractionOf(trk), 0.02f, 0.9f), 0.02f, 0.9f, std::to_string(i));
                 ImGui::TableSetColumnIndex(2);
+                {   // Fit / Scroll: how the track shows more rows than fit (feature tracks only)
+                    const float w = ImGui::CalcTextSize("Scroll").x + ImGui::GetStyle().FramePadding.x * 2;
+                    if (trk.drawsRows()) {
+                        ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.5f, 0.5f));
+                        if (ImGui::Button(trk.scrollRows ? "Scroll" : "Fit", ImVec2(w, 0)))
+                            pending = "track-scroll " + std::to_string(i) + (trk.scrollRows ? " fit" : " scroll");
+                        ImGui::PopStyleVar();
+                        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
+                            ImGui::SetTooltip(trk.scrollRows
+                                ? "Scroll: rows keep a readable height, and the track gets a scroll bar\nwhen there are more than fit. Click to fit every row instead"
+                                : "Fit: rows shrink so every row is shown. Click to keep them readable\nand scroll through the rest instead");
+                    } else {
+                        ImGui::Dummy(ImVec2(w, 1));
+                    }
+                    ImGui::SameLine();
+                }
                 if (trk.supportsLabelFields()) {
                     if (trackManagerButton("Labels", "Choose the fields shown as feature labels"))
                         ImGui::OpenPopup("##label_fields");
@@ -332,7 +347,11 @@ void drawImGuiTrackManager(Manager::GwPlot* plot, bool* p_open, bool& redraw) {
         ImGui::PopID();
     }
 
-    // Browse: UCSC-style track groups for the open genome
+    // Browse: the genome and filter, then UCSC-style track groups for that genome
+    ImGui::Spacing();
+    Themes::UI::sectionHeading("Add tracks");
+    drawTrackBrowserGenome(plot, redraw);
+    ImGui::Spacing();
     drawTrackBrowserGroups(plot, pending, redraw);
     ImGui::EndChild();
 

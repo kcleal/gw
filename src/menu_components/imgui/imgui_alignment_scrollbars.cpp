@@ -7,7 +7,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 
-// Transient per-collection read scrollbars. Range estimates are deliberately
+// Per-collection read scrollbars, shown on hover and whenever the reads are scrolled. Range estimates are deliberately
 // approximate because read stacking depends on the current viewport and sorting.
 namespace Menu {
 
@@ -70,12 +70,25 @@ void drawImGuiTrackSeparators(Manager::GwPlot* plot) {
     }
 }
 
+// A thin rounded scroll bar in the theme's scrollbar colours, as the read and track scroll
+// bars draw it: a faint trough and a thumb that widens a little while hovered or dragged
+static void drawScrollBarShape(ImDrawList* dl, ImVec2 p0, float width, float height, float thumbY, float thumbH,
+                               bool hovered, bool active) {
+    const float rounding = width * 0.5f;
+    dl->AddRectFilled(p0, ImVec2(p0.x + width, p0.y + height), ImGui::GetColorU32(ImGuiCol_ScrollbarBg), rounding);
+    const ImGuiCol grab = active ? ImGuiCol_ScrollbarGrabActive : hovered ? ImGuiCol_ScrollbarGrabHovered : ImGuiCol_ScrollbarGrab;
+    const float inset = hovered || active ? 1.0f : 2.0f;
+    dl->AddRectFilled(ImVec2(p0.x + inset, thumbY + inset), ImVec2(p0.x + width - inset, thumbY + thumbH - inset),
+                      ImGui::GetColorU32(grab), rounding);
+}
+
 void drawImGuiAlignmentScrollbars(Manager::GwPlot* plot) {
     if (plot->mode != Manager::Show::SINGLE || !plot->opts.alignments ||
             plot->opts.tlen_yscale || plot->trackY <= 0) return;
     // layoutMs is the cost of the last re-stack; it decides whether the view
     // follows the drag or only updates on release (deep pileups).
-    struct DragState { int value{0}; int maximum{0}; bool active{false}; double layoutMs{-1}; size_t layoutReads{0}; };
+    struct DragState { int value{0}; int maximum{0}; int rows{1}; bool active{false}; bool edited{false};
+                       float startMouse{0}; int startValue{0}; double layoutMs{-1}; size_t layoutReads{0}; };
     static std::unordered_map<size_t, DragState> drags;
     auto& io = ImGui::GetIO();
     float ms = plot->monitorScale;
@@ -90,7 +103,10 @@ void drawImGuiAlignmentScrollbars(Manager::GwPlot* plot) {
         float height = std::max(1.0f, ((remote ? plot->trackY : cl->readH) - plot->gap) / ms);  // this pane's reads
         bool nearby = io.MousePos.x >= right - 28.0f && io.MousePos.x <= right + 6.0f &&
                       io.MousePos.y >= top && io.MousePos.y <= top + height;
-        if ((!nearby || pointerOverOtherWindow()) && !drag.active) continue;
+        // Shown while the pointer is near, and always once the reads are scrolled, so a pane that
+        // is not at the top says so (as track scroll bars stay while there are rows to scroll)
+        const int offset = remote ? meta->value : cl->vScroll;
+        if ((!nearby || pointerOverOtherWindow()) && !drag.active && offset == 0) continue;
         if (!drag.active) {
             // covArr stores depth deltas. Use the peak already calculated by
             // the coverage renderer instead of scanning large regions on hover.
@@ -101,6 +117,7 @@ void drawImGuiAlignmentScrollbars(Manager::GwPlot* plot) {
             int estimate = peak > 0 ? peak * 2 : (remote ? 0 : (int)cl->readQueue.size());
             drag.maximum = remote ? meta->maximum : std::max(rows, std::max(estimate - rows, cl->vScroll + rows));
             drag.value = (remote ? meta->value : cl->vScroll);
+            drag.rows = rows;
         }
         ImGui::SetNextWindowPos(ImVec2(right - 16.0f, top), ImGuiCond_Always);
         ImGui::SetNextWindowSize(ImVec2(16.0f, height), ImGuiCond_Always);
@@ -115,22 +132,35 @@ void drawImGuiAlignmentScrollbars(Manager::GwPlot* plot) {
         // These controls belong to the plot background, below every dialog even
         // after a slider drag has focused their window.
         ImGui::BringWindowToDisplayBack(ImGui::GetCurrentWindow());
-        // VSlider increases upward, so invert its value to scroll downward.
-        int sliderValue = drag.maximum - drag.value;
-        // Keep the same blue slider in IGV, dark and slate themes.
-        ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.16f, 0.29f, 0.48f, 0.54f));
-        ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0.26f, 0.59f, 0.98f, 0.40f));
-        ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0.26f, 0.59f, 0.98f, 0.67f));
-        ImGui::PushStyleColor(ImGuiCol_SliderGrab, ImVec4(0.24f, 0.52f, 0.88f, 1.00f));
-        ImGui::PushStyleColor(ImGuiCol_SliderGrabActive, ImVec4(0.26f, 0.59f, 0.98f, 1.00f));
-        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
-        bool changed = ImGui::VSliderInt("##offset", ImVec2(16, height),
-                                        &sliderValue, 0, drag.maximum, "");
-        ImGui::PopStyleVar();
-        ImGui::PopStyleColor(5);
-        drag.value = drag.maximum - sliderValue;
+        // Same look as the track scroll bars: the thumb is the share of rows in view, at the top
+        // for offset 0. The window is 16 wide for an easy grab; the bar sits at its right.
+        const ImVec2 w0 = ImGui::GetCursorScreenPos();
+        ImGui::InvisibleButton("##offset", ImVec2(16.0f, height));
+        const bool hovered = ImGui::IsItemHovered();
+        const float barW = 10.0f;
+        const ImVec2 p0(w0.x + 16.0f - barW, w0.y);
+        const int maximum = std::max(drag.maximum, 1);
+        const float thumbH = std::clamp(height * (float)drag.rows / (float)(drag.rows + maximum), std::min(16.0f, height), height);
+        const float travel = std::max(height - thumbH, 1.0f);
+        const int before = drag.value;
+        float thumbY = p0.y + travel * ((float)std::clamp(drag.value, 0, maximum) / (float)maximum);
+        if (ImGui::IsItemActivated()) {
+            const float my = io.MousePos.y;
+            if (my < thumbY || my > thumbY + thumbH)  // page towards the click
+                drag.value = std::clamp(drag.value + (my < thumbY ? -drag.rows : drag.rows), 0, drag.maximum);
+            drag.startMouse = my;
+            drag.startValue = drag.value;
+            drag.edited = false;
+        } else if (ImGui::IsItemActive() && io.MouseDelta.y != 0.0f) {
+            drag.value = std::clamp(drag.startValue + (int)std::lround((io.MousePos.y - drag.startMouse) * (float)maximum / travel),
+                                    0, drag.maximum);
+        }
+        const bool changed = drag.value != before;
+        drag.edited = drag.edited || changed;
         drag.active = ImGui::IsItemActive();
-        bool released = ImGui::IsItemDeactivatedAfterEdit();
+        const bool released = ImGui::IsItemDeactivated() && drag.edited;
+        thumbY = p0.y + travel * ((float)std::clamp(drag.value, 0, maximum) / (float)maximum);
+        drawScrollBarShape(ImGui::GetWindowDrawList(), p0, barW, height, thumbY, thumbH, hovered, drag.active);
         // Follow the drag only while re-stacking is cheap, so shallow regions
         // stay smooth and very deep ones cannot queue up slow updates.
         bool smallView = false;
@@ -149,8 +179,65 @@ void drawImGuiAlignmentScrollbars(Manager::GwPlot* plot) {
                 drag.layoutReads = cl->readQueue.size();
             }
         }
-        if (ImGui::IsItemHovered() || drag.active)
+        if (hovered || drag.active)
             ImGui::SetTooltip("Offset: %d", drag.value);
+        ImGui::End();
+        ImGui::PopStyleVar(2);
+    }
+}
+
+// Scroll bars for annotation tracks whose rows scroll (Fit / Scroll in the Tracks window) and
+// have more rows than fit. Always shown while they overflow: a thin bar at the right of the
+// track, drawn in the theme's scrollbar colours. Drag the thumb, click above or below it to
+// page, or use the wheel over the track.
+void drawImGuiTrackScrollbars(Manager::GwPlot* plot) {
+    if (plot->mode != Manager::Show::SINGLE || plot->remoteCommand || plot->regions.empty()) return;
+    struct Drag { float startMouse{0}, startScroll{0}; };
+    static std::unordered_map<size_t, Drag> drags;
+    const float ms = std::max(1.0f, plot->monitorScale);
+    auto& io = ImGui::GetIO();
+    const int last = (int)plot->regions.size() - 1;
+    const float right = (plot->regionLeft(last) + plot->regionW(last) - plot->gap) / ms;
+    for (int i = 0; i < (int)plot->tracks.size(); ++i) {
+        const float range = plot->trackScrollRange(i);
+        if (range <= 0) continue;
+        const auto& t = plot->tracks[i];
+        const float top = plot->trackTopOf(i) / ms;
+        const float height = std::max(1.0f, float(t.px_height - t.genotypePx) / ms);
+        const float content = t.contentPx / ms;
+        const float width = 10.0f;
+        ImGui::SetNextWindowPos(ImVec2(right - width, top), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(width, height), ImGuiCond_Always);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(1, 1));
+        char id[48];
+        std::snprintf(id, sizeof(id), "##track_scroll_%d", i);
+        ImGui::Begin(id, nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+            ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
+            ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollWithMouse);
+        ImGui::BringWindowToDisplayBack(ImGui::GetCurrentWindow());  // below every dialog
+        const ImVec2 p0 = ImGui::GetCursorScreenPos();
+        ImGui::InvisibleButton("##bar", ImVec2(width, height));
+        const bool hovered = ImGui::IsItemHovered(), active = ImGui::IsItemActive();
+        // Thumb: the visible share of the rows, at least a finger's height
+        const float scroll = std::min(t.scrollPx, range * ms) / ms;
+        const float thumbH = std::clamp(height * height / std::max(content, height), std::min(16.0f, height), height);
+        const float travel = std::max(height - thumbH, 1.0f);
+        const float thumbY = p0.y + travel * (scroll / (range / ms));
+        auto& drag = drags[(size_t)i];
+        if (ImGui::IsItemActivated()) {
+            const float my = io.MousePos.y;
+            if (my < thumbY || my > thumbY + thumbH) {  // page towards the click
+                plot->scrollTrackRows(i, (my < thumbY ? -1.f : 1.f) * float(t.px_height - t.genotypePx) * 0.9f);
+            }
+            drag.startMouse = my;
+            drag.startScroll = plot->tracks[i].scrollPx;
+        } else if (active && io.MouseDelta.y != 0.0f) {
+            const float wanted = drag.startScroll + (io.MousePos.y - drag.startMouse) * (range / travel);
+            plot->scrollTrackRows(i, wanted - plot->tracks[i].scrollPx);
+        }
+        if (hovered && io.MouseWheel != 0.0f) plot->scrollTrackRows(i, -io.MouseWheel * plot->fonts.overlayHeight * 2.0f);
+        drawScrollBarShape(ImGui::GetWindowDrawList(), p0, width, height, thumbY, thumbH, hovered, active);
         ImGui::End();
         ImGui::PopStyleVar(2);
     }

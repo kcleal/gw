@@ -866,6 +866,19 @@ index or name, then a comma-separated list of fields; `auto` restores the defaul
 
 <br>
 
+- ## track-scroll
+
+Choose how a track shows more feature rows than fit its height: `fit` shrinks the rows so every
+row is shown (the default); `scroll` keeps them readable, with labels, and gives the track a scroll
+bar. With only a track, switches between the two. See
+[Scrolling tracks]({{ site.baseurl }}/guide/tracks.html#scrolling-tracks).
+
+    track-scroll
+    track-scroll 0
+    track-scroll genes scroll
+
+<br>
+
 - ## translate, translate_frame, translate_strand, translate_code
 
 Translate reads into amino acids. `translate` toggles translation; the sub-commands set the reading

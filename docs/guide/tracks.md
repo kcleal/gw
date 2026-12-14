@@ -55,6 +55,19 @@ Tracks to load at every startup are set in **Settings → Tracks**.
 junctions as arcs with read counts (forward strand above, reverse below); `introns bars` switches
 back.
 
+## Scrolling tracks
+
+With **Expand tracks** on, overlapping features stack in rows. By default a track fits all of its
+rows into its height, so with many rows they get thin and lose their labels. Click **Fit** on the
+track's row in **Main menu → Tracks**, or the matching button beside the track's label on screen
+(shown with the close and hide buttons when the pointer is over the label), to switch it to **Scroll**: rows keep a readable height with
+labels, and when there are more than fit, the track gets a scroll bar on the right. Drag the bar,
+click above or below it to page, or use the mouse wheel over the track (ctrl + wheel still zooms).
+The same switch is the `track-scroll` command:
+
+    track-scroll 0 scroll
+    track-scroll genes fit
+
 ## Feature labels
 
 By default a feature is labelled with its ID (VCF/BCF), gene name (GFF3/GTF) or name column

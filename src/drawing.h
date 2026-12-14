@@ -147,16 +147,25 @@ namespace Drawing {
     // the click/hover handlers both use it, so a click resolves to the row drawn there.
     // Each row holds a block of height h and, when labels are shown, a label below it;
     // that content is centred within the row.
+    // A track that scrolls (GwTrack::scrollRows) keeps rows at least this tall, with labels,
+    // and scrolls through the rest; a track that fits shrinks its rows to show them all.
     struct TrackRowLayout {
-        float top;        // canvas y of the first row
+        float top;        // canvas y of the first row (scrolled)
         float rowStep;    // height of each row
         float h;          // block height
         float contentPad; // offset from a row's top to its block's top
         bool labels;      // whether feature labels are drawn
+        float content;    // height of all the rows; more than pxHeight when they scroll
+        float offset;     // how far they are scrolled
     };
 
+    inline float trackScrollRowStep(float overlayHeight, float gap, float monitorScale) {
+        return 10 * monitorScale + overlayHeight + 2 * monitorScale + gap * 0.5f;
+    }
+
     inline TrackRowLayout trackRowLayout(float trackTop, float pxHeight, int nLevels,
-                                         float overlayHeight, float gap, float monitorScale) {
+                                         float overlayHeight, float gap, float monitorScale,
+                                         bool scroll = false, float scrollPx = 0) {
         nLevels = std::max(nLevels, 1);
         const float pad = gap * 0.5f;
         TrackRowLayout L{};
@@ -164,6 +173,17 @@ namespace Drawing {
         L.rowStep = std::fmax((pxHeight - pad - pad) / (float)nLevels, 1.0f);
         L.h = std::fmin(L.rowStep * 0.35f, 10 * monitorScale);
         L.labels = overlayHeight * (float)nLevels < pxHeight / 2;
+        L.content = pxHeight;
+        L.offset = 0;
+        const float step = trackScrollRowStep(overlayHeight, gap, monitorScale);
+        if (scroll && L.rowStep < step) {  // too many rows to show at a readable height
+            L.rowStep = step;
+            L.h = std::fmin(step * 0.35f, 10 * monitorScale);
+            L.labels = true;
+            L.content = step * (float)nLevels + pad + pad;
+            L.offset = std::clamp(scrollPx, 0.0f, std::fmax(L.content - pxHeight, 0.0f));
+            L.top -= L.offset;
+        }
         const float content = L.h + (L.labels ? overlayHeight + monitorScale * 2 : 0);
         L.contentPad = std::fmax((L.rowStep - content) * 0.5f, 0.0f);
         return L;

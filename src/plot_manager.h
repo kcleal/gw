@@ -217,6 +217,10 @@ namespace Manager {
         float trackTopOf(int trackIdx) const;
         // The feature row of a track under canvas y, laid out as drawTracks() draws it.
         int trackLevelAt(int trackIdx, int regionIdx, float y) const;
+        // Scroll a track's feature rows by dy pixels (scrolling tracks only); true if it moved
+        bool scrollTrackRows(int trackIdx, float dy);
+        // How far a track's rows can scroll (0 when they fit)
+        float trackScrollRange(int trackIdx) const;
         bool   tracksLayoutDirty{true};
         float  cachedAvailableHeight{-1.0f};
         size_t cachedNbams{SIZE_MAX};

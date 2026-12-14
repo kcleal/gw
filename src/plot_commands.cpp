@@ -2688,18 +2688,9 @@ namespace Commands {
     // track-labels                      list the label fields of each track
     // track-labels <index|name>         list the fields the track offers
     // track-labels <index|name> <fields|auto>   e.g. track-labels 0 INFO:SVTYPE,INFO:SVLEN
-    Err set_track_labels(Plot* p, const std::vector<std::string>& parts, std::ostream& out) {
-        if (parts.size() < 2) {
-            if (p->tracks.empty()) out << "No tracks loaded\n";
-            for (size_t i = 0; i < p->tracks.size(); ++i) {
-                HGW::GwTrack& trk = p->tracks[i];
-                out << "track" << i << "  " << trackLabel(trk) << "  ";
-                if (!trk.supportsLabelFields()) out << "-\n";
-                else out << (trk.resolveLabelFields() ? trk.labelFields : std::string("auto")) << "\n";
-            }
-            return Err::NONE;
-        }
-        const std::string& target = parts[1];
+    // The track named by a command argument: its index, or a unique (case-insensitive) part of
+    // its label. -1, with the error written to out, when there is none or more than one.
+    static int findTrackArg(Plot* p, const std::string& target, std::ostream& out) {
         int idx = -1;
         if (!target.empty() && std::all_of(target.begin(), target.end(), [](unsigned char c) { return std::isdigit(c); })) {
             try { idx = std::stoi(target); } catch (...) { idx = -1; }
@@ -2716,13 +2707,54 @@ namespace Commands {
             }
             if (hits > 1) {
                 out << termcolor::red << "Error:" << termcolor::reset << " '" << target << "' matches " << hits << " tracks\n";
+                return -1;
+            }
+        }
+        if (idx < 0) out << termcolor::red << "Error:" << termcolor::reset << " no track matching '" << target << "'\n";
+        return idx;
+    }
+
+    // track-scroll                          list whether each track fits or scrolls
+    // track-scroll <index|name>             switch between fit and scroll
+    // track-scroll <index|name> fit|scroll
+    Err set_track_scroll(Plot* p, const std::vector<std::string>& parts, std::ostream& out) {
+        if (parts.size() < 2) {
+            if (p->tracks.empty()) out << "No tracks loaded\n";
+            for (size_t i = 0; i < p->tracks.size(); ++i)
+                out << "track" << i << "  " << trackLabel(p->tracks[i]) << "  " << (p->tracks[i].scrollRows ? "scroll" : "fit") << "\n";
+            return Err::NONE;
+        }
+        const int idx = findTrackArg(p, parts[1], out);
+        if (idx < 0) return Err::NONE;
+        HGW::GwTrack& trk = p->tracks[idx];
+        bool scroll = !trk.scrollRows;
+        if (parts.size() > 2) {
+            if (parts[2] == "scroll" || parts[2] == "on") scroll = true;
+            else if (parts[2] == "fit" || parts[2] == "off") scroll = false;
+            else {
+                out << termcolor::red << "Error:" << termcolor::reset << " expected 'fit' or 'scroll'\n";
                 return Err::NONE;
             }
         }
-        if (idx < 0) {
-            out << termcolor::red << "Error:" << termcolor::reset << " no track matching '" << target << "'\n";
+        trk.scrollRows = scroll;
+        trk.scrollPx = 0;
+        p->redraw = true;
+        return Err::NONE;
+    }
+
+    Err set_track_labels(Plot* p, const std::vector<std::string>& parts, std::ostream& out) {
+        if (parts.size() < 2) {
+            if (p->tracks.empty()) out << "No tracks loaded\n";
+            for (size_t i = 0; i < p->tracks.size(); ++i) {
+                HGW::GwTrack& trk = p->tracks[i];
+                out << "track" << i << "  " << trackLabel(trk) << "  ";
+                if (!trk.supportsLabelFields()) out << "-\n";
+                else out << (trk.resolveLabelFields() ? trk.labelFields : std::string("auto")) << "\n";
+            }
             return Err::NONE;
         }
+        const int idx = findTrackArg(p, parts[1], out);
+        if (idx < 0) return Err::NONE;
         HGW::GwTrack& trk = p->tracks[idx];
         if (!trk.supportsLabelFields()) {
             out << termcolor::red << "Error:" << termcolor::reset << " label fields can be set for VCF/BCF, GFF3, GTF and bigBed tracks\n";
@@ -3362,6 +3394,7 @@ namespace Commands {
                 {"region-width", PARAMS { return set_region_width(p, parts, out); }},
                 {"bam-height", PARAMS { return set_bam_height(p, parts, out); }},
                 {"track-labels", PARAMS { return set_track_labels(p, parts, out); }},
+                {"track-scroll", PARAMS { return set_track_scroll(p, parts, out); }},
                 {"sort",     PARAMS { return sort_command(p, command, parts, out); }},
                 {"header",   PARAMS { return header_command(p, command, parts, out); }},
 

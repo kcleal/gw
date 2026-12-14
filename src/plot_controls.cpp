@@ -26,6 +26,7 @@
 #include "drawing.h"
 #include "plot_commands.h"
 #include "menu.h"
+#include "imgui.h"
 #include "segments.h"
 #include "termcolor.h"
 #include "term_out.h"
@@ -4016,6 +4017,20 @@ namespace Manager {
 
 
     void GwPlot::scrollGesture(double xoffset, double yoffset) {
+        // Over a track whose rows scroll, the wheel scrolls them (ctrl + wheel still zooms)
+        if (mode == Manager::SINGLE && !ctrlPress && std::fabs(yoffset) > std::fabs(xoffset) &&
+                ImGui::GetCurrentContext() != nullptr) {
+            const ImVec2 m = ImGui::GetIO().MousePos;
+            const float s = std::max(1.0f, monitorScale);
+            const float y = m.y * s;
+            for (int i = 0; i < (int)tracks.size(); ++i) {
+                if (trackScrollRange(i) <= 0) continue;
+                const float top = trackTopOf(i);
+                if (y < top || y >= top + tracks[i].px_height - tracks[i].genotypePx || m.x * s >= drawingWidth()) continue;
+                scrollTrackRows(i, (float)-yoffset * fonts.overlayHeight * 2.0f);
+                return;
+            }
+        }
         if (mode == Manager::SINGLE) {
             if (std::fabs(yoffset) > std::fabs(xoffset) && 0.1 < std::fabs(yoffset)) {
                 if (yoffset < 0) {

@@ -128,9 +128,10 @@ namespace Undo {
             std::string name, labelFields;
             std::vector<std::string> genotypeLabels;
             const sam_hdr_t* bam;  // splice-junction track: its alignment file
+            bool scrollRows;
             bool operator==(const TrackRec& o) const {
                 return bam == o.bam && id == o.id && hidden == o.hidden && height == o.height && name == o.name &&
-                       labelFields == o.labelFields && genotypeLabels == o.genotypeLabels;
+                       labelFields == o.labelFields && genotypeLabels == o.genotypeLabels && scrollRows == o.scrollRows;
             }
         };
 
@@ -208,7 +209,7 @@ namespace Undo {
                 s.tracks.push_back({trackId(t), t.hidden, t.height_fraction, t.name,
                                     labelSpec(t), t.genotypeLabels,
                                     t.kind == HGW::FType::INTRON && t.bamIndex >= 0 && t.bamIndex < (int)p.headers.size()
-                                        ? p.headers[t.bamIndex] : nullptr});
+                                        ? p.headers[t.bamIndex] : nullptr, t.scrollRows});
                 if (t.kind != HGW::FType::ROI) continue;
                 for (const auto& chrom : t.allBlocks)
                     for (const auto& b : chrom.second.data)
@@ -610,6 +611,7 @@ namespace Undo {
                     t.height_fraction = r.height;
                     t.name = r.name;
                     t.genotypeLabels = r.genotypeLabels;
+                    t.scrollRows = r.scrollRows;
                     if (t.kind == HGW::FType::INTRON) {
                         auto it = std::find(p.headers.begin(), p.headers.end(), r.bam);
                         t.bamIndex = it == p.headers.end() ? -1 : (int)(it - p.headers.begin());

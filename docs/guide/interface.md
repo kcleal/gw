@@ -122,11 +122,13 @@ side of the window.
 
 ## Tracks panel
 
-**Main menu → Tracks** opens the Tracks window. At the top, choose the genome and filter the
-track lists. **Visible tracks** lists every loaded file: move files up or down, set panel heights,
-show a BAM header, switch on the intron track, hide a file with the eye button, or close it.
-Below it, annotation tracks for the genome are grouped as in the UCSC Genome Browser; tick one to
-add it ([Browsing tracks]({{ site.baseurl }}/guide/remote.html#browsing-tracks)).
+**Main menu → Tracks** opens the Tracks window. **Visible tracks** lists every loaded file: move
+files up or down, set panel heights, show a BAM header, switch on the intron track, hide a file
+with the eye button, or close it. **Fit** / **Scroll** on a track sets how it shows more feature
+rows than fit ([Scrolling tracks]({{ site.baseurl }}/guide/tracks.html#scrolling-tracks)).
+Below, under **Add tracks**, choose the genome and filter the lists: annotation tracks for the
+genome are grouped as in the UCSC Genome Browser; tick one to add it
+([Browsing tracks]({{ site.baseurl }}/guide/remote.html#browsing-tracks)).
 
 ![The track manager]({{ site.baseurl }}/assets/images/v2/track_manager.png)
 

@@ -17,7 +17,8 @@ namespace Menu {
 // Small close or hide pill shown beside a data label while the pointer is over the label
 // (or in the label's place when data labels are hidden).
 // Borderless pill in the Skia label colours (bgPaint fill, tcDel glyph).
-static bool drawLabelButton(Manager::GwPlot* plot, const char* id, ImVec2 pos, float side, const char* tooltip, bool eye) {
+enum class LabelGlyph { Close, Eye, Fit, Scroll };
+static bool drawLabelButton(Manager::GwPlot* plot, const char* id, ImVec2 pos, float side, const char* tooltip, LabelGlyph glyphKind) {
     auto toImCol = [](SkColor c, float alpha = 1.f) {
         return IM_COL32(SkColorGetR(c), SkColorGetG(c), SkColorGetB(c), (int)(255 * alpha));
     };
@@ -42,8 +43,24 @@ static bool drawLabelButton(Manager::GwPlot* plot, const char* id, ImVec2 pos, f
     if (hovered) dl->AddRectFilled(pos, p1, toImCol(theme.tcDel.getColor(), 0.12f), 2.5f);
     const ImU32 glyph = toImCol(theme.tcDel.getColor());
     const ImVec2 c(pos.x + side * 0.5f, pos.y + side * 0.5f);
-    if (eye) {
+    if (glyphKind == LabelGlyph::Eye) {
         strokeEyeGlyph(dl, c, side * 0.28f, glyph, 1.5f, false);
+    } else if (glyphKind == LabelGlyph::Fit) {
+        // Rows squeezed between two inward chevrons
+        const float a = side * 0.16f, top = c.y - side * 0.26f, bot = c.y + side * 0.26f;
+        dl->PathLineTo(ImVec2(c.x - a, top)); dl->PathLineTo(ImVec2(c.x, top + a)); dl->PathLineTo(ImVec2(c.x + a, top));
+        dl->PathStroke(glyph, 0, 1.5f);
+        dl->PathLineTo(ImVec2(c.x - a, bot)); dl->PathLineTo(ImVec2(c.x, bot - a)); dl->PathLineTo(ImVec2(c.x + a, bot));
+        dl->PathStroke(glyph, 0, 1.5f);
+        strokeGlyphLine(dl, ImVec2(c.x - side * 0.22f, c.y), ImVec2(c.x + side * 0.22f, c.y), glyph, 1.5f);
+    } else if (glyphKind == LabelGlyph::Scroll) {
+        // Rows beside a scroll bar
+        const float l = c.x - side * 0.24f, r = c.x + side * 0.06f;
+        for (float dy : {-0.18f, 0.0f, 0.18f})
+            strokeGlyphLine(dl, ImVec2(l, c.y + side * dy), ImVec2(r, c.y + side * dy), glyph, 1.5f);
+        const float bx = c.x + side * 0.2f;
+        strokeGlyphLine(dl, ImVec2(bx, c.y - side * 0.26f), ImVec2(bx, c.y + side * 0.26f), toImCol(theme.tcDel.getColor(), 0.4f), 1.5f);
+        strokeGlyphLine(dl, ImVec2(bx, c.y - side * 0.26f), ImVec2(bx, c.y - side * 0.02f), glyph, 2.5f);
     } else {
         const float arm = side * 0.18f;
         strokeGlyphLine(dl, ImVec2(c.x - arm, c.y - arm), ImVec2(c.x + arm, c.y + arm), glyph, 1.5f);
@@ -55,24 +72,33 @@ static bool drawLabelButton(Manager::GwPlot* plot, const char* id, ImVec2 pos, f
     return clicked;
 }
 
-// True when the pointer is over a label or the close and hide pills to its right
-static bool overLabelOrButtons(float sx, float sy, float sw, float sh) {
+// True when the pointer is over a label or the pills to its right (two, or three for a
+// track that can fit or scroll its rows)
+static bool overLabelOrButtons(float sx, float sy, float sw, float sh, int pills = 2) {
     if (pointerOverOtherWindow()) return false;
     const ImVec2 m = ImGui::GetIO().MousePos;
-    return m.x >= sx && m.x <= sx + sw + 2 * (2.0f + sh) && m.y >= sy && m.y <= sy + sh;
+    return m.x >= sx && m.x <= sx + sw + pills * (2.0f + sh) && m.y >= sy && m.y <= sy + sh;
 }
 
-// Close then hide pills, the first at pos
-struct LabelButtons { bool close, hide; };
-static LabelButtons drawLabelButtons(Manager::GwPlot* plot, const char* kind, int index, ImVec2 pos, float side) {
+// Close then hide pills, the first at pos; then, for a track drawn as rows (fitRows >= 0), a
+// pill showing whether its rows fit (0) or scroll (1), which switches between the two
+struct LabelButtons { bool close, hide, fit; };
+static LabelButtons drawLabelButtons(Manager::GwPlot* plot, const char* kind, int index, ImVec2 pos, float side, int fitRows = -1) {
     char id[64];
     std::snprintf(id, sizeof(id), "##datalabel_close_%s%d", kind, index);
     const bool isBam = std::strcmp(kind, "bam") == 0;
     LabelButtons hit{};
-    hit.close = drawLabelButton(plot, id, pos, side, isBam ? "Close file" : "Close track", false);
+    hit.close = drawLabelButton(plot, id, pos, side, isBam ? "Close file" : "Close track", LabelGlyph::Close);
     std::snprintf(id, sizeof(id), "##datalabel_hide_%s%d", kind, index);
     hit.hide = drawLabelButton(plot, id, ImVec2(pos.x + side + 2.0f, pos.y), side,
-                               "Hide. Show it again from View > Hide", true);
+                               "Hide. Show it again from View > Hide", LabelGlyph::Eye);
+    if (fitRows >= 0) {
+        std::snprintf(id, sizeof(id), "##datalabel_fit_%s%d", kind, index);
+        hit.fit = drawLabelButton(plot, id, ImVec2(pos.x + 2 * (side + 2.0f), pos.y), side,
+                                  fitRows == 1 ? "Rows scroll at a readable height. Click to fit every row instead"
+                                               : "Rows fit the track. Click to keep them readable and scroll instead",
+                                  fitRows == 1 ? LabelGlyph::Scroll : LabelGlyph::Fit);
+    }
     return hit;
 }
 
@@ -290,16 +316,19 @@ void drawImGuiDataLabels(Manager::GwPlot* plot,
         float sw = lw / ms;
         float sh = lh / ms;
 
+        const int pills = trk.drawsRows() ? 3 : 2;
         auto trackButtons = [&](ImVec2 pos) {
-            const LabelButtons hit = drawLabelButtons(plot, "trk", (int)ti, pos, sh);
+            const LabelButtons hit = drawLabelButtons(plot, "trk", (int)ti, pos, sh,
+                                                      trk.drawsRows() ? (int)trk.scrollRows : -1);
             if (hit.close)
                 askClose(false, (int)ti, trk.name.empty() ? std::filesystem::path(trk.path).filename().string() : trk.name);
             if (hit.hide) pending = "hide track" + std::to_string(ti);
+            if (hit.fit) pending = "track-scroll " + std::to_string(ti) + (trk.scrollRows ? " fit" : " scroll");
         };
 
         char winLabel[64];
         if (!labels) {
-            if (overLabelOrButtons(sx, sy, std::max(0.0f, sw - 2 * (2.0f + sh)), sh)) trackButtons(ImVec2(sx, sy));
+            if (overLabelOrButtons(sx, sy, std::max(0.0f, sw - pills * (2.0f + sh)), sh, pills)) trackButtons(ImVec2(sx, sy));
             trackY += trk.px_height;
             continue;
         }
@@ -378,7 +407,7 @@ void drawImGuiDataLabels(Manager::GwPlot* plot,
             ImGui::End();
             ImGui::PopStyleVar();
 
-            if (overLabelOrButtons(sx, sy, sw, sh)) trackButtons(ImVec2(sx + sw + 2.0f, sy));
+            if (overLabelOrButtons(sx, sy, sw, sh, pills)) trackButtons(ImVec2(sx + sw + 2.0f, sy));
         }
 
         // "GT: sample" labels of a VCF/BCF track's genotype rows: same box as drawTrackGenotypes()

@@ -227,6 +227,8 @@ namespace HGW {
 
         // Numeric signal (bigWig, bedGraph): drawn as bars with a value axis
         bool isSignal() const { return kind == BIGWIG || kind == BEDGRAPH; }
+        // Drawn as rows of features, so it can fit or scroll them (scrollRows)
+        bool drawsRows() const { return !isSignal() && kind != SEG && kind != BEDPE && !(kind == INTRON && sashimi); }
         // bigBed column names and descriptions from the file's autoSql schema (full BED
         // columns, chrom first); empty when the file has none.
         std::vector<std::string> bbFieldNames, bbFieldDescs;
@@ -259,6 +261,9 @@ namespace HGW {
             return sample < sampleNames.size() ? "GT: " + sampleNames[sample] : std::string();
         }
         std::string genotypes;  // genotypes of the current record, see Utils::TrackBlock
+        bool scrollRows{false};  // feature rows keep a readable height and scroll, rather than shrinking to fit
+        float scrollPx{0};       // how far the feature rows are scrolled, in pixels
+        float contentPx{0};      // height of the feature rows in the tallest region; set when drawn
         double height_fraction{0};  // 0 = use default share; >0 = this track's fraction of canvas height
 
         void setPaint(SkPaint &faceColour);

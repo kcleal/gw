@@ -2965,6 +2965,7 @@ namespace Drawing {
         SkPathBuilder path2{};
 
         bool expanded = opts.expand_tracks;
+        for (auto &trk: tracks) trk.contentPx = 0;  // the tallest region's rows, measured below
 
         int regionIdx = 0;
         for (auto &rgn: regions) {
@@ -3087,7 +3088,14 @@ namespace Drawing {
                 const float featureHeight = (float)trk.px_height - trk.genotypePx;
 
                 const TrackRowLayout rows = trackRowLayout(trackTop, featureHeight, nLevels,
-                                                           fonts.overlayHeight, gap, monitorScale);
+                                                           fonts.overlayHeight, gap, monitorScale,
+                                                           trk.scrollRows, trk.scrollPx);
+                trk.contentPx = std::fmax(trk.contentPx, rows.content);
+                const bool scrolled = rows.content > featureHeight;
+                if (scrolled) {  // rows scroll under the feature area only, not the genotype bands
+                    canvas->save();
+                    canvas->clipRect({padX, trackTop + monitorScale, right, std::fmin(trackTop + featureHeight, trackBottom)}, false);  // below the divider
+                }
                 float blockStep = rows.rowStep;
                 float h = rows.h;
 
@@ -3158,6 +3166,7 @@ namespace Drawing {
                         canvas->drawTextBlob(t.text, t.x, t.y, opts.theme.tcDel);
                     }
                 }
+                if (scrolled) canvas->restore();
 
                 if (genotypeBand > 0) {
                     // the stacked pills together are as tall as one of the track's own blocks

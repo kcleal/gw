@@ -1417,6 +1417,7 @@ namespace Manager {
         // Hidden tracks, and track heights, saved as track_heightN beside the trackN data key
         for (size_t i = 0; i < tracks.size() && i < trackKeys.size(); ++i) {
             tracks[i].hidden = show.has("track_hidden" + trackKeys[i].substr(5));
+            tracks[i].scrollRows = show.has("track_scroll" + trackKeys[i].substr(5));
             const std::string key = "track_height" + trackKeys[i].substr(5);
             if (!show.has(key)) continue;
             try {
@@ -1474,6 +1475,7 @@ namespace Manager {
                                            std::to_string(item.height_fraction));
                 }
                 if (item.hidden) extraShow.emplace_back("track_hidden" + std::to_string(track_paths.size()), "1");
+                if (item.scrollRows) extraShow.emplace_back("track_scroll" + std::to_string(track_paths.size()), "1");
                 track_paths.push_back(item.path);
             }
         }
@@ -1726,7 +1728,6 @@ namespace Manager {
             }
 
             bool sceneRedraw = redraw;
-            redraw = false;
             uiWakeAt = 0;
             prepareImGui(pending_settings_close);
             sceneRedraw = sceneRedraw || redraw;
@@ -2263,8 +2264,27 @@ namespace Manager {
         // Feature rows sit above any genotype bands
         const Drawing::TrackRowLayout rows = Drawing::trackRowLayout(trackTopOf(trackIdx),
                                                                      tracks[trackIdx].px_height - tracks[trackIdx].genotypePx,
-                                                                     nLevels, fonts.overlayHeight, gap, monitorScale);
+                                                                     nLevels, fonts.overlayHeight, gap, monitorScale,
+                                                                     tracks[trackIdx].scrollRows, tracks[trackIdx].scrollPx);
         return Drawing::trackRowAt(rows, y, nLevels);
+    }
+
+    float GwPlot::trackScrollRange(int trackIdx) const {
+        if (trackIdx < 0 || trackIdx >= (int)tracks.size()) return 0;
+        const auto &t = tracks[trackIdx];
+        if (!t.scrollRows || t.px_height <= 0) return 0;
+        return std::fmax(t.contentPx - float(t.px_height - t.genotypePx), 0.0f);
+    }
+
+    bool GwPlot::scrollTrackRows(int trackIdx, float dy) {
+        const float range = trackScrollRange(trackIdx);
+        if (range <= 0) return false;
+        auto &t = tracks[trackIdx];
+        const float next = std::clamp(std::fmin(t.scrollPx, range) + dy, 0.0f, range);
+        if (next == t.scrollPx) return false;
+        t.scrollPx = next;
+        redraw = true;  // the reads are unchanged, so processed stays as it is
+        return true;
     }
 
     // Derives each annotation track's pixel height from its height_fraction. Only
@@ -3306,6 +3326,7 @@ namespace Manager {
         Menu::drawImGuiCursorLine(this);
         Menu::drawImGuiTrackSeparators(this);
         Menu::drawImGuiAlignmentScrollbars(this);
+        Menu::drawImGuiTrackScrollbars(this);
         Menu::drawImGuiYlimBox(this);
         redraw_before = redraw;
         Menu::drawImGuiChromosomeList(this, redraw);
