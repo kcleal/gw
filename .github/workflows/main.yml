@@ -309,3 +309,17 @@ jobs:
             notes=(--generate-notes)
           fi
           gh release create "$tag" dist/* --target "$GITHUB_SHA" --title "GW $tag" "${notes[@]}"
+
+      # Starts the Bump gw workflow in kcleal/homebrew-gw, which opens a PR updating the formula.
+      # Needs the HOMEBREW_TAP_TOKEN secret: a fine-grained token for kcleal/homebrew-gw with
+      # Contents read and write. Without it the release still succeeds and this step is skipped.
+      - name: notify Homebrew tap
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::HOMEBREW_TAP_TOKEN is not set, so the Homebrew tap was not notified"
+            exit 0
+          fi
+          gh api repos/kcleal/homebrew-gw/dispatches \
+            -f event_type=gw-release -f "client_payload[tag]=v${version}"
