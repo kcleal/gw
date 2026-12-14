@@ -11,20 +11,23 @@ GW
 
 .. |Li badge| image:: https://anaconda.org/bioconda/gw/badges/license.svg
    :target: https://github.com/kcleal/gw/blob/master/LICENSE.md
-   
+
 .. |Dl badge| image:: https://img.shields.io/conda/dn/bioconda/gw.svg
    :target: http://bioconda.github.io/recipes/gw/README.html
 
-.. image:: include/resources/images/banner.png
+.. image:: docs/assets/images/v2/main_window.png
     :align: center
+    :alt: GW showing reads at a structural variant, with the Variants panel on the right
+
+GW is a fast genome browser for sequencing data. It opens BAM/CRAM alignments, VCF/BCF variants
+and annotation tracks (BED, GFF3/GTF, bigWig/bigBed, bedGraph and more), and lets you review and
+label variants quickly. Use it through its point-and-click interface, through typed commands, or
+from the command line to draw images without opening a window. GW runs on macOS, Linux and
+Windows, and in the web browser.
 
 🌐 Run GW in your browser (WASM, no install): `<https://kcleal.github.io/gw/app/>`_
 
 ▶️ Same, with a demo BAM preloaded: `<https://kcleal.github.io/gw/app/demo.html>`_
-
-
-GW is a fast browser for genomic sequencing data (.bam/.cram format) used directly from the terminal. GW also
-allows you to view and annotate variants from vcf/bcf files.
 
 📖 Documentation: `<https://kcleal.github.io/gw/>`_ (v2 docs — v1 docs are archived `here <https://kcleal.github.io/gw/v1/>`_)
 
@@ -33,8 +36,8 @@ allows you to view and annotate variants from vcf/bcf files.
 📄 Paper: `<https://www.nature.com/articles/s41592-025-02749-5>`_
 
 .. note::
-   **GW v2 is here.** New in v2: a point-and-click ImGui interface, GW in the web browser,
-   undo/redo, resizable regions and panes, online genomes and data, an expanded command set, and a
+   **GW v2 is here.** New in v2: a point-and-click interface, GW in the web browser, undo/redo,
+   resizable regions and panes, online genomes and track browsing, an expanded command set, and a
    stable API with a remote viewer protocol. See the `release notes
    <https://github.com/kcleal/gw/releases>`_.
 
@@ -43,7 +46,15 @@ allows you to view and annotate variants from vcf/bcf files.
 ⚙️ Install
 ----------
 
-Download GW from the `Releases page <https://github.com/kcleal/gw/releases/latest>`_:
+With conda (bioconda)::
+
+    conda install -c bioconda -c conda-forge gw
+
+With Homebrew::
+
+    brew install kcleal/homebrew-gw/gw
+
+Or download GW from the `Releases page <https://github.com/kcleal/gw/releases/latest>`_:
 
 - **macOS (Apple silicon):** ``gw_macos_m1.dmg``. Drag GW into Applications. GW is not notarized
   by Apple, so the first time you open it, allow it in **System Settings → Privacy & Security →
@@ -52,7 +63,7 @@ Download GW from the `Releases page <https://github.com/kcleal/gw/releases/lates
   ``sudo apt install ./gw_*.deb``.
 - **Windows:** the ``.exe`` (built with MSYS2 UCRT64).
 
-Intel Macs and other platforms: build from source.
+To build from source:
 
 .. code-block:: shell
 
@@ -65,20 +76,18 @@ Intel Macs and other platforms: build from source.
 See the `install section of the documentation <https://kcleal.github.io/gw/install.html>`_ for
 platform-specific details.
 
-The conda and Homebrew packages still install GW v1.2.6 (see the `v1 install docs
-<https://kcleal.github.io/gw/v1/install/Install.html>`_):
-
-``conda install -c bioconda -c conda-forge gw``
-
-``brew install kcleal/homebrew-gw/gw``
-
 
 
 🚀 Quick Start
 ==============
+Run ``gw`` and pick a reference genome from the list, or give one on the command line. Then
+drag-and-drop BAM, VCF or track files onto the window, or use **Main menu → Open file**. Drag to
+pan, scroll to zoom, and click a read, the coverage or a feature to see its details. The
+`Quickstart <https://kcleal.github.io/gw/quickstart.html>`_ walks through the interface.
+
 Command line::
 
-    # Start gw (drag and drop bams into window)
+    # Start gw with the hg38 genome (drag and drop bams into the window)
     gw hg38
 
     # View start of chr1
@@ -91,7 +100,7 @@ Command line::
     gw hg38 -b '*.bam' -r chr1
     gw hg38 -b b1.bam -b b2.bam -r chr1
 
-    # Add a track BED/VCF/BCF/LABEL
+    # Add a track BED/GFF3/GTF/VCF/bigWig
     gw hg38 -b your.bam -r chr1 --track a.bed
 
     # png image to stdout
@@ -115,24 +124,29 @@ Command line::
     # Save some annotations
     gw hg38 -b your.bam -v var.vcf --labels Yes,No --out-labels labels.tsv
 
+All options: ``gw --help``.
 
-Here are a few GW commands (others are available). Access command box with ``:`` or ``/``::
+Every action in the menus also has a command. Press ``/`` to open the command bar; the list of
+commands narrows as you type. A few of them::
 
     help              # help menu
-    config            # open config file for editing
     chr1:1-20000      # Navigate to region
     add chr2:1-50000  # Append new region
-    rm 1              # Region at column index 1 removed
-    rm bam1           # Bam file at row index 1 removed
+    remove 1          # Region at column index 1 removed
+    remove bam1       # Bam file at row index 1 removed
     mate              # Move view to mate of read
     mate add          # mate added in new view
     line              # Toggle vertical line
     ylim 100          # View depth increased to 100
     find QNAME        # Highlight all reads with qname==QNAME
-    filter mapq >= 10 # Filer reads for mapq >= 10
+    filter mapq >= 10 # Filter reads for mapq >= 10
+    sort strand       # Sort reads by strand
     count             # Counts of all reads for each view point
     snapshot          # Save screenshot to .png
+    settings          # Open the settings window
     man COMMAND       # manual for command
+
+See `Commands <https://kcleal.github.io/gw/guide/commands.html>`_ for the full list.
 
 
 Sequencing data
@@ -141,18 +155,33 @@ To view a genomic region e.g. chr1:1-20000, supply an indexed reference genome a
 
     gw hg38 -b your.bam -r chr1:1-20000
 
-.. image:: include/resources/images/chr1.png
+.. image:: docs/assets/images/v2/alignments.png
     :align: center
+    :alt: Reads at a deletion, with discordant pairs joined by lines
+
+
+Annotation tracks
+-----------------
+Tracks appear below the alignments. Open them with ``--track``, by drag-and-drop, or browse
+online tracks for your genome from **Main menu → Tracks**::
+
+    gw hg38 -b your.bam -r chr1:1-20000 --track repeats.bed
+
+.. image:: docs/assets/images/v2/tracks.png
+    :align: center
+    :alt: Reads above a repeat annotation track
 
 
 Variant data
 -------------
-A variant file in .vcf/.bcf format can be opened in a GW window by either dragging-and-dropping or via the -v option::
+A variant file in .vcf/.bcf format can be opened in a GW window by either dragging-and-dropping or via the -v option.
+The Variants panel lists every record, and the tile view shows many variants at once for quick review and labelling::
 
     gw hg38.fa -b your.bam -v variants.vcf
 
-.. image:: include/resources/images/tiles.png
+.. image:: docs/assets/images/v2/tiles.png
     :align: center
+    :alt: Six variants shown as tiles, with the Variants panel on the right
 
 
 Benchmark

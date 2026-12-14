@@ -18,8 +18,14 @@ Pre-built GW v2 packages are on the [Releases page](https://github.com/kcleal/gw
 | Linux, Debian/Ubuntu x86-64 | `gw_*.deb` | `sudo apt install ./gw_*.deb` |
 | Windows | `.exe` | Built with MSYS2 UCRT64 |
 
-Intel Macs and other platforms need to [build from source](#build). conda and Homebrew still
-install v1.2.6 (see the [v1 install docs]({{ site.baseurl }}/v1/install/Install.html)).
+GW v2 is also packaged for conda and Homebrew:
+
+```shell
+conda install -c bioconda -c conda-forge gw
+brew install kcleal/homebrew-gw/gw
+```
+
+Other platforms can [build from source](#build).
 
 ## Requirements
 

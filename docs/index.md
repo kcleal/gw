@@ -29,5 +29,6 @@ For large files, [install GW locally]({{ site.baseurl }}/install.html). New to G
 
 {: .note }
 **GW v2 is released.** Download it for macOS (Apple silicon), Linux (.deb) or Windows from the
-[Releases page](https://github.com/kcleal/gw/releases/latest), or [build it from source]({{ site.baseurl }}/install.html).
-conda and Homebrew still install v1.2.6 (see the [v1 install docs]({{ site.baseurl }}/v1/install/Install.html)).
+[Releases page](https://github.com/kcleal/gw/releases/latest), install it with conda
+(`conda install -c bioconda -c conda-forge gw`) or Homebrew (`brew install kcleal/homebrew-gw/gw`),
+or [build it from source]({{ site.baseurl }}/install.html).
