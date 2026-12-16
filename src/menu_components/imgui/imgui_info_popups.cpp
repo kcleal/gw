@@ -771,10 +771,11 @@ static float splitMapHeight(size_t n) {
 
 // One row per alignment, top to bottom in the order of the read (5' to 3' as sequenced): its
 // location on the left, and on the right where it lies along the read, pointing the way it maps.
-// Returns a 'goto' command when a row was clicked
-static std::string drawSplitMap(const std::vector<SplitPiece>& pieces, int readLen, float width) {
-    std::string cmd;
-    if (pieces.size() < 2 || readLen <= 0) return cmd;
+// Rows whose alignment is in a shown region are drawn at full strength. Returns the row clicked, or -1
+static int drawSplitMap(const std::vector<SplitPiece>& pieces, int readLen, float width,
+                        const std::vector<Utils::Region>& shown) {
+    int clickedRow = -1;
+    if (pieces.size() < 2 || readLen <= 0) return clickedRow;
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     const float lineH = ImGui::GetTextLineHeight();
@@ -782,7 +783,7 @@ static std::string drawSplitMap(const std::vector<SplitPiece>& pieces, int readL
     const ImU32 textCol = ImGui::GetColorU32(ImGuiCol_Text);
     const ImU32 dimCol = ImGui::GetColorU32(ImGuiCol_TextDisabled);
     const ImU32 accent = ImGui::GetColorU32(ImGuiCol_CheckMark);
-    const ImU32 barCol = ImGui::GetColorU32(ImGuiCol_CheckMark, 0.45f);  // the clicked one is full strength
+    const ImU32 barCol = ImGui::GetColorU32(ImGuiCol_CheckMark, 0.45f);  // one in view is full strength
     const ImU32 barHov = ImGui::GetColorU32(ImGuiCol_CheckMark, 0.7f);
     const ImU32 trackCol = ImGui::GetColorU32(ImGuiCol_Separator);
     const ImU32 rowHov = ImGui::GetColorU32(ImGuiCol_HeaderHovered);
@@ -812,12 +813,16 @@ static std::string drawSplitMap(const std::vector<SplitPiece>& pieces, int readL
     const bool hoveredWin = ImGui::IsWindowHovered();
     for (size_t i = 0; i < pieces.size(); ++i) {
         const SplitPiece& pc = pieces[i];
+        bool inView = false;
+        for (const auto& r : shown) {
+            inView = inView || (r.chrom == pc.chrom && pc.pos - 1 < r.end && r.start < pc.pos - 1 + std::max(1, pc.refLen));
+        }
         const float yTop = y, yBot = y + rowH, mid = (yTop + yBot) * 0.5f;
         const bool hov = hoveredWin && mouse.x >= origin.x && mouse.x <= origin.x + width && mouse.y >= yTop && mouse.y < yBot;
         if (hov) dl->AddRectFilled(ImVec2(origin.x, yTop), ImVec2(origin.x + width, yBot), rowHov, 3.0f);
 
         const float ty = yTop + (rowH - lineH) * 0.5f;
-        dl->AddText(ImVec2(locX, ty), pc.clicked ? accent : textCol, loci[i].c_str());
+        dl->AddText(ImVec2(locX, ty), inView ? accent : textCol, loci[i].c_str());
         const std::string mq = "q" + std::to_string(pc.mapq);
         dl->AddText(ImVec2(mqX + mqW - ImGui::CalcTextSize(mq.c_str()).x, ty), dimCol, mq.c_str());
 
@@ -834,22 +839,18 @@ static std::string drawSplitMap(const std::vector<SplitPiece>& pieces, int readL
             poly[0] = ImVec2(x0, mid - h); poly[1] = ImVec2(x1, mid - h); poly[2] = ImVec2(x1 + tipW, mid);
             poly[3] = ImVec2(x1, mid + h); poly[4] = ImVec2(x0, mid + h);
         }
-        dl->AddConvexPolyFilled(poly, 5, pc.clicked ? accent : (hov ? barHov : barCol));
+        dl->AddConvexPolyFilled(poly, 5, inView ? accent : (hov ? barHov : barCol));
 
         if (hov) {
-            ImGui::SetTooltip("Read bases %d-%d, %s:%lld-%lld (%c strand)%s\nClick to go there", pc.qs + 1, pc.qe,
+            ImGui::SetTooltip("Read bases %d-%d, %s:%lld-%lld (%c strand)%s%s\nClick to go there", pc.qs + 1, pc.qe,
                               pc.chrom.c_str(), pc.pos, pc.pos + std::max(1, pc.refLen) - 1, pc.rev ? '-' : '+',
-                              pc.clicked ? "\nThe alignment you clicked" : "");
-            if (ImGui::IsMouseClicked(0)) {
-                const long long padBp = std::max(50LL, (long long) pc.refLen / 5);
-                cmd = "goto " + pc.chrom + ":" + std::to_string(std::max(1LL, pc.pos - padBp)) + "-"
-                    + std::to_string(pc.pos + pc.refLen + padBp);
-            }
+                              pc.clicked ? "\nThe alignment you clicked" : "", inView ? "\nIn view" : "");
+            if (ImGui::IsMouseClicked(0)) clickedRow = (int) i;
         }
         y += rowH;
     }
     ImGui::Dummy(ImVec2(width, splitMapHeight(pieces.size())));
-    return cmd;
+    return clickedRow;
 }
 
 static ImU32 baseColour(char b, const Themes::BaseTheme& t) {
@@ -1241,13 +1242,16 @@ void drawImGuiInfoPopup(Manager::GwPlot* plot) {
             const bool closeAll = drawPopupGroupControls(plot, kind, docked, 4, items, rp.uid);
 
             if (split.size() >= 2) {
-                const std::string go = drawSplitMap(split, splitReadLen, ImGui::GetContentRegionAvail().x);
-                if (!go.empty()) {
+                const int row = drawSplitMap(split, splitReadLen, ImGui::GetContentRegionAvail().x, plot->regions);
+                if (row >= 0) {
+                    const SplitPiece& pc = split[row];
                     if (plot->remoteCommand) {
-                        plot->remoteCommand(go);
+                        const long long padBp = std::max(50LL, (long long) pc.refLen / 5);
+                        plot->remoteCommand("goto " + pc.chrom + ":" + std::to_string(std::max(1LL, pc.pos - padBp)) + "-"
+                                            + std::to_string(pc.pos + pc.refLen + padBp));
                     } else {
-                        plot->pendingHighlightQname = rp.qname;  // marked again in the region it opens
-                        pendingAction = PendingReadPopupAction{rp, go};
+                        // Keeps the sort, filters and the other regions; a place visited before comes back as it was left
+                        plot->jumpToAlignment(rp.regionSelection >= 0 ? rp.regionSelection : plot->regionSelection, pc.chrom, pc.pos, pc.refLen, rp.qname);
                     }
                 }
             }

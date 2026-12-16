@@ -103,6 +103,7 @@ namespace Drawing {
         int translation_frame{0};
         bool forward_strand{true};
         bool translation_row_locked{false};
+        int translationFrames{0};  // frames picked in the lanes, one bit each; 0 shows one frame
         bool drawLine{false};
         float mouseX{0};
     };
@@ -202,19 +203,51 @@ namespace Drawing {
         return std::clamp(level, 0, std::max(nLevels, 1) - 1);
     }
 
-    // Helpers for translation-track layout so the GLFW click handler and the
-    // Skia renderer agree on where the AA text row is.
-    inline float translationTrackHeight(const Themes::Fonts &fonts, float gap) {
-        return fonts.overlayHeight * 4.0f + gap * 2.0f;
+    // Layout of the translation track, shared by the renderer, the click and hover handlers and the
+    // line tool. Three frame lanes, one per reading frame. With no frame picked the lanes are thin
+    // and the amino acids of one frame (hovered, or the set frame) are written in a row below them.
+    // A picked frame's lane is tall and holds its amino acids, and there is no row below.
+    struct TranslationLayout {
+        float top{0}, height{0};      // the track
+        float laneTop[3]{}, laneH[3]{};
+        bool letterRow{true};         // nothing picked: the letters are in a row under the lanes
+        float rowTop{0}, rowBottom{0}, rowBaseline{0};  // that row
+        float lanesTop() const { return laneTop[0]; }
+        float lanesBottom() const { return laneTop[2] + laneH[2]; }
+        // The lane at y (in the lane area), the nearest when y falls between two
+        int laneAt(float y) const {
+            for (int f = 0; f < 3; ++f) {
+                const float next = f < 2 ? laneTop[f + 1] : lanesBottom();
+                if (y < next) return f;
+            }
+            return 2;
+        }
+    };
+    inline TranslationLayout translationLayout(float trackTop, const Themes::Fonts &fonts, float gap, float monitorScale, int frames) {
+        TranslationLayout L;
+        const float oh = fonts.overlayHeight;
+        const float thin = oh * 0.55f, tall = oh * 1.6f, spacing = gap * 0.35f;
+        L.top = trackTop;
+        L.letterRow = (frames & 7) == 0;
+        float y = trackTop + gap * 1.5f;
+        for (int f = 0; f < 3; ++f) {
+            L.laneTop[f] = y;
+            L.laneH[f] = (frames & (1 << f)) ? tall : thin;
+            y += L.laneH[f] + (f < 2 ? spacing : 0.0f);
+        }
+        if (L.letterRow) {
+            L.rowTop = y + spacing;
+            L.rowBaseline = L.rowTop + oh * 0.8f + 2.5f * monitorScale;
+            L.rowBottom = L.rowTop + oh + 2.5f * monitorScale;
+        } else {
+            L.rowTop = L.rowBottom = L.rowBaseline = y;
+        }
+        // Never shorter than with the letter row, so picking a frame does not move the view below
+        L.height = std::max(oh * 4.0f + gap * 2.0f, y - trackTop + gap * 0.5f);
+        return L;
     }
-    inline std::pair<float, float> aaTextRowBounds(float refSpace, const Themes::Fonts &fonts, float gap) {
-        const float trackTop = refSpace - translationTrackHeight(fonts, gap);
-        const float laneAreaTop = trackTop + gap * 1.5f;
-        const float laneHeight = fonts.overlayHeight * 0.55f;
-        const float laneSpacing = gap * 0.35f;
-        const float laneAreaBottom = laneAreaTop + 3 * laneHeight + 2 * laneSpacing;
-        const float textTop = laneAreaBottom + laneSpacing;
-        return {textTop, textTop + fonts.overlayHeight};
+    inline float translationTrackHeight(const Themes::Fonts &fonts, float gap, float monitorScale, int frames) {
+        return translationLayout(0, fonts, gap, monitorScale, frames).height;
     }
 
 }

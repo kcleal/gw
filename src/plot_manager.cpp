@@ -931,8 +931,33 @@ namespace Manager {
     // Gaps cover the plot from the top down to the chromosome slider
     // Gaps open from the reference row down; the top bar and scale bar above are not cut
     float GwPlot::gapBandTop() const {
-        const float translation = opts.show_translation ? fonts.overlayHeight * 4.0f + gap * 2.0f : 0.0f;
-        return refSpace - translation - fonts.overlayHeight - gap * 0.5f;
+        return refSpace - translationHeight() - fonts.overlayHeight - gap * 0.5f;
+    }
+
+    float GwPlot::translationHeight() const {
+        return opts.show_translation ? Drawing::translationTrackHeight(fonts, gap, monitorScale, translationFrames) : 0.0f;
+    }
+
+    std::vector<std::pair<float, float>> GwPlot::translationGuideSpans() const {
+        const Drawing::TranslationLayout L = translationLayout();
+        const float pad = 2 * monitorScale;
+        std::vector<std::pair<float, float>> spans;
+        float from = L.lanesTop() - gap * 0.5f;
+        for (int f = 0; f < 3; ++f) {
+            if (!(translationFrames & (1 << f))) continue;
+            spans.push_back({from, L.laneTop[f]});
+            from = L.laneTop[f] + L.laneH[f];
+        }
+        if (L.letterRow) {
+            spans.push_back({from, L.rowBaseline - fonts.overlayHeight - pad});
+            from = std::min(refSpace, L.rowBaseline + pad);
+        }
+        spans.push_back({from, refSpace});
+        return spans;
+    }
+
+    Drawing::TranslationLayout GwPlot::translationLayout() const {
+        return Drawing::translationLayout(refSpace - translationHeight(), fonts, gap, monitorScale, translationFrames);
     }
 
     float GwPlot::gapBandBottom() const {
@@ -1084,6 +1109,52 @@ namespace Manager {
         line.setAntiAlias(false);
         const float top = gapBandTop(), bottom = gapBandBottom() - gap;
         const float lw = std::max(1.0f, monitorScale);
+        // Vertical spans the line covers: the reference row, each alignment pane, and in the tracks
+        // only the feature blocks, so it crosses no label and none of the gaps between panes or tracks
+        auto spansFor = [&](int r) {
+            std::vector<std::pair<float, float>> spans;
+            const float tTop = tracksTop();
+            if (!panes.empty()) {
+                spans.emplace_back(top, panes.front().top);
+                for (const auto &p : panes) spans.emplace_back(p.top, p.readTop + p.readH - gap * 0.5f);
+            } else {
+                spans.emplace_back(top, std::min(tTop, bottom));
+            }
+            float trackTop = tTop;
+            for (int t = 0; t < (int)tracks.size(); ++t) {
+                const HGW::GwTrack &trk = tracks[t];
+                const float h = (float)std::max(0.0, (double)trk.px_height);
+                if (h <= 0) continue;
+                const bool signal = trk.kind == HGW::BIGWIG || trk.kind == HGW::BEDGRAPH ||
+                                    trk.kind == HGW::SEG || trk.kind == HGW::BEDPE || (trk.kind == HGW::INTRON && trk.sashimi);
+                if (signal) {
+                    spans.emplace_back(trackTop + gap * 0.5f, trackTop + h - gap * 0.5f);
+                } else {
+                    const int nLevels = (r < (int)regions.size() && t < (int)regions[r].featureLevels.size())
+                                        ? std::max(1, regions[r].featureLevels[t]) : 1;
+                    const float featureH = h - trk.genotypePx;
+                    const Drawing::TrackRowLayout L = Drawing::trackRowLayout(trackTop, featureH, nLevels, fonts.overlayHeight,
+                                                                              gap, monitorScale, trk.scrollRows, trk.scrollPx);
+                    // Only rows with a feature at the centre, so an empty row gets no stray dash
+                    std::vector<char> hit((size_t)nLevels, 0);
+                    if (r < (int)regions.size() && t < (int)regions[r].featuresInView.size()) {
+                        const int c = regions[r].start + (regions[r].end - regions[r].start) / 2;
+                        for (const auto &f : regions[r].featuresInView[t]) {
+                            if (f.start <= c && c < f.end && f.level >= 0) hit[(size_t)std::min(f.level, nLevels - 1)] = 1;
+                        }
+                    }
+                    for (int lv = 0; lv < nLevels; ++lv) {
+                        if (!hit[(size_t)lv]) continue;
+                        const float y0 = Drawing::trackRowBlockTop(L, lv);
+                        const float a = std::max(y0, trackTop + gap * 0.5f), b2 = std::min(y0 + L.h, trackTop + featureH);
+                        if (b2 > a) spans.emplace_back(a, b2);
+                    }
+                }
+                trackTop += h;
+            }
+            for (auto &sp : spans) { sp.first = std::max(sp.first, top); sp.second = std::min(sp.second, bottom); }
+            return spans;
+        };
         for (int r = 0; r < (int)regions.size(); ++r) {
             const Utils::Region &rgn = regions[r];
             const int len = rgn.end - rgn.start;
@@ -1094,13 +1165,16 @@ namespace Manager {
             const float bx = left + (float)(centre - rgn.start) * xs;
             canvas->save();
             canvas->clipRect(SkRect::MakeLTRB(left, top, left + width, bottom));
-            if (xs >= 4 * monitorScale) {
-                const float l = gapLinearToScreen(bx, r), rr = gapLinearToScreen(bx + xs, r);
-                canvas->drawRect(SkRect::MakeXYWH(std::floor(l), top, lw, bottom - top), line);
-                canvas->drawRect(SkRect::MakeXYWH(std::floor(rr) - lw, top, lw, bottom - top), line);
-            } else {
-                const float x = gapLinearToScreen(left + width * 0.5f, r);
-                canvas->drawRect(SkRect::MakeXYWH(std::floor(x), top, lw, bottom - top), line);
+            for (const auto &[y0, y1] : spansFor(r)) {
+                if (y1 <= y0) continue;
+                if (xs >= 4 * monitorScale) {
+                    const float l = gapLinearToScreen(bx, r), rr = gapLinearToScreen(bx + xs, r);
+                    canvas->drawRect(SkRect::MakeXYWH(std::floor(l), y0, lw, y1 - y0), line);
+                    canvas->drawRect(SkRect::MakeXYWH(std::floor(rr) - lw, y0, lw, y1 - y0), line);
+                } else {
+                    const float x = gapLinearToScreen(left + width * 0.5f, r);
+                    canvas->drawRect(SkRect::MakeXYWH(std::floor(x), y0, lw, y1 - y0), line);
+                }
             }
             canvas->restore();
         }
@@ -2613,8 +2687,9 @@ namespace Manager {
         if (!pendingHighlightQname.empty()) {
             target_qname = pendingHighlightQname;
             pendingHighlightQname.clear();
-            highlightQname();
         }
+        // The selected read stays marked when the reads are loaded again (a refresh clears it)
+        if (!target_qname.empty()) highlightQname();
     }
 
     bool GwPlot::bamHidden(int bamIdx) const {
@@ -2854,10 +2929,7 @@ namespace Manager {
         }
         topMenuSpace = showUIOverlay ? (gap + fonts.overlayHeight + gap * 0.5f) : 0;
         refSpace += topMenuSpace;
-        if (opts.show_translation) {
-            const float translationTrackHeight = fonts.overlayHeight * 4.0f + gap * 2.0f;
-            refSpace += translationTrackHeight;
-        }
+        refSpace += translationHeight();
         commandBarSpace = (showUIOverlay && commandBarVisible) ? topMenuSpace : 0;
         variantChipSpace = 0;
         if (showUIOverlay && mode == Show::SINGLE && liveVariantIndex >= 0 && !variantTracks.empty() &&
@@ -3607,7 +3679,8 @@ namespace Manager {
         ctx.translation_frame = opts.translation_frame;
         ctx.forward_strand = opts.forward_strand;
         ctx.translation_row_locked = translation_row_locked;
-        ctx.translationTrackHeight = opts.show_translation ? (fonts.overlayHeight * 4.0f + gap * 2.0f) : 0.0f;
+        ctx.translationFrames = translationFrames;
+        ctx.translationTrackHeight = translationHeight();
         ctx.translationButtonPanelWidth = 0.0f;
         ctx.drawLine = drawLine && !showUIOverlay;
         ctx.mouseX = xPos_fb;
@@ -4057,7 +4130,15 @@ namespace Manager {
         // Line at mouse position
         if (drawLine && !showUIOverlay && mode != SETTINGS) {
             SkPathBuilder path;
-            path.moveTo(xposm, refSpace);
+            float top = refSpace;
+            if (opts.show_translation && mode == Show::SINGLE) {
+                for (const auto &[a, b] : translationGuideSpans()) {
+                    if (b <= a) continue;
+                    path.moveTo(xposm, a);
+                    path.lineTo(xposm, b);
+                }
+            }
+            path.moveTo(xposm, top);
             path.lineTo(xposm, fb_height - sliderSpace);
             canvas->drawPath(path.snapshot(), opts.theme.lcJoins);
         }

@@ -693,6 +693,10 @@ namespace Segs {
 
     constexpr uint32_t PP_RR_MR = 50;
 
+    // Indexed by flag & PP_RR_MR for discordant pairs on one chromosome. Inversion-F is a ++ pair
+    // (both reads on the forward strand) and Inversion-R a -- pair, so both reads of a pair share
+    // a label; the deletion (+-) and duplication (-+) labels depend on which read is leftmost.
+
     alignas(64) constexpr std::array<Pattern, 51> posFirst = {INV_F, u, u, u, u, u, u, u,
                                                   u, u, u, u, u, u, u, u,
                                                   DUP, u, u, u, u, u, u, u,
@@ -700,13 +704,13 @@ namespace Segs {
                                                   DEL, u, u, u, u, u, u, u,
                                                   u, u, u, u, u, u, u, u,
                                                   INV_R, u, u};
-    alignas(64) constexpr std::array<Pattern, 51> mateFirst = {INV_R, u, u, u, u, u, u, u,
+    alignas(64) constexpr std::array<Pattern, 51> mateFirst = {INV_F, u, u, u, u, u, u, u,
                                                   u, u, u, u, u, u, u, u,
                                                   DEL, u, u, u, u, u, u, u,
                                                   u, u, u, u, u, u, u, u,
                                                   DUP, u, u, u, u, u, u, u,
                                                   u, u, u, u, u, u, u, u,
-                                                  INV_F, u, u};
+                                                  INV_R, u, u};
 
     void align_init(Align *self, const int parse_mods_threshold, const bool add_clip_space) {
 //        auto start = std::chrono::high_resolution_clock::now();
@@ -1468,6 +1472,34 @@ namespace Segs {
         }
     }
 
+    // Groups the reads to draw linked by name: every paired read (linkType 2), or only pairs that are
+    // discordant or split (1). The reads of a group share the coverage span from its first to its last
+    void buildLinkMap(std::vector<Align> &rQ, map_t &lm, int linkType) {
+        lm.clear();
+        if (linkType > 1) lm.reserve(rQ.size());
+        for (auto &a : rQ) {
+            if (!(a.delegate->core.flag & 1)) continue;
+            const char *qname = bam_get_qname(a.delegate);
+            if (qname == nullptr) continue;
+            if (linkType == 1 && !(a.has_SA || (~a.delegate->core.flag & 2))) continue;
+            lm[std::string_view(qname)].push_back(&a);
+        }
+        for (auto const &keyVal : lm) {
+            const std::vector<Align *> &ind = keyVal.second;
+            if (ind.size() > 1) {
+                int cs = ind.front()->cov_start, ce = ind.front()->cov_end;
+                for (auto *j : ind) {
+                    cs = std::min(cs, j->cov_start);
+                    ce = std::max(ce, j->cov_end);
+                }
+                for (auto *j : ind) {
+                    j->cov_start = cs;
+                    j->cov_end = ce;
+                }
+            }
+        }
+    }
+
     int findY(ReadCollection &rc, std::vector<Align> &rQ, int linkType, Themes::IniOptions &opts, bool joinLeft, int sortReadsBy) {
         if (rQ.empty()) {
             return 0;
@@ -1475,41 +1507,12 @@ namespace Segs {
         int samMaxY;
 
         int vScroll = rc.vScroll;
-        Align *q_ptr;
-        const char *qname = nullptr;
         Segs::map_t &lm = rc.linked;  // pointers to alignments with same qname
         qname_y_map_t linkedSeen;  // Mapping of qname to y value
 
-        int i;
         // first find reads that should be linked together using qname
         if (linkType > 0) {
-            lm.clear();
-            if (linkType > 1) {
-                lm.reserve(rQ.size());
-            }
-            q_ptr = &rQ.front();
-            // find the start and end coverage locations of aligns with same name
-            for (i=0; i < (int)rQ.size(); ++i) {
-                if (!(q_ptr->delegate->core.flag & 1)) {
-                    ++q_ptr;
-                    continue;
-                }
-                qname = bam_get_qname(q_ptr->delegate);
-                if (qname == nullptr) {
-                    ++q_ptr;
-                    continue;
-                }
-                if (linkType == 1) {
-                    uint32_t flag = q_ptr->delegate->core.flag;
-                    if (q_ptr->has_SA || ~flag & 2) {
-                        lm[std::string_view(qname)].push_back(q_ptr);
-                    }
-                } else {
-                    lm[std::string_view(qname)].push_back(q_ptr);
-                }
-                ++q_ptr;
-            }
-
+            buildLinkMap(rQ, lm, linkType);
             if (opts.link_op > 0) {
                 for (auto &v: rc.readQueue) {  // y value will be reset
                     if (v.y != -2) {
@@ -1517,22 +1520,7 @@ namespace Segs {
                     }
                 }
             }
-
             linkedSeen.reserve(lm.size());
-
-            // set all aligns with same name to have the same start and end coverage locations
-            for (auto const &keyVal : lm) {
-                const std::vector<Align *> &ind = keyVal.second;
-                int size = (int)ind.size();
-                if (size > 1) {
-                    uint32_t cs = ind.front()->cov_start;
-                    uint32_t ce = ind.back()->cov_end;
-                    for (auto const &j : ind) {
-                        j->cov_start = cs;
-                        j->cov_end = ce;
-                    }
-                }
-            }
         }
 
         if (opts.tlen_yscale) {
@@ -1684,6 +1672,147 @@ namespace Segs {
                          [](const Align* a, const Align* b) { return a->cov_end > b->cov_end; });
         for (auto* a : leftReads) place(*a);
         return std::max(1, opts.ylim);  // the plot-wide row count, as findY
+    }
+
+    // placeUnassignedReads for linked reads: the reads of a pair or split read are placed together, in
+    // one row spanning all of them. Groups already shown keep their row, so panning does not shuffle
+    // them; a read coming into view joins its group's row. Only a group that grew into another
+    // group's space in that row moves, to the first row it fits. New groups fill the free space.
+    int placeUnassignedLinked(ReadCollection& rc, Themes::IniOptions& opts, int sortReadsBy, int linkType, int64_t leftBefore) {
+        const bool clips = opts.soft_clip_threshold > 0;
+        for (auto& a : rc.readQueue) {  // each read's own span; buildLinkMap widens a group's
+            a.cov_start = (int)a.pos - (clips ? a.left_soft_clip : 0);
+            a.cov_end = (int)a.reference_end + (clips ? a.right_soft_clip : 0);
+        }
+        rc.levelsStart.clear();
+        rc.levelsEnd.clear();
+        buildLinkMap(rc.readQueue, rc.linked, linkType);
+
+        const int visibleRows = std::max(1, rc.rowLimit(opts.ylim));
+        const int scroll = std::max(0, rc.vScroll);
+        const bool categorical = sortReadsBy != Utils::SortType::NONE && sortReadsBy != Utils::SortType::POS;
+        if (categorical) {
+            for (const auto& a : rc.readQueue) {
+                int cat = a.sort_tag & POS_MASK;
+                if (std::find(rc.sortLevels.begin(), rc.sortLevels.end(), cat) == rc.sortLevels.end())
+                    rc.sortLevels.push_back(cat);
+            }
+            orderSortLevels(rc, (sortReadsBy & Utils::SortType::HP) != 0);
+        }
+        const int categories = categorical ? std::max(1, (int)rc.sortLevels.size()) : 1;
+        const int hiddenRows = scroll * categories;
+
+        // A group: the reads drawn together, their span, and the row they are shown in
+        struct Group { std::vector<Align*> reads; int start, end, row; bool grew; int cat; };
+        std::vector<Group> groups;
+        groups.reserve(rc.readQueue.size());
+        ankerl::unordered_dense::map<const std::vector<Align*>*, size_t> groupOf;
+        for (auto& a : rc.readQueue) {
+            if (a.y == -2) continue;  // filtered out
+            const std::vector<Align*>* members = nullptr;
+            if (!rc.linked.empty()) {
+                if (const char* qn = bam_get_qname(a.delegate)) {
+                    auto it = rc.linked.find(std::string_view(qn));
+                    if (it != rc.linked.end()) members = &it->second;
+                }
+            }
+            if (members) {
+                auto found = groupOf.find(members);
+                if (found != groupOf.end()) {
+                    groups[found->second].reads.push_back(&a);
+                    continue;
+                }
+                groupOf[members] = groups.size();
+            }
+            groups.push_back({{&a}, a.cov_start, a.cov_end, -1, false, categorical ? a.sort_tag & POS_MASK : 0});
+        }
+        for (auto& g : groups) {
+            // The row shown for the group, unless its reads disagree or it is past the visible rows
+            bool anyNew = false;
+            for (const Align* a : g.reads) {
+                if (a->y >= 0 && a->y < visibleRows) {
+                    if (g.row < 0) g.row = a->y;
+                    else if (g.row != a->y) g.row = -2;
+                } else {
+                    anyNew = true;
+                }
+            }
+            if (g.row == -2) g.row = -1;
+            g.grew = g.row >= 0 && anyNew;
+        }
+
+        using Span = std::pair<int, int>;
+        auto& occupied = rc.rowSpansScratch;
+        occupied.resize(hiddenRows + visibleRows);
+        for (auto& spans : occupied) spans.clear();
+        auto& rowCategory = rc.rowCategoryScratch;
+        rowCategory.assign(visibleRows, -1);
+        rc.levelsStart.assign(occupied.size(), EMPTY_LEVEL_START);
+        rc.levelsEnd.assign(occupied.size(), EMPTY_LEVEL_END);
+        auto insert = [&](int row, int s, int e) {
+            auto& spans = occupied[row];
+            if (spans.empty() || spans.back().second < s) {
+                spans.emplace_back(s, e);
+            } else {
+                auto next = std::lower_bound(spans.begin(), spans.end(), Span{s, EMPTY_LEVEL_END});
+                if (next != spans.end() && next->first <= e) return false;
+                if (next != spans.begin() && std::prev(next)->second >= s) return false;
+                spans.insert(next, {s, e});
+            }
+            rc.levelsStart[row] = std::min(rc.levelsStart[row], s);
+            rc.levelsEnd[row] = std::max(rc.levelsEnd[row], e);
+            return true;
+        };
+        auto setRow = [](Group& g, int row) { for (Align* a : g.reads) a->y = row; };
+
+        // Groups that did not change keep their rows; then groups that grew keep theirs if they still fit
+        std::vector<Group*> unplaced;
+        for (int pass = 0; pass < 2; ++pass) {
+            for (auto& g : groups) {
+                if (g.row < 0 || g.grew != (pass == 1)) continue;
+                if (insert(hiddenRows + g.row, g.start, g.end)) {
+                    setRow(g, g.row);
+                    rowCategory[g.row] = g.cat;
+                } else {
+                    g.row = -1;
+                }
+            }
+        }
+        for (auto& g : groups) {
+            if (g.row < 0) {
+                setRow(g, -1);
+                unplaced.push_back(&g);
+            }
+        }
+        auto place = [&](Group& g) {
+            const int cat = g.cat;
+            const int group = categorical ? (int)(std::find(rc.sortLevels.begin(), rc.sortLevels.end(), cat) - rc.sortLevels.begin()) : 0;
+            for (int row = group * scroll; row < (group + 1) * scroll; ++row) {  // rows scrolled above the view
+                if (insert(row, g.start, g.end)) return;
+            }
+            int begin = group * visibleRows / categories;
+            int end = (group + 1) * visibleRows / categories;
+            if (group + 1 < categories && end - begin >= 3) --end;
+            for (int row = 0; row < visibleRows; ++row) {
+                if (rowCategory[row] != cat && !(rowCategory[row] == -1 && row >= begin && row < end)) continue;
+                if (insert(hiddenRows + row, g.start, g.end)) {
+                    setRow(g, row);
+                    rowCategory[row] = cat;
+                    return;
+                }
+            }
+        };
+        // As placeUnassignedReads: groups exposed on the left are placed right to left, so they pack
+        // against the reads already shown
+        auto exposedLeft = [&](const Group& g) { return leftBefore >= 0 && (int64_t)g.end <= leftBefore; };
+        std::vector<Group*> leftGroups;
+        for (Group* g : unplaced) {
+            if (exposedLeft(*g)) leftGroups.push_back(g);
+            else place(*g);
+        }
+        std::stable_sort(leftGroups.begin(), leftGroups.end(), [](const Group* a, const Group* b) { return a->end > b->end; });
+        for (Group* g : leftGroups) place(*g);
+        return std::max(1, opts.ylim);
     }
 
     void update_A(Mismatches& elem) { elem.A += 1; }

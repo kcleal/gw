@@ -10,6 +10,7 @@
 #include <iostream>
 #include <sstream>
 #include <map>
+#include <set>
 #include "plot_manager.h"
 #include "menu.h"
 #include "plot_commands.h"
@@ -595,6 +596,145 @@ static void testMaxView() {
     assert(plot.opts.max_view==0);
 }
 
+static void testLinkedPanKeepsRows() {
+    // Panning with linked reads keeps every shown pair in its row: only pairs that gain a read
+    // may move. Linked reads share a row and no row has overlapping groups
+    for (int link : {2, 1}) {
+        Themes::IniOptions options;options.threads=1;options.link_op=link;
+        std::vector<std::string> paths{"test/test.bam"},tracks;
+        std::vector<Utils::Region> regions{Utils::Region("chr1",20000,21000)};
+        Manager::GwPlot plot("test/test.fa",paths,options,regions,tracks);
+        plot.terminalOutput=false;plot.setImageSize(1000,700);plot.makeRasterSurface();
+        plot.regionSelection=0;plot.processed=false;plot.drawScreen();
+        using Key=std::pair<std::string,int>;
+        auto snap=[&](){std::map<Key,int> m;for(auto&a:plot.collections[0].readQueue)m[{bam_get_qname(a.delegate),(int)a.pos}]=a.y;return m;};
+        auto check=[&](const std::map<Key,int>& before){
+            const auto after=snap();
+            std::set<std::string> grew;
+            for(const auto&kv:after) if(!before.count(kv.first)) grew.insert(kv.first.first);
+            int shown=0;
+            for(const auto&kv:after){
+                auto it=before.find(kv.first);
+                if(it==before.end()||it->second<0) continue;
+                ++shown;
+                assert(it->second==kv.second || grew.count(kv.first.first));
+            }
+            assert(shown>50);
+            for(const auto&g:plot.collections[0].linked){
+                int row=-1;
+                for(const auto*a:g.second){
+                    if(a->y<0) continue;
+                    assert(row<0||row==a->y);
+                    row=a->y;
+                }
+            }
+            std::map<int,std::vector<std::pair<int,int>>> spans;
+            for(auto&a:plot.collections[0].readQueue) if(a.y>=0) spans[a.y].push_back({a.cov_start,a.cov_end});
+            for(auto&kv:spans){
+                auto&v=kv.second;std::sort(v.begin(),v.end());
+                for(size_t i=1;i<v.size();++i) assert(v[i]==v[i-1] || v[i].first>v[i-1].second);
+            }
+        };
+        for(int key:{plot.opts.scroll_right,plot.opts.scroll_right,plot.opts.scroll_left,plot.opts.zoom_in,plot.opts.zoom_out}){
+            const auto before=snap();
+            plot.keyPress(key,0,GLFW_PRESS,0);plot.drawScreen();
+            check(before);
+        }
+        // A mouse drag pans the same way, while dragging and on release
+        const double x=500,y=plot.collections[0].yOffset+20;
+        auto before=snap();
+        plot.mousePos(x,y);plot.xPos_fb=x;plot.yPos_fb=y;
+        plot.mouseButton(GLFW_MOUSE_BUTTON_LEFT,GLFW_PRESS,0);
+        for(int k=1;k<=6;++k){plot.mousePos(x-k*25,y);plot.drawScreen();check(before);before=snap();}
+        plot.xPos_fb=x-150;plot.mouseButton(GLFW_MOUSE_BUTTON_LEFT,GLFW_RELEASE,0);plot.drawScreen();
+        check(before);
+    }
+}
+
+static void testInversionPairLabels() {
+    std::string headerText = "@SQ\tSN:chr1\tLN:2000\n";
+    auto* header = sam_hdr_parse(headerText.size(), headerText.c_str());
+    // Both reads of a ++ pair are Inversion-F and both of a -- pair Inversion-R, whichever is leftmost
+    auto pattern = [&](int flag, int pos, int mpos) {
+        std::string seq(50, 'A');
+        std::string text = "r\t" + std::to_string(flag) + "\tchr1\t" + std::to_string(pos) + "\t60\t50M\t=\t" +
+                           std::to_string(mpos) + "\t0\t" + seq + "\t" + std::string(50, 'I');
+        kstring_t line{0, 0, nullptr}; kputs(text.c_str(), &line);
+        auto* record = bam_init1(); assert(sam_parse1(&line, header, record) >= 0); free(line.s);
+        Segs::Align a(record); Segs::align_init(&a, 0, false);
+        const int p = a.orient_pattern; bam_destroy1(record);
+        return p;
+    };
+    assert(pattern(1 | 64, 100, 900) == Segs::INV_F && pattern(1 | 128, 900, 100) == Segs::INV_F);
+    assert(pattern(1 | 16 | 32 | 64, 100, 900) == Segs::INV_R && pattern(1 | 16 | 32 | 128, 900, 100) == Segs::INV_R);
+    assert(pattern(1 | 32, 100, 900) == Segs::DEL && pattern(1 | 16, 900, 100) == Segs::DEL);
+    assert(pattern(1 | 16, 100, 900) == Segs::DUP && pattern(1 | 32, 900, 100) == Segs::DUP);
+    sam_hdr_destroy(header);
+}
+
+static void testAlignmentJump() {
+    Themes::IniOptions options;options.threads=1;
+    std::vector<std::string> paths{"test/test.bam"},tracks;
+    std::vector<Utils::Region> regions{Utils::Region("chr1",21500,22300)};
+    Manager::GwPlot plot("test/test.fa",paths,options,regions,tracks);
+    plot.terminalOutput=false;plot.setImageSize(1000,700);plot.makeRasterSurface();
+    auto highlighted=[&](){int h=0;for(auto&cl:plot.collections)for(auto&a:cl.readQueue)if(a.edge_type&Segs::EDGE_HIGHLIGHT)h++;return h;};
+    plot.regions[0].sortOption=Utils::SortType::STRAND;plot.processed=false;plot.drawScreen();
+    plot.collections[0].vScroll=4;plot.processed=false;plot.drawScreen();
+    plot.filters.clear();
+    // sim_7915 has a supplementary part at chr1:23501. The jump keeps the grouping, starts at the top
+    // and marks the read, also once the next redraw has loaded the reads again
+    plot.jumpToAlignment(0,"chr1",23501,23,"sim_7915");plot.drawScreen();plot.processed=false;plot.drawScreen();
+    assert(plot.regions[0].start<23501 && plot.regions[0].end>23523);
+    assert(plot.regions[0].sortOption==Utils::SortType::STRAND && plot.collections[0].vScroll==0 && highlighted()>0);
+    plot.collections[0].vScroll=1;
+    // Back to the first part: the view comes back as it was left, scroll included
+    plot.jumpToAlignment(0,"chr1",21875,127,"sim_7915");plot.drawScreen();
+    assert(plot.regions[0].start==21500 && plot.regions[0].end==22300);
+    assert(plot.regions[0].sortOption==Utils::SortType::STRAND && plot.collections[0].vScroll==4 && highlighted()>0);
+    plot.jumpToAlignment(0,"chr1",23501,23,"sim_7915");plot.drawScreen();
+    assert(plot.collections[0].vScroll==1);
+}
+
+static void testTranslationFrames() {
+    Themes::IniOptions options;options.threads=1;
+    std::vector<std::string> paths{"test/test.bam"},tracks;
+    std::vector<Utils::Region> regions{Utils::Region("chr1",10000,10060)};
+    Manager::GwPlot plot("test/test.fa",paths,options,regions,tracks);
+    plot.terminalOutput=false;plot.setImageSize(1000,600);plot.makeRasterSurface();
+    plot.inputText="translate on";plot.commandProcessed();plot.processed=false;plot.drawScreen();
+    const float one=plot.refSpace;
+    auto height=[&](int frames){return Drawing::translationTrackHeight(plot.fonts,plot.gap,plot.monitorScale,frames);};
+    // Picked frames: their lanes grow to hold the letters, and the row under the lanes goes
+    plot.inputText="translate frame 1,3";plot.commandProcessed();plot.drawScreen();
+    assert(plot.translationFrames==5 && plot.opts.translation_frame==0 && plot.translation_row_locked);
+    assert(std::abs(plot.refSpace-one-(height(5)-height(0)))<1e-3);
+    auto L=plot.translationLayout();
+    assert(!L.letterRow && L.laneH[0]>plot.fonts.overlayHeight && L.laneH[1]<plot.fonts.overlayHeight && L.laneH[2]==L.laneH[0]);
+    // The line tool's guide crosses the thin lane but not the picked lanes holding letters
+    for (const auto& sp:plot.translationGuideSpans())
+        for (int f:{0,2}) assert(sp.second<=L.laneTop[f]+1e-3 || sp.first>=L.laneTop[f]+L.laneH[f]-1e-3);
+    // Picking one frame keeps the track's height, so the view below does not move
+    assert(height(1)==height(0) && height(7)>height(0));
+    plot.inputText="translate frame 1,2,3";plot.commandProcessed();plot.drawScreen();
+    assert(plot.translationFrames==7 && std::abs(plot.refSpace-one-(height(7)-height(0)))<1e-3);
+    // One frame while frames are picked picks just that one
+    plot.inputText="translate frame 2";plot.commandProcessed();plot.drawScreen();
+    assert(plot.translationFrames==2 && plot.opts.translation_frame==1 && std::abs(plot.refSpace-one-(height(2)-height(0)))<1e-3);
+    // Clicking a lane unpicks or picks it
+    auto clickLane=[&](int f){
+        L=plot.translationLayout();
+        const double x=400,y=L.laneTop[f]+L.laneH[f]*0.5;
+        plot.mousePos(x,y);plot.xPos_fb=x;plot.yPos_fb=y;
+        plot.mouseButton(GLFW_MOUSE_BUTTON_LEFT,GLFW_PRESS,0);
+        plot.mouseButton(GLFW_MOUSE_BUTTON_LEFT,GLFW_RELEASE,0);plot.drawScreen();
+    };
+    clickLane(1);
+    assert(plot.translationFrames==0 && std::abs(plot.refSpace-one)<1e-3 && plot.translationLayout().letterRow);
+    clickLane(2);
+    assert(plot.translationFrames==4 && plot.opts.translation_frame==2);
+}
+
 static void testHiddenMismatchPrefix() {
     std::string headerText = "@SQ\tSN:chr1\tLN:2000\n";
     auto* header = sam_hdr_parse(headerText.size(), headerText.c_str());
@@ -917,6 +1057,10 @@ int main() {
     testBamFit();
     testExpandedInsertions();
     testMaxView();
+    testInversionPairLabels();
+    testLinkedPanKeepsRows();
+    testAlignmentJump();
+    testTranslationFrames();
     testHiddenMismatchPrefix();
     testLeftClipDrawingPastRightEdge();
     testStableRowGaps();

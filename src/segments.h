@@ -290,6 +290,8 @@ namespace Segs {
     // leftBefore: reads ending at or before this position were newly exposed by a
     // leftward pan and are placed right-to-left; -1 places everything left-to-right.
     int placeUnassignedReads(ReadCollection& rc, Themes::IniOptions& opts, int sortReadsBy, int64_t leftBefore = -1);
+    void buildLinkMap(std::vector<Align> &rQ, map_t &lm, int linkType);
+    int placeUnassignedLinked(ReadCollection& rc, Themes::IniOptions& opts, int sortReadsBy, int linkType, int64_t leftBefore = -1);
 
     int EXPORT findY(ReadCollection &rc, std::vector<Align> &rQ, int linkType, Themes::IniOptions &opts, bool joinLeft, int sortReadsBy);
 

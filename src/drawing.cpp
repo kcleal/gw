@@ -1532,8 +1532,11 @@ namespace Drawing {
 
                             const Segs::Align *leftSeg = (segA->blocks.front().start <= segB->blocks.front().start) ? segA : segB;
                             const Segs::Align *rightSeg = (leftSeg == segA) ? segB : segA;
-                            const long cstart = leftSeg->blocks.back().end;
-                            const long cend = rightSeg->blocks.front().start;
+                            // From the end of the left read to the start of the right one, soft-clips included
+                            // when they are drawn, so the line does not run over them
+                            const bool clips = opts.soft_clip_threshold != 0;
+                            const long cstart = leftSeg->blocks.back().end + (clips ? leftSeg->right_soft_clip : 0);
+                            const long cend = rightSeg->blocks.front().start - (clips ? rightSeg->left_soft_clip : 0);
                             if (cstart >= cend) { continue; }
                             double x_a = ((double) cstart - (double) cl.region->start) * cl.xScaling;
                             double x_b = ((double) cend - (double) cl.region->start) * cl.xScaling;
@@ -1856,36 +1859,48 @@ namespace Drawing {
         const float gap = ctx.gap;
         const float monitorScale = ctx.monitorScale;
         const Themes::BaseTheme &theme = opts.theme;
-
-        const float laneHeight = fonts.overlayHeight * 0.55f;
-        const float laneSpacing = gap * 0.35f;
-        const float textRowHeight = fonts.overlayHeight;
-        const float top = ctx.refSpace - ctx.translationTrackHeight;
-        const float laneAreaTop = top + gap * 1.5f;
-        const float laneAreaBottom = laneAreaTop + 3 * laneHeight + 2 * laneSpacing;
-        const float textTop = laneAreaBottom + laneSpacing;
-
-        SkPaint startPaint = theme.fcCodonStart;
-        SkPaint stopPaint  = theme.fcCodonStop;
-        SkPaint mutedPaint = theme.fcCodonOther;
-        SkPaint activeBg   = theme.bgCodonSelected;
+        const int picked = ctx.translationFrames & 7;
+        const TranslationLayout L = translationLayout(ctx.refSpace - ctx.translationTrackHeight, fonts, gap,
+                                                      monitorScale, picked);
 
         const float minCodonTextWidth = fonts.overlayWidth * 1.2f;
 
+        // With none picked, one frame (hovered, or the set frame) is emphasised and written below
         int activeFrame = opts.translation_frame;
-        if (!ctx.translation_row_locked && hover_frame >= 0 && hover_active) {
+        if (!picked && hover_frame >= 0 && hover_active) {
             activeFrame = hover_frame;
         }
+        auto isPicked = [&](int f) { return (picked & (1 << f)) != 0; };
+        auto emphasised = [&](int f) { return picked ? isPicked(f) : f == activeFrame; };
+        // The frame whose codon boundaries are ticked above the lanes
+        int tickFrame = activeFrame;
+        if (picked) for (int f = 2; f >= 0; --f) if (isPicked(f)) tickFrame = f;
 
         // Frame of the codon starting at genomic position g is (g - 1) mod 3
         auto mod3 = [](int v) { int m = v % 3; return (m < 0) ? m + 3 : m; };
 
-        // AA text row geometry
-        const float textBaseline = textTop + textRowHeight * 0.8f + 2.5f * monitorScale;
-        const float tickY = laneAreaTop - gap * 0.5f;
+        const float tickY = L.lanesTop() - gap * 0.5f;
         const float tickLen = monitorScale * 5.0f;
         SkPaint tickPaint = theme.lcCodonTick;
         tickPaint.setStrokeWidth(3.0f * monitorScale);
+
+        // Letters in a tall lane sit on the lane's background, or on a start or stop codon's colour
+        auto contrastOn = [&](const SkPaint &bgPaint) {
+            const SkColor c = bgPaint.getColor();
+            const float lum = 0.299f * SkColorGetR(c) + 0.587f * SkColorGetG(c) + 0.114f * SkColorGetB(c);
+            SkPaint p;
+            p.setAntiAlias(true);
+            p.setColor(lum > 150 ? SkColorSetRGB(20, 24, 32) : SK_ColorWHITE);
+            return p;
+        };
+        const SkColor bgc = theme.bgPaint.getColor();
+        const bool darkBg = 0.299f * SkColorGetR(bgc) + 0.587f * SkColorGetG(bgc) + 0.114f * SkColorGetB(bgc) < 128;
+        SkPaint shade;  // every other codon in a tall lane
+        shade.setColor(darkBg ? SK_ColorWHITE : SK_ColorBLACK);
+        shade.setAlphaf(darkBg ? 0.07f : 0.05f);
+        SkFontMetrics metrics;
+        fonts.overlay.getMetrics(&metrics);
+        const float capH = metrics.fCapHeight > 0 ? metrics.fCapHeight : fonts.overlayHeight * 0.7f;
 
         SkRect rect;
         char triplet[4];
@@ -1906,107 +1921,116 @@ namespace Drawing {
             const double codonW = xScaling * 3.0;
             const double regionX = (double) ctx.colLeft((size_t) regionIdx) + gap;
             const float laneW = (float)xPixels;
+            const bool letters = codonW >= minCodonTextWidth;
+            auto triplet_at = [&](int idx0) {
+                if (opts.forward_strand) Parse::fillTriplet(rgn.refSeq, idx0, idx0 + 1, idx0 + 2, triplet);
+                else Parse::fillTripletRevComp(rgn.refSeq, idx0, idx0 + 1, idx0 + 2, triplet);
+            };
+            auto codonsOf = [&](int f, auto &&fn) {  // each whole codon of frame f in view
+                for (int g = rgn.start + mod3(f + 1 - rgn.start); g + 2 < rgn.end && g - rgn.start + 2 < rgn.refSeqLen; g += 3) {
+                    fn(g, g - rgn.start);
+                }
+            };
 
             // Clip to this pane, so codons straddling the right edge don't bleed into the next pane
             canvas->save();
-            rect.setXYWH((float)regionX, top, laneW, ctx.translationTrackHeight);
+            rect.setXYWH((float)regionX, L.top, laneW, ctx.translationTrackHeight);
             canvas->clipRect(rect);
 
-            // Lane backgrounds: selected lane is emphasised, deselected lanes faded.
-            for (int frame = 0; frame < 3; ++frame) {
-                float laneY = laneAreaTop + frame * (laneHeight + laneSpacing);
-                bool isSelected = (frame == activeFrame);
-                rect.setXYWH((float)regionX, laneY, laneW, laneHeight);
-                mutedPaint.setAlpha(isSelected ? 70 : 28);
-                canvas->drawRect(rect, mutedPaint);
-                if (isSelected) {
-                    activeBg.setAlpha(85);
+            for (int f = 0; f < 3; ++f) {
+                const float laneY = L.laneTop[f], laneH = L.laneH[f];
+                const bool strong = emphasised(f);
+                // Lane background: emphasised lanes stand out, the others stay faint
+                SkPaint lanePaint = theme.fcCodonOther;
+                lanePaint.setAlpha(isPicked(f) ? 45 : strong ? 70 : 14);
+                rect.setXYWH((float)regionX, laneY, laneW, laneH);
+                canvas->drawRect(rect, lanePaint);
+                if (strong) {
+                    SkPaint activeBg = theme.bgCodonSelected;
+                    activeBg.setAlpha(isPicked(f) ? 55 : 85);
                     canvas->drawRect(rect, activeBg);
                 }
-            }
-
-            // Codon blocks, anchored to genomic coordinates so each codon stays in
-            // the same lane as the user scrolls.
-            SkPaint localStart = startPaint;
-            SkPaint localStop  = stopPaint;
-            int frame = mod3(rgn.start - 1);
-            for (int g = rgn.start; g + 2 < rgn.end && g - rgn.start + 2 < rgn.refSeqLen; ++g, frame = (frame == 2) ? 0 : frame + 1) {
-                int idx0 = g - rgn.start;
-                if (opts.forward_strand) {
-                    Parse::fillTriplet(rgn.refSeq, idx0, idx0 + 1, idx0 + 2, triplet);
+                if (isPicked(f)) {
+                    // A picked frame: every codon is a cell, shaded alternately, holding its amino acid
+                    int k = 0;
+                    codonsOf(f, [&](int g, int idx0) {
+                        triplet_at(idx0);
+                        const bool isStart = Parse::isStartCodon(triplet), isStop = Parse::isStopCodon(triplet);
+                        rect.setXYWH((float)(regionX + idx0 * xScaling), laneY, (float)codonW, laneH);
+                        const SkPaint *cell = nullptr;
+                        if (isStart) cell = &theme.fcCodonStart;
+                        else if (isStop) cell = &theme.fcCodonStop;
+                        if (cell) {
+                            SkPaint p = *cell;
+                            p.setAlpha(220);
+                            canvas->drawRect(rect, p);
+                        } else if (k % 2 == 1) {
+                            canvas->drawRect(rect, shade);
+                        }
+                        if (letters) {
+                            const char *aa = Parse::translateCodon(triplet, opts.translation_code);
+                            const float tw = fonts.overlay.measureText(aa, 1, SkTextEncoding::kUTF8);
+                            const float cx = (float)(regionX + idx0 * xScaling + codonW * 0.5);
+                            canvas->drawTextBlob(SkTextBlob::MakeFromText(aa, 1, fonts.overlay, SkTextEncoding::kUTF8),
+                                                 cx - tw * 0.5f, laneY + (laneH + capH) * 0.5f,
+                                                 cell ? contrastOn(*cell) : theme.tcLabels);
+                        }
+                        ++k;
+                    });
                 } else {
-                    Parse::fillTripletRevComp(rgn.refSeq, idx0, idx0 + 1, idx0 + 2, triplet);
+                    // A thin lane: only its start and stop codons, faint unless emphasised
+                    codonsOf(f, [&](int g, int idx0) {
+                        triplet_at(idx0);
+                        const bool isStart = Parse::isStartCodon(triplet);
+                        if (!isStart && !Parse::isStopCodon(triplet)) return;
+                        SkPaint p = isStart ? theme.fcCodonStart : theme.fcCodonStop;
+                        p.setAlpha(strong ? 220 : 40);
+                        rect.setXYWH((float)(regionX + idx0 * xScaling), laneY, (float)codonW, laneH);
+                        canvas->drawRect(rect, p);
+                    });
                 }
-                bool isStart = Parse::isStartCodon(triplet);
-                if (!isStart && !Parse::isStopCodon(triplet)) {
-                    continue;
-                }
-                bool isSelected = (frame == activeFrame);
-                float laneY = laneAreaTop + frame * (laneHeight + laneSpacing);
-                rect.setXYWH((float)(regionX + idx0 * xScaling), laneY, (float)codonW, laneHeight);
-                SkPaint &paint = isStart ? localStart : localStop;
-                paint.setAlpha(isSelected ? 220 : 100);
-                canvas->drawRect(rect, paint);
             }
 
-            // Codon of the active frame that contains the selected reference base (-1 = none)
-            int selectedCodon = -1;
+            // The codon of each emphasised frame that holds the selected reference base
             if (ctx.selectedBasePos >= rgn.start && ctx.selectedBasePos < rgn.end && ctx.selectedBaseChrom == rgn.chrom) {
-                int g = ctx.selectedBasePos - mod3(ctx.selectedBasePos - 1 - activeFrame);
-                if (g >= rgn.start && g + 2 < rgn.end && g - rgn.start + 2 < rgn.refSeqLen) {
-                    selectedCodon = g;
+                for (int f = 0; f < 3; ++f) {
+                    if (!emphasised(f)) continue;
+                    const int g = ctx.selectedBasePos - mod3(ctx.selectedBasePos - 1 - f);
+                    if (g < rgn.start || g + 2 >= rgn.end || g - rgn.start + 2 >= rgn.refSeqLen) continue;
+                    rect.setXYWH((float)(regionX + (g - rgn.start) * xScaling), L.laneTop[f], (float)codonW, L.laneH[f]);
+                    rect.outset(monitorScale, monitorScale);
+                    if (!isPicked(f)) canvas->drawRect(rect, theme.fcSelectedCodon);
+                    SkPaint outline = theme.lcSelectedBase;
+                    outline.setStrokeWidth(1.5f * monitorScale);
+                    canvas->drawRect(rect, outline);
                 }
             }
-            if (selectedCodon >= 0) {
-                float laneY = laneAreaTop + activeFrame * (laneHeight + laneSpacing);
-                rect.setXYWH((float)(regionX + (selectedCodon - rgn.start) * xScaling), laneY, (float)codonW, laneHeight);
-                rect.outset(monitorScale, monitorScale);
-                canvas->drawRect(rect, theme.fcSelectedCodon);
-                SkPaint outline = theme.lcSelectedBase;
-                outline.setStrokeWidth(1.5f * monitorScale);
-                canvas->drawRect(rect, outline);
-            }
 
-            // Active text row (only for the selected frame) plus small codon tick
-            // marks that sit just below the reference genome, above the mini-lanes.
-            if (codonW >= minCodonTextWidth) {
+            if (letters) {
+                // Codon boundaries of one frame, as small ticks just under the reference: TTA|CCT|TGT
                 bool firstCodon = true;
-                // Step through the active frame's codons only
-                for (int g = rgn.start + mod3(activeFrame + 1 - rgn.start); g + 2 < rgn.end && g - rgn.start + 2 < rgn.refSeqLen; g += 3) {
-                    int idx0 = g - rgn.start;
-                    if (opts.forward_strand) {
-                        Parse::fillTriplet(rgn.refSeq, idx0, idx0 + 1, idx0 + 2, triplet);
-                    } else {
-                        Parse::fillTripletRevComp(rgn.refSeq, idx0, idx0 + 1, idx0 + 2, triplet);
-                    }
-                    const char* aa = Parse::translateCodon(triplet, opts.translation_code);
-                    float text_w = fonts.overlay.measureText(aa, 1, SkTextEncoding::kUTF8);
-                    float bx = (float)(regionX + idx0 * xScaling);
-                    float cx = (float)(regionX + idx0 * xScaling + codonW * 0.5f);
-                    float x = cx - text_w * 0.5f;
-                    sk_sp<SkTextBlob> blob = SkTextBlob::MakeFromText(aa, 1, fonts.overlay, SkTextEncoding::kUTF8);
-                    canvas->drawTextBlob(blob, x, textBaseline, theme.tcLabels);
-
-                    // Draw a tick at each interior codon boundary (between nucleotides),
-                    // so the marks read like TTA|CCT|TGT.
-                    if (!firstCodon) {
-                        canvas->drawLine(bx, tickY, bx, tickY + tickLen, tickPaint);
-                    }
+                codonsOf(tickFrame, [&](int g, int idx0) {
+                    const float bx = (float)(regionX + idx0 * xScaling);
+                    if (!firstCodon) canvas->drawLine(bx, tickY, bx, tickY + tickLen, tickPaint);
                     firstCodon = false;
+                });
+                // With none picked, the emphasised frame's amino acids in the row under the lanes
+                if (L.letterRow) {
+                    codonsOf(activeFrame, [&](int g, int idx0) {
+                        triplet_at(idx0);
+                        const char *aa = Parse::translateCodon(triplet, opts.translation_code);
+                        const float tw = fonts.overlay.measureText(aa, 1, SkTextEncoding::kUTF8);
+                        const float cx = (float)(regionX + idx0 * xScaling + codonW * 0.5);
+                        canvas->drawTextBlob(SkTextBlob::MakeFromText(aa, 1, fonts.overlay, SkTextEncoding::kUTF8),
+                                             cx - tw * 0.5f, L.rowBaseline, theme.tcLabels);
+                    });
                 }
             }
 
             canvas->restore();
             regionIdx += 1;
         }
-
-        // Vertical guide line covers the three mini-lanes but not the text row.
-        if (ctx.drawLine) {
-            SkPathBuilder linePath;
-            linePath.moveTo(ctx.mouseX, laneAreaTop - gap * 0.5f);
-            linePath.lineTo(ctx.mouseX, laneAreaBottom + laneSpacing * 0.5f);
-            canvas->drawPath(linePath.snapshot(), theme.lcJoins);
-        }
+        // The line tool's guide is drawn over the frame with the pointer (GwPlot::drawOverlay)
     }
 
     void drawBorders(const Themes::IniOptions &opts,
@@ -2419,16 +2443,11 @@ namespace Drawing {
         letterPaint.setColor(lightBlock ? SkColorSetRGB(20, 24, 32) : SK_ColorWHITE);
         SkPaint markedLetter = letterPaint;
         markedLetter.setColor(SK_ColorWHITE);
-        // Letters are shrunk to fit the block's height, and centred on their cap height
-        SkFont font = fonts.overlay;
+        // Letters are the size of the reference's, centred on their cap height
+        const SkFont &font = fonts.overlay;
         SkFontMetrics metrics;
         font.getMetrics(&metrics);
-        float capH = metrics.fCapHeight > 0 ? metrics.fCapHeight : fonts.overlayHeight * 0.7f;
-        if (capH > h * 0.62f) {
-            const float scale = h * 0.62f / capH;
-            font.setSize(font.getSize() * scale);
-            capH *= scale;
-        }
+        const float capH = metrics.fCapHeight > 0 ? metrics.fCapHeight : fonts.overlayHeight * 0.7f;
         const float charW = font.measureText("W", 1, SkTextEncoding::kUTF8);
         const bool letters = codonW >= charW * 1.2f && capH >= 5.0f * ctx.monitorScale;
         const float baseline = top + (h + capH) * 0.5f;

@@ -177,7 +177,13 @@ namespace Manager {
         bool showUIOverlay{false};  // set to true when startUI loop is entered, reserves top menu space
         int translation_hover_frame{-1};   // -1 = no hover preview
         bool translation_hover_active{false};
-        bool translation_row_locked{false};
+        bool translation_row_locked{false};  // set while any frame is picked in translationFrames
+        int translationFrames{0};  // frames picked by clicking the lanes, one bit each
+        float translationHeight() const;
+        // The pieces of the line tool's guide in the translation track: through the lanes, leaving
+        // out the amino-acid letters (the row under the lanes, or the picked lanes that hold them)
+        std::vector<std::pair<float, float>> translationGuideSpans() const;
+        Drawing::TranslationLayout translationLayout() const;
         float totalCovY, covY, totalTabixY, tabixY, trackY, regionWidth, bamHeight, refSpace,
               bamGap{0},  // space below the line between alignment files
               sliderSpace, topMenuSpace{0};
@@ -320,6 +326,17 @@ namespace Manager {
         std::string target_qname;
         // Highlighted, with all its alignments, once reads are next loaded (a jump from the split-read view)
         std::string pendingHighlightQname;
+        // Views left by jumping between the alignments of a split read (Read info's locations), so
+        // going back to one restores its place, sort and scroll instead of a fresh view
+        struct AlignmentJumpView {
+            int regionIdx{0};
+            std::string chrom;
+            int start{0}, end{0};
+            Utils::SortType sortOption{Utils::SortType::NONE};
+            int sortPos{-1};
+            std::vector<std::pair<int, int>> scroll;  // bam index, vScroll
+        };
+        std::vector<AlignmentJumpView> alignmentJumpViews;
 
         std::vector<std::string> bam_paths;
         // Display names for alignment files, keyed by their bam_paths entry. Kept per
@@ -658,6 +675,9 @@ namespace Manager {
         void printIndexInfo();
         int printRegionInfo();
         void highlightQname();
+        // Shows one alignment of a read (1-based pos) in a region, keeping filters, the other
+        // regions and their scroll, and highlighting the read; see alignmentJumpViews
+        void jumpToAlignment(int regionIdx, const std::string &chrom, long long pos, int refLen, const std::string &qname);
         std::string flushLog();
         // Build UI and finish any lazy file reads before drawing to the GPU framebuffer.
         void prepareImGui(bool& pending_settings_close, void (*background)() = nullptr, void (*input)() = nullptr);
@@ -786,7 +806,7 @@ namespace Manager {
         // Track-specific handlers
         bool handleTrackClick(int idx, int action, float xW, float yW);
         void printReferenceSequence(float xW, float yW);
-        void printAminoAcidSequence(float xW, float yW);
+        void printAminoAcidSequence(float xW, float yW, int frame = -1);
         void printTrackInformation(int idx, float xW, float yW);
 
         // Region handlers

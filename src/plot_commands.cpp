@@ -577,18 +577,31 @@ namespace Commands {
                     out << termcolor::red << "Error:" << termcolor::reset << " expected frame number 1-3\n";
                     return Err::OPTION_NOT_UNDERSTOOD;
                 }
-                int frame;
-                try {
-                    frame = std::stoi(parts[2]);
-                } catch (...) {
-                    out << termcolor::red << "Error:" << termcolor::reset << " expected frame number 1-3\n";
-                    return Err::OPTION_NOT_UNDERSTOOD;
+                // One frame, or a comma-separated list, each shown in its own row
+                int frames = 0, first = -1;
+                for (const auto &tok : Utils::split(parts[2], ',')) {
+                    int frame;
+                    try {
+                        frame = std::stoi(tok);
+                    } catch (...) {
+                        out << termcolor::red << "Error:" << termcolor::reset << " expected frame number 1-3\n";
+                        return Err::OPTION_NOT_UNDERSTOOD;
+                    }
+                    if (frame < 1 || frame > 3) {
+                        out << termcolor::red << "Error:" << termcolor::reset << " frame must be 1, 2, or 3\n";
+                        return Err::OPTION_NOT_UNDERSTOOD;
+                    }
+                    if (first < 0) first = frame - 1;
+                    frames |= 1 << (frame - 1);
                 }
-                if (frame < 1 || frame > 3) {
-                    out << termcolor::red << "Error:" << termcolor::reset << " frame must be 1, 2, or 3\n";
-                    return Err::OPTION_NOT_UNDERSTOOD;
+                if (first < 0) return Err::OPTION_NOT_UNDERSTOOD;
+                p->opts.translation_frame = first;
+                if (frames != (1 << first) || p->translationFrames) {
+                    p->translationFrames = frames;  // picked, as by clicking the lanes
+                    p->translation_row_locked = true;
+                    p->translation_hover_active = false;
                 }
-                p->opts.translation_frame = frame - 1;
+                p->setScaling();
                 p->redraw = true;
                 return Err::NONE;
             } else if (sub == "strand") {

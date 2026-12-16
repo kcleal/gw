@@ -23,14 +23,13 @@ void drawImGuiCursorLine(Manager::GwPlot* plot) {
     const ImU32 color=IM_COL32(SkColorGetR(c),SkColorGetG(c),SkColorGetB(c),SkColorGetA(c));
     auto* list=ImGui::GetBackgroundDrawList();
     const float width=std::max(1.f,plot->opts.theme.lcJoins.getStrokeWidth()/scale);
-    list->AddLine(ImVec2(x,plot->refSpace/scale),ImVec2(x,bottom),color,width);
+    float top=plot->refSpace;
     if (plot->mode==Manager::SINGLE && plot->opts.show_translation) {
-        const float gap=plot->gap, font=plot->fonts.overlayHeight;
-        const float height=font*4.f+gap*2.f;
-        const float top=plot->refSpace-height+gap*1.5f;
-        const float end=top+3.f*font*.55f+2.f*gap*.35f;
-        list->AddLine(ImVec2(x,(top-gap*.5f)/scale),ImVec2(x,(end+gap*.175f)/scale),color,width);
+        // Through the frame lanes, leaving out the amino-acid letters
+        for (const auto& span:plot->translationGuideSpans())
+            if (span.second>span.first) list->AddLine(ImVec2(x,span.first/scale),ImVec2(x,span.second/scale),color,width);
     }
+    list->AddLine(ImVec2(x,top/scale),ImVec2(x,bottom),color,width);
 }
 
 void drawImGuiTrackSeparators(Manager::GwPlot* plot) {

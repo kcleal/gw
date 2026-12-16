@@ -1378,9 +1378,16 @@ namespace HGW {
             readQueue.reserve(readQueue.size() + newReads.size());
             std::move(newReads.begin(), newReads.end(), std::back_inserter(readQueue));
         }
-        if (!known || opts.link_op != 0 || opts.tlen_yscale) {
+        if (!known || opts.tlen_yscale) {
             int sortState = Segs::getSortCodes(readQueue, opts.threads, pool, region);
             refreshLinkedCollection(col, opts, samMaxY, sortState);
+        } else if (opts.link_op != 0) {
+            // Linked pairs keep their rows too; only groups that are new or grew are placed
+            if (pruned || added) {
+                int sortState = Segs::getSortCodes(readQueue, opts.threads, pool, region);
+                const int64_t leftBefore = region->start < oldStart ? oldStart : -1;
+                *samMaxY = std::max(*samMaxY, Segs::placeUnassignedLinked(col, opts, sortState, opts.link_op, leftBefore));
+            }
         } else if (pruned || added) {
             int sortState = Segs::getSortCodes(readQueue, opts.threads, pool, region);
             const int64_t leftBefore = known && region->start < oldStart ? oldStart : -1;
