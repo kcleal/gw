@@ -67,7 +67,9 @@ static const char* getOptionTooltip(const std::string& key) {
         {"scroll_down", "Keyboard key to scroll down"},
         {"zoom_out", "Keyboard key to zoom out"},
         {"zoom_in", "Keyboard key to zoom in"},
-        {"low_memory", "Read collections above this length use low-memory mode"}
+        {"low_memory", "Read collections above this length use low-memory mode"},
+        {"max_view", "Regions longer than this (bp) show coverage only, estimated from the index, and no reads (default 10 Mb); 0 is off"},
+        {"centre_line", "Draw a line down the middle of each region; zoomed in, it frames the centre base [true, false]"}
     };
 
     auto it = tips.find(key);

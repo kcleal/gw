@@ -79,6 +79,9 @@ namespace Term {
 		out << termcolor::green << "snapshot, s      path?           " << termcolor::reset << "Save current window as image e.g. 's', or 's view.png',\n                                 or vcf columns can be used 's {pos}_{info.SU}.png'\n";
         out << termcolor::green << "soft-clips, sc                   " << termcolor::reset << "Toggle soft-clips\n";
         out << termcolor::green << "bam-fit          index? mode?    " << termcolor::reset << "Fit an alignment pane's rows to its height (autoscale), or\n                                 keep them readable and scroll e.g. 'bam-fit 0 fit'\n";
+        out << termcolor::green << "centre-line      on/off?         " << termcolor::reset << "Toggle a line down the middle of each region; zoomed in, it\n                                 frames the centre base\n";
+        out << termcolor::green << "expand-ins       chrom:pos?      " << termcolor::reset << "Open an insertion as a gap showing the inserted bases, or\n                                 close it e.g. 'expand-ins chr1:10352', 'expand-ins clear'\n";
+        out << termcolor::green << "max-view         size?           " << termcolor::reset << "Beyond this region size show coverage only e.g. 'max-view 10mb',\n                                 or 'max-view off'\n";
         out << termcolor::green << "bam-height       index? number?  " << termcolor::reset << "Resize alignment panes e.g. 'bam-height 0 0.7', '2,1',\n                                 or 'equal'. Use 'bam-height' alone to list heights\n";
         out << termcolor::green << "region-width     index? number?  " << termcolor::reset << "Resize region columns e.g. 'region-width 0 0.7', '2,1',\n                                 or 'equal'. Use 'region-width' alone to list widths\n";
         out << termcolor::green << "sort             strand/hap/pos  " << termcolor::reset << "Sort reads by strand, haplotype, and/or pos\n";
@@ -491,6 +494,31 @@ namespace Term {
                    "        bam-fit 0                # switch bam0 between fit and scroll\n"
                    "        bam-fit 1 fit            # fit bam1\n"
                    "        bam-fit all scroll       # every file back to scrolling\n\n";
+        } else if (s == "expand-ins") {
+            out << "    Open an insertion as a gap in the view, showing each read's inserted bases.\n"
+                   "        The position is the reference base the insertion follows, numbered as on the\n"
+                   "        ruler. Several insertions can be open at once. Click the marker above\n"
+                   "        a gap, or the gap outside the reads, to close it; in a read's details, click an\n"
+                   "        insertion in the cigar or sequence to open or close it.\n"
+                   "    Examples:\n"
+                   "        expand-ins                # list open insertions\n"
+                   "        expand-ins chr1:10352     # open or close the insertion after base chr1:10352\n"
+                   "        expand-ins 10352          # the same, on the current region's chromosome\n"
+                   "        expand-ins clear          # close them all\n\n";
+        } else if (s == "centre-line" || s == "center-line") {
+            out << "    Toggle a line down the middle of each region view. Zoomed in far enough to see\n"
+                   "        bases, two lines frame the centre base.\n"
+                   "    Examples:\n"
+                   "        centre-line\n"
+                   "        centre-line on\n\n";
+        } else if (s == "max-view") {
+            out << "    Regions longer than this show coverage only, estimated from the alignment index, so\n"
+                   "        very large views stay quick. Reads are not loaded. The default is 10 Mb; 'off' or\n"
+                   "        0 removes the limit.\n"
+                   "    Examples:\n"
+                   "        max-view                  # show the current limit\n"
+                   "        max-view 10mb\n"
+                   "        max-view off\n\n";
         } else if (s == "bam-height") {
             out << "    Resize the alignment panes when several alignment files are shown.\n"
                    "        With one index, that file gets the fraction of the alignment area given and the\n"
@@ -1074,12 +1102,13 @@ namespace Term {
      *   mismatches    coloured
      *   insertions    [5:ACGTA], or [1200:ACGTACGTAC...ACGTACGTAC] when longer than maxInsertion
      *   deletions     dashes, or ---1200bp--- when long
-     *   soft-clips    coloured lower case
+     *   soft-clips    coloured by base
      *   low quality   bases under Q10 are dimmed
      * Soft-clips are laid out past the ends of the alignment, as they are drawn in the plot.
      * Returns the insertion closest to pos that was shortened, if any. */
     static SeqWindowInsertion printSeqWindow(std::vector<Segs::Align>::iterator r, const char *refSeq, int refStart, int refEnd,
-                                             std::ostream& out, int pos, int leftFlank, int rightFlank, int maxInsertion) {
+                                             std::ostream& out, int pos, int leftFlank, int rightFlank, int maxInsertion,
+                                             std::vector<int> *insPositions = nullptr) {
         SeqWindowInsertion nearest;
         const bam1_t *b = r->delegate;
         const int l_seq = (int)b->core.l_qseq;
@@ -1143,6 +1172,7 @@ namespace Term {
             if (p >= winEnd) break;
             if (op == BAM_CINS) {
                 if (p >= winStart && p <= winEnd) {
+                    if (insPositions) insPositions->push_back(p);  // reference position of each [n:...] token
                     w.set(SeqWriter::INSERTION);
                     out << "[" << l << ":";
                     const bool shortened = l > maxInsertion;
@@ -1186,7 +1216,7 @@ namespace Term {
                     for (int c = from; c < to; ++c) {
                         const char base = baseAt(i + (c - p));
                         w.set(SeqWriter::baseStyle(base), c == pos, lowQual(i + (c - p)));
-                        out << (char)std::tolower(base);
+                        out << base;
                     }
                 } else {  // M, =, X
                     for (int c = from; c < to; ++c) {
@@ -1219,7 +1249,7 @@ namespace Term {
         return;
     }
 
-    void printRead(std::vector<Segs::Align>::iterator r, const sam_hdr_t* hdr, std::string &sam, const char *refSeq, int refStart, int refEnd, bool low_mem, std::ostream& out, int pos, int indel_length, bool show_mod) {
+    void printRead(std::vector<Segs::Align>::iterator r, const sam_hdr_t* hdr, std::string &sam, const char *refSeq, int refStart, int refEnd, bool low_mem, std::ostream& out, int pos, int indel_length, bool show_mod, std::vector<int> *seqInsPositions) {
         const char *rname = sam_hdr_tid2name(hdr, r->delegate->core.tid);
         const char *rnext = sam_hdr_tid2name(hdr, r->delegate->core.mtid);
 
@@ -1237,7 +1267,7 @@ namespace Term {
         out << termcolor::bold << "cigar    " << termcolor::reset; printCigar(r, out); out << std::endl;
         // The sequence around the clicked position; the read popup wraps it over several lines
         out << termcolor::bold << "seq      " << termcolor::reset;
-        const SeqWindowInsertion insertion = printSeqWindow(r, refSeq, refStart, refEnd, out, pos, 100, 200, 30);
+        const SeqWindowInsertion insertion = printSeqWindow(r, refSeq, refStart, refEnd, out, pos, 100, 200, 30, seqInsPositions);
         out << std::endl;
         if (insertion.length > 0) {  // a long insertion by the click, in full
             const int maxShown = 20000;

@@ -741,6 +741,7 @@ namespace Themes {
         edge_highlights = 100000;
         variant_distance = 100000;
         low_memory = 1500000;
+        max_view = 10000000;
 
         max_coverage = 100000;
         max_tlen = 2000;
@@ -851,6 +852,12 @@ namespace Themes {
             sub["scale_bar"] = "true";
             update_ini = true;
         }
+        // Newer options are listed in Settings without rewriting an existing .gw.ini
+        if (sub.has("centre_line")) {
+            centre_line = sub["centre_line"] == "true";
+        } else {
+            sub["centre_line"] = "false";
+        }
         if (sub.has("data_labels")) {
             data_labels = sub["data_labels"] == "true";
         } else {
@@ -933,6 +940,11 @@ namespace Themes {
         } else {
             vt["low_memory"] = "1500000";
             update_ini = true;
+        }
+        if (vt.has("max_view")) {
+            try { max_view = std::max(0, std::stoi(vt["max_view"])); } catch (...) { max_view = 10000000; }
+        } else {
+            vt["max_view"] = "10000000";  // in memory only: the user's file is not rewritten for it
         }
         if (vt.has("mod")) {
             mod_threshold = std::stoi(vt["mod"]);
@@ -1060,6 +1072,9 @@ namespace Themes {
             if (sub.has("scale_bar")) {
                 scale_bar = sub["scale_bar"] == "true";
             }
+            if (sub.has("centre_line")) {
+                centre_line = sub["centre_line"] == "true";
+            }
             if (sub.has("alignments")) {
                 alignments = sub["alignments"] == "true";
             }
@@ -1121,6 +1136,9 @@ namespace Themes {
             }
             if (vt.has("edge_highlights")) {
                 edge_highlights = std::stoi(vt["edge_highlights"]);
+            }
+            if (vt.has("max_view")) {
+                try { max_view = std::max(0, std::stoi(vt["max_view"])); } catch (...) {}
             }
         }
         if (sesh.has("labelling")) {
@@ -1385,6 +1403,7 @@ namespace Themes {
         sub["log2_cov"] = (log2_cov) ? "true" : "false";
         sub["expand_tracks"] = (expand_tracks) ? "true" : "false";
         sub["scale_bar"] = (scale_bar) ? "true" : "false";
+        sub["centre_line"] = (centre_line) ? "true" : "false";
         sub["alignments"] = (alignments) ? "true" : "false";
         sub["data_labels"] = (data_labels) ? "true" : "false";
         sub["mods"] = (parse_mods) ? "true" : "false";
@@ -1405,6 +1424,7 @@ namespace Themes {
         vt["snp"] = std::to_string(snp_threshold);
         vt["mod"] = std::to_string(mod_threshold);
         vt["edge_highlights"] = std::to_string(edge_highlights);
+        vt["max_view"] = std::to_string(max_view);
 
         mINI::INIMap<std::string>& lb = seshIni["labelling"];
         lb["number"] = std::to_string(number.x) + "x" + std::to_string(number.y);

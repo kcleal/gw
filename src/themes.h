@@ -245,6 +245,9 @@ namespace Themes {
         int repeat_command;
         int start_index;
         int soft_clip_threshold, small_indel_threshold, snp_threshold, mod_threshold, variant_distance, low_memory;
+        // Regions longer than this (bp) show coverage only, sampled from the index; 0 is off
+        int max_view{10000000};  // longer regions show sampled coverage only; 0 = no limit
+        bool centre_line{false};  // a line down the middle of each region, framing the centre base
         // Experimental: draw bases called as unmodified, in the fcUnmod colour
         bool mods_unmodified{false};
         int edge_highlights;

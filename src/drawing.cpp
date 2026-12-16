@@ -105,6 +105,38 @@ namespace Drawing {
                 Segs::findMismatches(opts, cl);
             }
 
+            if (!cl.sampledCov.empty()) {  // max-view: depth sampled at evenly spaced points
+                float peak = 10;
+                for (float v : cl.sampledCov) peak = std::max(peak, v);
+                cl.maxCoverage = (int)peak;
+                float top = opts.log2_cov ? std::log2(peak) : std::min(peak, (float)std::max(1, opts.max_coverage));
+                if (top <= 0) top = 1;
+                const float bottom = yOffsetAll + covY;
+                const float binW = cl.regionPixels / (float)cl.sampledCov.size();
+                path.reset();
+                path.moveTo(xOffset, bottom);
+                for (size_t i = 0; i < cl.sampledCov.size(); ++i) {
+                    float v = cl.sampledCov[i];
+                    if (opts.log2_cov && v > 0) v = std::log2(v);
+                    v = std::min(v, top);
+                    const float y = yOffsetAll + covY_f + (1 - v / top) * covY * 0.7f;
+                    path.lineTo(xOffset + (float)i * binW, y);
+                    path.lineTo(xOffset + (float)(i + 1) * binW, y);
+                }
+                path.lineTo(xOffset + cl.regionPixels, bottom);
+                path.close();
+                canvas->drawPath(path.snapshot(), paint);
+                std::snprintf(indelChars, sizeof(indelChars), "~%d", (int)peak);  // approximate: sampled
+                canvas->drawTextBlob(SkTextBlob::MakeFromString(indelChars, fonts.overlay),
+                                     xOffset + 8 * monitorScale, covY_f + yOffsetAll + fonts.overlayHeight, theme.tcDel);
+                path.reset();
+                path.moveTo(xOffset, covY_f + yOffsetAll);
+                path.lineTo(xOffset + 6 * monitorScale, covY_f + yOffsetAll);
+                path.moveTo(xOffset, covY + yOffsetAll);
+                path.lineTo(xOffset + 6 * monitorScale, covY + yOffsetAll);
+                canvas->drawPath(path.snapshot(), theme.lcJoins);
+                continue;
+            }
             if (cl.covArr.empty()) {
                 continue;
             }
@@ -1382,6 +1414,10 @@ namespace Drawing {
             if (!a.any_ins.empty()) {
                 for (auto &ins: a.any_ins) {
                     const float p = (ins.pos - regionBegin) * xScaling;
+                    if (!cl.expandedInsPos.empty() &&  // opened as a gap: its bases are drawn there
+                        std::find(cl.expandedInsPos.begin(), cl.expandedInsPos.end(), (int)ins.pos) != cl.expandedInsPos.end()) {
+                        continue;
+                    }
                     if (0 <= p && p < regionPixels) {
                         if (ins.length >= (uint32_t) opts.indel_length) {
                             if (regionLen < 500000 && indelTextFits) {  // line and text
@@ -3602,6 +3638,7 @@ namespace Drawing {
                 for (int i = 0; i <= num_divisions; ++i) {
 
                     float x_pos = xOffset + ((position - region.start) * xScaling) - (xScaling*0.5);
+                    if (ctx.gapX) x_pos = ctx.gapX(x_pos, regionIdx);
                     if (position == 0) {
                         last_x = x_pos;
                         position += nice_tick;

@@ -498,6 +498,103 @@ static void testBamFit() {
     assert(!cl->fitted && cl->yScaling==plot.panes[0].yScaling);
 }
 
+static void testExpandedInsertions() {
+    Themes::IniOptions options;options.threads=1;
+    std::vector<std::string> paths{"test/test.bam"},tracks;
+    std::vector<Utils::Region> regions{Utils::Region("chr1",10080,10200)};
+    Manager::GwPlot plot("test/test.fa",paths,options,regions,tracks);
+    plot.terminalOutput=false;plot.setImageSize(1000,700);plot.makeRasterSurface();
+    auto draw=[&](){plot.processed=false;plot.drawScreen();plot.drawScreen();};
+    draw();
+    assert(plot.insGaps.empty());
+    // Opening an insertion opens a gap as wide as its longest insertion
+    assert(plot.toggleExpandedInsertion("chr1",10108));draw();
+    assert(plot.insGaps.size()==1);
+    const auto g=plot.insGaps[0];
+    assert(g.pos==10108 && g.bases>=3 && g.reads>0 && g.w>0 && g.shift==0);
+    const float y=plot.collections[0].yOffset+5;
+    // The view left of the gap is unmoved, the view right of it is shifted by its width
+    int in=-1;
+    assert(plot.gapScreenToLinear(g.x-10,y,&in)==g.x-10 && in<0);
+    assert(std::abs(plot.gapScreenToLinear(g.x+g.w+10,y,&in)-(g.x+10))<1e-3 && in<0);
+    assert(plot.gapScreenToLinear(g.x+g.w*0.5f,y,&in)==g.x && in==0);  // inside: the insertion site
+    assert(std::abs(plot.gapLinearToScreen(g.x+10,0)-(g.x+g.w+10))<1e-3);
+    // The pileup leaves out the insertion now drawn in the gap
+    assert(plot.collections[0].expandedInsPos==std::vector<int>{10108});
+    // Several at once, ordered by position, each shifting the next
+    plot.inputText="expand-ins chr1:10,177";plot.commandProcessed();draw();
+    assert(plot.expandedIns.size()==2 && plot.insGaps.size()==2);
+    assert(plot.insGaps[0].pos==10108 && plot.insGaps[1].pos==10177);
+    assert(std::abs(plot.insGaps[1].shift-plot.insGaps[0].w)<1e-3);
+    // A drag pans by the pointer's travel in screen pixels, the same while dragging and after release,
+    // also when the pointer first hovered (which maps it across the gaps for lookups)
+    {
+        const auto g0=plot.insGaps[0];
+        const double x=g0.x+g0.shift+g0.w+200,yd=plot.collections[0].yOffset+20;
+        const double base=plot.collections[0].xScaling;
+        const int start0=plot.regions[0].start;
+        plot.mousePos(x,yd);  // hover
+        plot.xPos_fb=x;plot.yPos_fb=yd;  // press where the pointer is (screen pixels)
+        plot.mouseButton(GLFW_MOUSE_BUTTON_LEFT,GLFW_PRESS,0);
+        plot.mousePos(x+base*1.5,yd);plot.mousePos(x+base*3.2,yd);
+        const int during=plot.regions[0].start;
+        plot.xPos_fb=x+base*3.2;
+        plot.mouseButton(GLFW_MOUSE_BUTTON_LEFT,GLFW_RELEASE,0);
+        assert(during==start0-3 && plot.regions[0].start==during);
+        plot.regions[0]=Utils::Region("chr1",10080,10200);draw();
+    }
+    // Out of view: kept, but opens no gap
+    plot.regions[0]=Utils::Region("chr1",10150,10250);draw();
+    assert(plot.expandedIns.size()==2 && plot.insGaps.size()==1 && plot.insGaps[0].pos==10177);
+    // Toggling closes; clear closes all
+    assert(!plot.toggleExpandedInsertion("chr1",10177));draw();
+    assert(plot.insGaps.empty() && plot.collections[0].expandedInsPos.empty());
+    plot.inputText="expand-ins clear";plot.commandProcessed();
+    assert(plot.expandedIns.empty());
+}
+
+static void testMaxView() {
+    Themes::IniOptions options;options.threads=1;
+    std::vector<std::string> paths{"test/test.bam"},tracks;
+    std::vector<Utils::Region> regions{Utils::Region("chr1",10000,110000)};
+    Manager::GwPlot plot("test/test.fa",paths,options,regions,tracks);
+    plot.terminalOutput=false;plot.setImageSize(1000,700);plot.makeRasterSurface();
+    auto draw=[&](){plot.processed=false;plot.drawScreen();plot.drawScreen();};
+    plot.inputText="max-view 50kb";plot.commandProcessed();
+    assert(plot.opts.max_view==50000);
+    draw();
+    // Beyond max-view: sampled coverage only, no reads
+    auto* cl=&plot.collections[0];
+    assert(cl->readQueue.empty() && cl->covArr.empty() && !cl->sampledCov.empty());
+    float peak=0;for(float v:cl->sampledCov)peak=std::max(peak,v);
+    assert(peak>0);
+    // Within it: reads as usual
+    plot.regions[0]=Utils::Region("chr1",20000,60000);draw();cl=&plot.collections[0];
+    assert(cl->sampledCov.empty() && !cl->readQueue.empty());
+    // Zooming with the keys across max-view and while beyond it keeps coverage in step with the view
+    auto sameAsFresh=[&](){
+        Manager::GwPlot fresh("test/test.fa",paths,options,plot.regions,tracks);
+        fresh.terminalOutput=false;fresh.setImageSize(1000,700);fresh.makeRasterSurface();
+        fresh.opts.max_view=plot.opts.max_view;fresh.processed=false;fresh.drawScreen();
+        const auto& a=plot.collections[0];const auto& b=fresh.collections[0];
+        return a.covArr==b.covArr && a.sampledCov==b.sampledCov && a.readQueue.size()==b.readQueue.size();
+    };
+    plot.regionSelection=0;
+    plot.regions[0]=Utils::Region("chr1",10000,110000);draw();  // 100 kb: beyond
+    assert(!plot.collections[0].sampledCov.empty() && plot.collections[0].readQueue.empty());
+    plot.keyPress(plot.opts.zoom_in,0,GLFW_PRESS,0);plot.drawScreen();plot.drawScreen();  // still beyond
+    assert(plot.regions[0].end-plot.regions[0].start>50000 && plot.collections[0].sampledStart==plot.regions[0].start);
+    assert(sameAsFresh());
+    while(plot.regions[0].end-plot.regions[0].start>50000){plot.keyPress(plot.opts.zoom_in,0,GLFW_PRESS,0);plot.drawScreen();plot.drawScreen();}
+    assert(plot.collections[0].sampledCov.empty() && !plot.collections[0].readQueue.empty() && !plot.collections[0].covArr.empty());
+    assert(sameAsFresh());
+    while(plot.regions[0].end-plot.regions[0].start<=50000){plot.keyPress(plot.opts.zoom_out,0,GLFW_PRESS,0);plot.drawScreen();plot.drawScreen();}
+    assert(!plot.collections[0].sampledCov.empty() && plot.collections[0].readQueue.empty() && plot.collections[0].covArr.empty());
+    assert(sameAsFresh());
+    plot.inputText="max-view off";plot.commandProcessed();
+    assert(plot.opts.max_view==0);
+}
+
 static void testHiddenMismatchPrefix() {
     std::string headerText = "@SQ\tSN:chr1\tLN:2000\n";
     auto* header = sam_hdr_parse(headerText.size(), headerText.c_str());
@@ -818,6 +915,8 @@ int main() {
     testReferenceWindowOwnership();
     testPanBeyondShortReference();
     testBamFit();
+    testExpandedInsertions();
+    testMaxView();
     testHiddenMismatchPrefix();
     testLeftClipDrawingPastRightEdge();
     testStableRowGaps();

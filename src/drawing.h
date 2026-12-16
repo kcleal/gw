@@ -7,6 +7,7 @@
 #include <GLFW/glfw3.h>
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -79,7 +80,10 @@ namespace Drawing {
         float topMenuSpace;
         float overlayHeight;
         bool drawLocation;
-        const std::vector<Utils::Marker> *markers{nullptr};  // persistent markers, drawn on matching chromosomes
+        const std::vector<Utils::Marker> *markers{nullptr};
+        // Expanded insertions: maps a frame x in region r to where it shows across the gaps, for the
+        // scale bar, which is not shifted with the rest of the frame. Empty when no gaps are open.
+        std::function<float(float, int)> gapX;  // persistent markers, drawn on matching chromosomes
         std::string selectedIntronChrom;  // identity of the highlighted intron (empty = none)
         int selectedIntronStart = -1;
         int selectedIntronEnd = -1;

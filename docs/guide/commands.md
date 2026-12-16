@@ -88,6 +88,19 @@ bam-height equal
 ```
 <br>
 
+- ## centre-line, center-line
+
+Draw a line down the middle of each region. When zoomed in far enough to see bases, two lines
+frame the centre base instead. Also a tick box in the display menu (the second button at the
+top left).
+
+```shell
+centre-line           # switch it on or off
+centre-line on
+centre-line off
+```
+<br>
+
 - ## clear-markers
 
 Remove all user-added markers from the plot.
@@ -203,6 +216,26 @@ Toggles the coverage track, turning it off/on. Use `cov NUMBER` to cap the cover
 
 Toggles the edges of tracks, turning them off/on. Edge-highlights are used to indicate split-reads, or
 reads that have an unmapped mate-pair.
+<br>
+
+- ## expand-ins
+
+Open an insertion as a gap in the reference, showing the inserted bases of every read that has
+an insertion at that position. Reads that span the position without one get a line across the
+gap, and the coverage shows the insertion size. Several insertions can be open at once; a gap is
+as wide as the longest insertion there.
+
+You can also click an insertion in the CIGAR or sequence of the Read info dialog, or use the
+"Open in view" button over its list of insertions. A click on the gap's marker above the
+reference, or anywhere in the gap outside the reads, closes it. The position is the base the
+insertion follows, numbered as on the ruler.
+
+```shell
+expand-ins                    # list open insertions
+expand-ins chr1:10108         # open, or close if open
+expand-ins 10108              # on the selected region's chromosome
+expand-ins clear              # close all
+```
 <br>
 
 - ## expand-tracks
@@ -525,6 +558,24 @@ Either moves the current view to the mate locus, or adds a new view of the mate 
     mate
     mate add
 
+<br>
+
+- ## max-view
+
+Regions longer than this show coverage only, so a large region opens quickly: reads are not
+loaded. The default is 10 Mb. For a BAM file the coverage is estimated from its index, in one
+bar per screen point: the index records where in the file each 16 kb window's reads begin, so
+the bytes between windows follow the depth, and a few exact depth counts set the scale. For
+CRAM files, or a limit below about 5 Mb, depth is counted exactly at evenly spaced points. The
+peak is shown with a `~` because it is estimated. Also in Settings
+(`view_thresholds` › `max_view`); `off` or 0 removes the limit.
+
+```shell
+max-view              # show the current value
+max-view 10mb
+max-view 500kb
+max-view off
+```
 <br>
 
 - ## min-junction-reads

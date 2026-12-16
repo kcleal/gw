@@ -870,27 +870,163 @@ static ImU32 baseColour(char b, const Themes::BaseTheme& t) {
 static float insPileHeight(const Manager::GwPlot::ReadPopup& rp, float lineH) {
     if (rp.insPile.empty()) return 0.0f;
     const int shown = std::min<int>((int) rp.insPile.size(), 12);
-    return ImGui::GetFrameHeightWithSpacing() + shown * lineH + ImGui::GetStyle().ScrollbarSize + 8.0f;
+    const float button = rp.insPilePos >= 0 ? ImGui::GetTextLineHeightWithSpacing() : 0.0f;  // "Open in view"
+    return ImGui::GetFrameHeightWithSpacing() + button + shown * lineH + ImGui::GetStyle().ScrollbarSize + 8.0f;
 }
 
-static void drawInsertionPile(const Manager::GwPlot::ReadPopup& rp, ImFont* mono, const Themes::BaseTheme& theme) {
-    if (rp.insPile.empty()) return;
+// ── Expanding insertions from the read popup ────────────────────────────────
+
+static bool insertionExpanded(const Manager::GwPlot* plot, const std::string& chrom, int pos) {
+    for (const auto& e : plot->expandedIns) if (e.pos == pos && e.chrom == chrom) return true;
+    return false;
+}
+
+static std::string expandCommand(const std::string& chrom, int pos) {
+    return "expand-ins " + chrom + ":" + std::to_string(pos);
+}
+
+// Hand cursor and a tooltip over an insertion; true when it is clicked (not dragged over)
+static bool insertionHover(const Manager::GwPlot* plot, const std::string& chrom, int pos, int len) {
+    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    const bool open = insertionExpanded(plot, chrom, pos);
+    ImGuiIO& io = ImGui::GetIO();
+    ImFont* ui = io.FontDefault ? io.FontDefault : (io.Fonts->Fonts.empty() ? nullptr : io.Fonts->Fonts[0]);
+    const bool pushUi = ui && ui != ImGui::GetFont();  // the seq row draws in the monospace font
+    if (pushUi) ImGui::PushFont(ui);
+    if (len > 0) ImGui::SetTooltip("%d bp insertion after %s:%d\nClick to %s it in the view", len, chrom.c_str(), pos,
+                                   open ? "close" : "open");
+    else ImGui::SetTooltip("Insertion after %s:%d\nClick to %s it in the view", chrom.c_str(), pos, open ? "close" : "open");
+    if (pushUi) ImGui::PopFont();
+    return ImGui::IsMouseReleased(ImGuiMouseButton_Left) && ImGui::GetIO().MouseDragMaxDistanceSqr[0] < 16.0f;
+}
+
+// Index of the character of s under x offset dx, or npos
+static size_t charIndexAt(ImFont* font, float size, const std::string& s, float dx) {
+    if (dx < 0 || s.empty()) return std::string::npos;
+    size_t lo = 0, hi = s.size();
+    while (lo < hi) {
+        const size_t mid = (lo + hi) / 2;
+        const float w = font->CalcTextSizeA(size, FLT_MAX, 0.0f, s.c_str(), s.c_str() + mid + 1).x;
+        if (w <= dx) lo = mid + 1; else hi = mid;
+    }
+    return lo < s.size() ? lo : std::string::npos;
+}
+
+// Each CIGAR operation of a SAM record with the reference position it starts at
+struct CigarOpPos { int len; char op; int refPos; };
+static std::vector<CigarOpPos> samCigarOps(const std::string& sam) {
+    std::vector<CigarOpPos> ops;
+    size_t begin = sam.find_first_not_of(" \r\n");
+    if (begin == std::string::npos) return ops;
+    std::string fields[6];
+    int n = 0;
+    for (size_t i = begin; n < 6; ++i) {
+        if (i == sam.size() || sam[i] == '\t' || sam[i] == '\n') {
+            fields[n++] = sam.substr(begin, i - begin);
+            begin = i + 1;
+            if (i == sam.size() || sam[i] == '\n') break;
+        }
+    }
+    if (n < 6) return ops;
+    int ref = 0;
+    try { ref = std::stoi(fields[3]) - 1; } catch (...) { return ops; }
+    int len = 0;
+    for (char c : fields[5]) {
+        if (std::isdigit((unsigned char)c)) { len = len * 10 + (c - '0'); continue; }
+        ops.push_back({len, c, ref});
+        if (c == 'M' || c == 'D' || c == 'N' || c == '=' || c == 'X') ref += len;
+        len = 0;
+    }
+    return ops;
+}
+
+// The insertion under character ci of the cigar row, as shown (a long cigar shows only its first
+// and last operations either side of "..."): its position and length, or false
+static bool cigarInsertionAt(const std::string& shown, size_t ci, const std::vector<CigarOpPos>& ops, int& pos, int& len) {
+    if (ci == std::string::npos || ops.empty()) return false;
+    const bool abbreviated = shown.find("...") != std::string::npos;
+    size_t i = 0;
+    int token = 0;
+    while (i < shown.size()) {
+        if (!std::isdigit((unsigned char)shown[i])) { ++i; continue; }
+        const size_t start = i;
+        while (i < shown.size() && std::isdigit((unsigned char)shown[i])) ++i;
+        if (i >= shown.size()) break;
+        const size_t end = i + 1;  // the operation letter
+        if (ci >= start && ci < end) {
+            if (shown[i] != 'I') return false;
+            const size_t k = abbreviated ? (token == 0 ? 0 : ops.size() - 1) : (size_t)token;
+            if (k >= ops.size() || ops[k].op != 'I') return false;
+            pos = ops[k].refPos;
+            len = ops[k].len;
+            return true;
+        }
+        ++token;
+        i = end;
+    }
+    return false;
+}
+
+// Characters shown by an ANSI-coded string
+static size_t visibleLength(const std::string& ansi) {
+    size_t n = 0;
+    for (size_t i = 0; i < ansi.size(); ++i) {
+        if (ansi[i] == '\033') {
+            while (i < ansi.size() && ansi[i] != 'm') ++i;
+            continue;
+        }
+        if (((unsigned char)ansi[i] & 0xC0) != 0x80) ++n;
+    }
+    return n;
+}
+
+// Index of the [n:...] insertion token covering character ci of the seq row, or -1, and its length n
+static int seqInsertionTokenAt(const std::string& plain, size_t ci, int& len) {
+    int k = -1;
+    bool inside = false;
+    for (size_t i = 0; i < plain.size(); ++i) {
+        if (plain[i] == '[') {
+            ++k;
+            inside = true;
+            len = std::atoi(plain.c_str() + i + 1);
+        }
+        if (i == ci) return inside ? k : -1;
+        if (plain[i] == ']') inside = false;
+    }
+    return -1;
+}
+
+static std::string drawInsertionPile(const Manager::GwPlot* plot, const Manager::GwPlot::ReadPopup& rp, ImFont* mono,
+                                     const Themes::BaseTheme& theme) {
+    std::string command;
+    if (rp.insPile.empty()) return command;
     size_t minLen = SIZE_MAX, maxLen = 0;
     for (const auto& r : rp.insPile) { minLen = std::min(minLen, r.seq.size()); maxLen = std::max(maxLen, r.seq.size()); }
     char head[160];
     if (minLen == maxLen) {
         std::snprintf(head, sizeof(head), "Insertions at %s: %d of %d reads, %zu bp###inspile", rp.insPileLocus.c_str(),
-                      (int) rp.insPile.size(), std::max(rp.insPileSpanning, (int) rp.insPile.size()), maxLen);
+                      rp.insPileReads, std::max(rp.insPileSpanning, rp.insPileReads), maxLen);
     } else {
         std::snprintf(head, sizeof(head), "Insertions at %s: %d of %d reads, %zu-%zu bp###inspile", rp.insPileLocus.c_str(),
-                      (int) rp.insPile.size(), std::max(rp.insPileSpanning, (int) rp.insPile.size()), minLen, maxLen);
+                      rp.insPileReads, std::max(rp.insPileSpanning, rp.insPileReads), minLen, maxLen);
     }
-    if (!ImGui::CollapsingHeader(head, ImGuiTreeNodeFlags_DefaultOpen)) return;
+    if (!ImGui::CollapsingHeader(head, ImGuiTreeNodeFlags_DefaultOpen)) return command;
+    if (!plot->remoteCommand && rp.insPilePos >= 0 && !rp.chrom.empty()) {
+        const bool open = insertionExpanded(plot, rp.chrom, rp.insPilePos);
+        if (ImGui::SmallButton(open ? "Close in view##inspileexp" : "Open in view##inspileexp")) {
+            command = expandCommand(rp.chrom, rp.insPilePos);
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+            ImGui::SetTooltip(open ? "Close the gap showing this insertion in the view"
+                                   : "Open the insertion as a gap in the view, showing every read's inserted bases");
+        }
+    }
     ImGui::PushFont(mono);
     const float lineH = ImGui::GetTextLineHeight() + 2.0f;
     const float charW = ImGui::CalcTextSize("NNNNNNNNNN").x / 10.0f;
     const int shown = std::min<int>((int) rp.insPile.size(), 12);
-    const float lenColW = ImGui::CalcTextSize("00000 bp  ").x;
+    const float countColW = ImGui::CalcTextSize("00000 reads  ").x;
+    const float lenColW = countColW + ImGui::CalcTextSize("00000 bp  ").x;
     const float contentW = lenColW + (float) std::min<size_t>(maxLen, 5000) * charW + 8.0f;
     ImGui::SetNextWindowContentSize(ImVec2(contentW, (float) rp.insPile.size() * lineH));
     ImGui::BeginChild("##inspilechild", ImVec2(0, shown * lineH + ImGui::GetStyle().ScrollbarSize + 4.0f),
@@ -906,9 +1042,11 @@ static void drawInsertionPile(const Manager::GwPlot::ReadPopup& rp, ImFont* mono
         for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
             const auto& row = rp.insPile[i];
             const ImVec2 c = ImGui::GetCursorScreenPos();
-            char len[24];
+            char count[24], len[24];
+            std::snprintf(count, sizeof(count), "%5d %s", row.reads, row.reads == 1 ? "read" : "reads");
             std::snprintf(len, sizeof(len), "%5zu bp", row.seq.size());
-            dl->AddText(ImVec2(c.x, c.y + 1.0f), row.clicked ? accent : dim, len);
+            dl->AddText(ImVec2(c.x, c.y + 1.0f), row.clicked ? accent : dim, count);
+            dl->AddText(ImVec2(c.x + countColW, c.y + 1.0f), row.clicked ? accent : dim, len);
             // only the bases that are on screen
             const int first = std::max(0, (int)((scrollX - lenColW) / charW));
             const int last = std::min((int) std::min<size_t>(row.seq.size(), 5000), first + (int)(winW / charW) + 2);
@@ -919,13 +1057,19 @@ static void drawInsertionPile(const Manager::GwPlot::ReadPopup& rp, ImFont* mono
             }
             ImGui::Dummy(ImVec2(contentW, lineH));
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-                ImGui::SetTooltip("%s (%c)%s", row.qname.c_str(), row.rev ? '-' : '+', row.clicked ? "\nthe clicked read" : "");
+                if (row.reads == 1) {
+                    ImGui::SetTooltip("%s (%c)%s", row.qname.c_str(), row.rev ? '-' : '+', row.clicked ? "\nthe clicked read" : "");
+                } else {
+                    ImGui::SetTooltip("%d reads, %d forward and %d reverse%s", row.reads, row.reads - row.rev, row.rev,
+                                      row.clicked ? "\nincluding the clicked read" : "");
+                }
             }
         }
     }
     clipper.End();
     ImGui::EndChild();
     ImGui::PopFont();
+    return command;
 }
 
 void drawImGuiInfoPopup(Manager::GwPlot* plot) {
@@ -1189,6 +1333,22 @@ void drawImGuiInfoPopup(Manager::GwPlot* plot) {
                                 drawAnsiTextAtPos(ImGui::GetWindowDrawList(), ImVec2(cursor.x, cursor.y + 1.0f),
                                                   row.wrapped[li], childPos, childMax);
                                 ImGui::Dummy(ImVec2(seqChars * seqCharW, seqLineH));
+                                // An insertion, written [n:BASES], opens or closes as a gap in the view
+                                if (row.label == "seq" && !rp.seqInsPositions.empty() && !plot->remoteCommand &&
+                                        ImGui::IsItemHovered()) {
+                                    size_t ci = 0;
+                                    for (int k = 0; k < li; ++k) ci += visibleLength(row.wrapped[k]);
+                                    const float dx = ImGui::GetIO().MousePos.x - cursor.x;
+                                    const int col = (int)(dx / seqCharW);
+                                    if (col >= 0 && col < (int)visibleLength(row.wrapped[li])) {
+                                        int insLen = 0;
+                                        const int tok = seqInsertionTokenAt(row.plainValue, ci + (size_t)col, insLen);
+                                        if (tok >= 0 && tok < (int)rp.seqInsPositions.size() &&
+                                                insertionHover(plot, rp.chrom, rp.seqInsPositions[tok], insLen)) {
+                                            pendingAction = PendingReadPopupAction{rp, expandCommand(rp.chrom, rp.seqInsPositions[tok])};
+                                        }
+                                    }
+                                }
                             }
                         }
                         clipper.End();
@@ -1230,6 +1390,16 @@ void drawImGuiInfoPopup(Manager::GwPlot* plot) {
                                          ImGuiInputTextFlags_ReadOnly);
                         ImGui::PopStyleColor(2);
                         ImGui::PopStyleVar();
+                        // An I operation opens or closes that insertion as a gap in the view
+                        if (row.label == "cigar" && !plot->remoteCommand && !rp.chrom.empty() && ImGui::IsItemHovered()) {
+                            const size_t ci = charIndexAt(font, fontSize, row.plainValue,
+                                                          ImGui::GetIO().MousePos.x - textOrigin.x);
+                            int insPos, insLen;
+                            if (cigarInsertionAt(row.plainValue, ci, samCigarOps(rp.sam), insPos, insLen) &&
+                                    insertionHover(plot, rp.chrom, insPos, insLen)) {
+                                pendingAction = PendingReadPopupAction{rp, expandCommand(rp.chrom, insPos)};
+                            }
+                        }
                         ImGui::EndChild();
                     } else {
                         ImGui::SetNextItemWidth(valColW);
@@ -1247,7 +1417,10 @@ void drawImGuiInfoPopup(Manager::GwPlot* plot) {
                 }
                 ImGui::EndTable();
             }
-            drawInsertionPile(rp, seqFont, plot->opts.theme);
+            {
+                const std::string pileCommand = drawInsertionPile(plot, rp, seqFont, plot->opts.theme);
+                if (!pileCommand.empty()) pendingAction = PendingReadPopupAction{rp, pileCommand};
+            }
 
             if (docked) plot->popupDockWant[kind] = winH + popupGroupControlsH();
             ImGui::End();

@@ -66,13 +66,13 @@ Option optionFromStr(std::string &name,
         {"variant_distance", Int},
         {"mods_qual_threshold", Int},
         {"translation_code", Int},
-        {"mod", Int}, {"low_memory", Int},
+        {"mod", Int}, {"low_memory", Int}, {"max_view", Int},
 
         {"scroll_speed", Float},
         {"tabix_track_height", Float},
         {"read_y_gap", Float},
 
-        {"coverage", Bool}, {"log2_cov", Bool},
+        {"coverage", Bool}, {"log2_cov", Bool}, {"centre_line", Bool},
         {"expand_tracks", Bool}, {"scale_bar", Bool},
         {"vcf_as_tracks", Bool}, {"bed_as_tracks", Bool},
         {"sv_arcs", Bool}, {"mods", Bool},
@@ -132,6 +132,7 @@ void applyIntOption(Option &new_opt, Themes::IniOptions &opts) {
         else if (new_opt.name == "mods_qual_threshold") { opts.mods_qual_threshold = std::min(std::max(0, v), 255); new_opt.value = std::to_string(opts.mods_qual_threshold); }
         else if (new_opt.name == "translation_code") { opts.translation_code = std::max(1, v); }
         else if (new_opt.name == "low_memory") { opts.low_memory = std::max(1, v); }
+        else if (new_opt.name == "max_view") { opts.max_view = std::max(0, v); }
         else {
             std::cerr << "Error: not implemented: " << new_opt.name << std::endl;
             return;
@@ -169,6 +170,7 @@ void applyBoolOption(Option &new_opt, Themes::IniOptions &opts) {
     if (new_opt.name == "log2_cov") { opts.log2_cov = v; }
     else if (new_opt.name == "expand_tracks") { opts.expand_tracks = v; }
     else if (new_opt.name == "scale_bar") { opts.scale_bar = v; }
+    else if (new_opt.name == "centre_line") { opts.centre_line = v; }
     else if (new_opt.name == "vcf_as_tracks") { opts.vcf_as_tracks = v; }
     else if (new_opt.name == "bed_as_tracks") { opts.bed_as_tracks = v; }
     else if (new_opt.name == "coverage") { opts.max_coverage = (v) ? 1410065408 : 0; }

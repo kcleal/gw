@@ -228,6 +228,39 @@ namespace Manager {
         // A fitted pane packs reads to their true depth and shrinks the row pitch to show them,
         // down to one device pixel per row; deeper reads scroll as usual.
         std::set<std::string> bam_fit;
+
+        // Insertions opened up as gaps in the view, so the inserted bases show beside the
+        // reference. Drawing stays linear: the gaps are opened when the frame image is copied out
+        // (drawFrameWithGaps), and mouse x is mapped back across them (gapScreenToLinear).
+        struct ExpandedInsertion { std::string chrom; int pos{0}; };  // pos: reference base the insertion precedes
+        std::vector<ExpandedInsertion> expandedIns;
+        struct InsGap {
+            int regionIdx{0}, pos{0};
+            int bases{0};    // longest insertion here among loaded reads
+            int reads{0};    // reads with an insertion here
+            float x{0};      // linear x of the insertion point
+            float w{0};      // gap width in pixels
+            float shift{0};  // width of the gaps before it in the same column
+        };
+        std::vector<InsGap> insGaps;
+        // With gaps open, hover lookups map the pointer to the linear frame under the gaps; drags,
+        // dividers and the slider keep screen pixels. xPos_fb holds the mapped x only after a hover.
+        double xPosRaw_fb{0}, xPosMapped_fb{-1e9};
+        bool xPosIsMapped{false};  // for the current frame, by column then position
+        bool toggleExpandedInsertion(const std::string &chrom, int pos);
+        void updateInsertionGaps();
+        float gapBandTop() const;
+        float gapBandBottom() const;
+        float gapScreenToLinear(float x, float y, int *inGap = nullptr) const;
+        float gapLinearToScreen(float x, int regionIdx) const;
+        void drawFrameWithGaps(SkCanvas *canvas, const sk_sp<SkImage> &image);
+        void drawInsertionGap(SkCanvas *canvas, const InsGap &g);
+        void drawCentreLines(SkCanvas *canvas);
+        // max-view: regions longer than opts.max_view show coverage sampled from the index, no reads
+        bool coverageOnly(const Utils::Region &rgn) const { return opts.max_view > 0 && rgn.end - rgn.start > opts.max_view; }
+        void sampleCoverage(Segs::ReadCollection &cl, int bamIdx);
+        bool coverageOnlyStale() const;
+        void drawCoverageOnlyNote(SkCanvas *canvas, const Segs::ReadCollection &cl);
         bool bamFit(int bamIdx) const;
         void setBamFit(int bamIdx, bool fit);
         bool fitApplies(int bamIdx, int regionLen) const;  // fit is on and possible for this view
@@ -386,10 +419,15 @@ namespace Manager {
             int regionSelection{-1};
             int bamIdx{0};  // bams/headers index of the read
             // The clicked insertion, expanded across every loaded read that has one there
-            struct InsPileRow { std::string seq; std::string qname; bool rev{false}; bool clicked{false}; };
+            // One row per inserted sequence, with the reads that have it
+            struct InsPileRow { std::string seq; std::string qname; int reads{0}; int rev{0}; bool clicked{false}; };
             std::vector<InsPileRow> insPile;
+            int insPileReads{0};       // reads with an insertion near the site, over all rows
             std::string insPileLocus;  // e.g. "chr1:10,240"
+            int insPilePos{-1};        // reference position of the clicked insertion
             int insPileSpanning{0};    // reads spanning the insertion site, with an insertion or not
+            std::string chrom;               // the read's chromosome, for expanding its insertions
+            std::vector<int> seqInsPositions;  // reference position of each insertion shown in the seq row
         };
         std::vector<ReadPopup> readPopups;
 

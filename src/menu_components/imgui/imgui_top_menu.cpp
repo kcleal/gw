@@ -347,6 +347,10 @@ void drawImGuiTopMenu(Manager::GwPlot* plot, float gap, float overlayHeight, boo
         if (ImGui::Checkbox("Line", &plot->drawLine)) {
             redraw = true;
         }
+        bool b_centre = opts.centre_line;
+        if (ImGui::Checkbox("Centre line", &b_centre)) {
+            execCommand(plot, b_centre ? "centre-line on" : "centre-line off", redraw);
+        }
         bool b_tlen_y = opts.tlen_yscale;
         if (ImGui::Checkbox("Tlen-y", &b_tlen_y)) {
             execCommand(plot, "tlen-y", redraw);

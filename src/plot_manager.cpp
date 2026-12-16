@@ -865,6 +865,398 @@ namespace Manager {
         return it->second;
     }
 
+    // ── Expanded insertions ─────────────────────────────────────────────────────
+
+    bool GwPlot::toggleExpandedInsertion(const std::string &chrom, int pos) {
+        auto it = std::find_if(expandedIns.begin(), expandedIns.end(),
+                               [&](const ExpandedInsertion &e) { return e.pos == pos && e.chrom == chrom; });
+        const bool open = it == expandedIns.end();
+        if (open) expandedIns.push_back({chrom, pos});
+        else expandedIns.erase(it);
+        for (auto &cl : collections) cl.resetDrawState();  // the insertion's markers come or go
+        imageCacheQueue.clear();
+        redraw = true;
+        return open;
+    }
+
+    // The gaps for this frame: each expanded insertion inside a region, as wide as the longest
+    // insertion there among the loaded reads. Cheap when nothing is expanded.
+    void GwPlot::updateInsertionGaps() {
+        if (expandedIns.empty() && insGaps.empty()) return;
+        insGaps.clear();
+        for (auto &cl : collections) cl.expandedInsPos.clear();
+        if (expandedIns.empty()) return;
+        for (int r = 0; r < (int)regions.size(); ++r) {
+            const Utils::Region &rgn = regions[r];
+            const int len = rgn.end - rgn.start;
+            const float width = regionW(r) - 2 * gap;
+            if (len <= 0 || width <= 0) continue;
+            const float xs = width / (float)len;
+            const size_t first = insGaps.size();
+            for (const auto &e : expandedIns) {
+                if (e.chrom != rgn.chrom || e.pos <= rgn.start || e.pos >= rgn.end) continue;
+                InsGap g;
+                g.regionIdx = r;
+                g.pos = e.pos;
+                for (auto &cl : collections) {
+                    if (cl.regionIdx != r) continue;
+                    cl.expandedInsPos.push_back(e.pos);
+                    for (const auto &a : cl.readQueue) {
+                        if ((int)a.pos > e.pos || (int)a.reference_end < e.pos) continue;
+                        for (const auto &ins : a.any_ins) {
+                            if ((int)ins.pos == e.pos) {
+                                g.bases = std::max(g.bases, (int)ins.length);
+                                g.reads += 1;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (g.bases == 0) continue;  // no loaded read has it (e.g. reads streamed, not kept)
+                g.x = regionLeft(r) + gap + (float)(e.pos - rgn.start) * xs;
+                // One base per base width, at least a few pixels, at most 40% of the column
+                g.w = std::min(std::max((float)g.bases * xs, 4.0f * monitorScale), width * 0.4f);
+                insGaps.push_back(g);
+            }
+            std::sort(insGaps.begin() + (long)first, insGaps.end(),
+                      [](const InsGap &a, const InsGap &b) { return a.pos < b.pos; });
+            float shift = 0;
+            for (size_t i = first; i < insGaps.size(); ++i) {
+                insGaps[i].shift = shift;
+                shift += insGaps[i].w;
+            }
+        }
+    }
+
+    // Gaps cover the plot from the top down to the chromosome slider
+    // Gaps open from the reference row down; the top bar and scale bar above are not cut
+    float GwPlot::gapBandTop() const {
+        const float translation = opts.show_translation ? fonts.overlayHeight * 4.0f + gap * 2.0f : 0.0f;
+        return refSpace - translation - fonts.overlayHeight - gap * 0.5f;
+    }
+
+    float GwPlot::gapBandBottom() const {
+        return (float)fb_height - sliderSpace;
+    }
+
+    // Screen x (framebuffer pixels) to the x of the linear frame drawn under it. Inside a gap,
+    // gives the insertion point and sets inGap to the gap's index.
+    float GwPlot::gapScreenToLinear(float x, float y, int *inGap) const {
+        if (inGap) *inGap = -1;
+        if (insGaps.empty() || y >= gapBandBottom()) return x;
+        const int r = regionAt(x);
+        float lastShift = 0;
+        for (int i = 0; i < (int)insGaps.size(); ++i) {
+            const InsGap &g = insGaps[i];
+            if (g.regionIdx != r) continue;
+            const float sx = g.x + g.shift;
+            if (x < sx) return x - g.shift;
+            if (x < sx + g.w) {
+                if (inGap) *inGap = i;
+                return g.x;
+            }
+            lastShift = g.shift + g.w;
+        }
+        return x - lastShift;
+    }
+
+    float GwPlot::gapLinearToScreen(float x, int regionIdx) const {
+        float shift = 0;
+        for (const auto &g : insGaps) {
+            if (g.regionIdx == regionIdx && g.x < x) shift = g.shift + g.w;
+        }
+        return x + shift;
+    }
+
+    // Copy the linear frame out with each column's gaps opened, then fill the gaps
+    void GwPlot::drawFrameWithGaps(SkCanvas *canvas, const sk_sp<SkImage> &image) {
+        Drawing::drawFrameImage(canvas, image);
+        if (!insGaps.empty()) {
+            const float y0 = gapBandTop(), y1 = std::min(gapBandBottom(), (float)image->height());
+            SkPaint src;
+            src.setBlendMode(SkBlendMode::kSrc);
+            const size_t n = insGaps.size();
+            for (size_t i = 0; i < n;) {
+                const int r = insGaps[i].regionIdx;
+                size_t j = i;
+                while (j < n && insGaps[j].regionIdx == r) ++j;
+                const float right = regionLeft(r) + regionW(r) - gap;  // content past it is pushed out of view
+                for (size_t k = i; k < j; ++k) {
+                    const InsGap &g = insGaps[k];
+                    const float s = g.shift + g.w;
+                    const float next = k + 1 < j ? insGaps[k + 1].x : right;
+                    const float srcRight = std::min(next, right - s);
+                    if (srcRight > g.x) {
+                        const SkRect from = SkRect::MakeLTRB(g.x, y0, srcRight, y1);
+                        canvas->drawImageRect(image, from, from.makeOffset(s, 0), SkSamplingOptions(), &src,
+                                              SkCanvas::kStrict_SrcRectConstraint);
+                    }
+                }
+                for (size_t k = i; k < j; ++k) drawInsertionGap(canvas, insGaps[k]);
+                i = j;
+            }
+        }
+        drawCentreLines(canvas);
+    }
+
+    // The inserted bases of each read that has the insertion, a line through reads that span it
+    // without one, the insertion size in the coverage, and a marker above (click to collapse)
+    void GwPlot::drawInsertionGap(SkCanvas *canvas, const InsGap &g) {
+        const Themes::BaseTheme &theme = opts.theme;
+        const float x0 = g.x + g.shift, w = g.w, y0 = gapBandTop(), y1 = gapBandBottom();
+        canvas->drawRect(SkRect::MakeLTRB(x0, y0, x0 + w, y1), theme.bgPaint);
+        SkPaint edge = theme.fcIns;
+        edge.setAlpha(110);
+        canvas->drawRect(SkRect::MakeLTRB(x0, y0, x0 + monitorScale, y1), edge);
+        canvas->drawRect(SkRect::MakeLTRB(x0 + w - monitorScale, y0, x0 + w, y1), edge);
+        // Marker in the reference row, where the gap has no reference: a click on it, or anywhere in
+        // the gap outside the reads, collapses it
+        const float markH = fonts.overlayHeight;
+        const float r = std::min(markH, w) * 0.25f;
+        canvas->drawRoundRect(SkRect::MakeXYWH(x0, y0 + gap * 0.25f, w, markH), r, r, theme.fcIns);
+
+        const float bw = w / (float)g.bases;  // width of one inserted base
+        const bool letters = bw >= fonts.overlayWidth * 1.1f;
+        char label[32];
+        std::snprintf(label, sizeof(label), "+%d", g.bases);
+        const float labelW = fonts.overlay.measureText(label, std::strlen(label), SkTextEncoding::kUTF8);
+        for (auto &cl : collections) {
+            if (cl.regionIdx != g.regionIdx) continue;
+            // Insertion size in the coverage strip, boxed so it reads over neighbouring bars
+            if (cl.covH > fonts.overlayHeight) {
+                const float cy = cl.yOffset - cl.covH * 0.5f;
+                const float bx = x0 + w * 0.5f - labelW * 0.5f - 2 * monitorScale;
+                canvas->drawRect(SkRect::MakeXYWH(bx, cy - fonts.overlayHeight * 0.75f, labelW + 4 * monitorScale,
+                                                  fonts.overlayHeight * 1.5f), theme.bgPaint);
+                canvas->drawTextBlob(SkTextBlob::MakeFromText(label, std::strlen(label), fonts.overlay, SkTextEncoding::kUTF8),
+                                     bx + 2 * monitorScale, cy + fonts.overlayHeight * 0.5f, theme.tcLabels);
+            }
+            if (cl.readQueue.empty() || !opts.alignments) continue;
+            canvas->save();
+            canvas->clipRect(SkRect::MakeXYWH(x0, cl.yOffset, w, std::max(0.0f, cl.readH - gap)));
+            const bool charFits = letters && cl.pH >= fonts.overlayHeight * 0.9f;
+            const float textY = cl.pH * 0.5f + fonts.overlayHeight * 0.5f;
+            for (const auto &a : cl.readQueue) {
+                if (a.y < 0 || a.delegate == nullptr) continue;
+                if ((int)a.pos > g.pos || (int)a.reference_end < g.pos) continue;
+                const float y = cl.yOffset + (float)a.y * cl.yScaling;
+                // Query index of the insertion at g.pos, if this read has one there
+                const bam1_t *b = a.delegate;
+                const uint32_t *cig = bam_get_cigar(b);
+                int rp = (int)b->core.pos, q = 0, qs = -1, ql = 0;
+                for (uint32_t k = 0; k < b->core.n_cigar && rp <= g.pos; ++k) {
+                    const int op = bam_cigar_op(cig[k]), l = (int)bam_cigar_oplen(cig[k]);
+                    if (op == BAM_CINS && rp == g.pos) { qs = q; ql = l; break; }
+                    if (bam_cigar_type(op) & 1) q += l;
+                    if (bam_cigar_type(op) & 2) rp += l;
+                }
+                if (qs < 0) {
+                    if ((int)a.pos < g.pos && (int)a.reference_end > g.pos) {  // spans it, no insertion
+                        canvas->drawRect(SkRect::MakeXYWH(x0, y + cl.pH * 0.5f - monitorScale * 0.5f, w, monitorScale), theme.lcJoins);
+                    }
+                    continue;
+                }
+                const uint8_t *seq = bam_get_seq(b);
+                const uint8_t *qual = bam_get_qual(b);
+                for (int k = 0; k < ql; ++k) {
+                    const uint8_t base = bam_seqi(seq, qs + k);
+                    const uint8_t qv = qual[0] == 0xff ? 10 : std::min<uint8_t>(qual[qs + k], 10);
+                    const float bx = x0 + (float)k * bw;
+                    canvas->drawRect(SkRect::MakeXYWH(bx, y, std::max(bw, 1.0f), cl.pH), theme.BasePaints[base][qv]);
+                    if (charFits) {
+                        const char c = seq_nt16_str[base];
+                        const float tw = fonts.overlay.measureText(&c, 1, SkTextEncoding::kUTF8);
+                        canvas->drawTextBlob(SkTextBlob::MakeFromText(&c, 1, fonts.overlay, SkTextEncoding::kUTF8),
+                                             bx + (bw - tw) * 0.5f, y + textY, theme.tcIns);
+                    }
+                }
+            }
+            canvas->restore();
+        }
+    }
+
+    // A line down the middle of each region, through the reads and tracks. Zoomed in far enough
+    // to see bases, two lines frame the centre base instead, as in IGV.
+    void GwPlot::drawCentreLines(SkCanvas *canvas) {
+        if (!opts.centre_line || regions.empty() || mode != Manager::SINGLE) return;
+        SkPaint line = opts.theme.lcJoins;
+        line.setStyle(SkPaint::kFill_Style);
+        line.setAntiAlias(false);
+        const float top = gapBandTop(), bottom = gapBandBottom() - gap;
+        const float lw = std::max(1.0f, monitorScale);
+        for (int r = 0; r < (int)regions.size(); ++r) {
+            const Utils::Region &rgn = regions[r];
+            const int len = rgn.end - rgn.start;
+            const float left = regionLeft(r) + gap, width = regionW(r) - 2 * gap;
+            if (len <= 0 || width <= 0) continue;
+            const float xs = width / (float)len;
+            const int centre = rgn.start + len / 2;
+            const float bx = left + (float)(centre - rgn.start) * xs;
+            canvas->save();
+            canvas->clipRect(SkRect::MakeLTRB(left, top, left + width, bottom));
+            if (xs >= 4 * monitorScale) {
+                const float l = gapLinearToScreen(bx, r), rr = gapLinearToScreen(bx + xs, r);
+                canvas->drawRect(SkRect::MakeXYWH(std::floor(l), top, lw, bottom - top), line);
+                canvas->drawRect(SkRect::MakeXYWH(std::floor(rr) - lw, top, lw, bottom - top), line);
+            } else {
+                const float x = gapLinearToScreen(left + width * 0.5f, r);
+                canvas->drawRect(SkRect::MakeXYWH(std::floor(x), top, lw, bottom - top), line);
+            }
+            canvas->restore();
+        }
+    }
+
+    // ── max-view ────────────────────────────────────────────────────────────────
+
+    // Depth across a region beyond max-view, without loading its reads. Unmapped, secondary,
+    // QC-fail and duplicate reads are not counted.
+    //  - BAM, 300+ index windows: estimated from the index alone. Reads are stored in position
+    //    order, so the file offset where each 16 kb window's reads begin (from the index) grows by
+    //    the bytes of reads in that window; a few exact depth samples turn bytes into depth. One
+    //    bin per screen point, at the cost of those samples only, on local or remote files.
+    //  - otherwise exact: one pass over the reads when the region is small, else a depth count at
+    //    a few hundred evenly spaced points.
+    void GwPlot::sampleCoverage(Segs::ReadCollection &cl, int bamIdx) {
+        cl.sampledCov.clear();
+        if (bamIdx < 0 || bamIdx >= (int)bams.size() || cl.region == nullptr) return;
+        const Utils::Region &rgn = *cl.region;
+        const int tid = HGW::bamContigId(headers[bamIdx], rgn.chrom);
+        if (tid < 0 || indexes[bamIdx] == nullptr) return;
+        cl.sampledChrom = rgn.chrom;
+        cl.sampledStart = rgn.start;
+        cl.sampledEnd = rgn.end;
+        const int len = rgn.end - rgn.start;
+        if (len <= 0) return;
+        // The column's width; before the first layout, an equal share of the window
+        const float colW = (regionW(cl.regionIdx) > 0 ? regionW(cl.regionIdx)
+                                                      : drawingWidth() / (float)std::max<size_t>(1, regions.size())) - 2 * gap;
+        const int points = std::max(16, (int)(colW / std::max(1.0f, monitorScale)));  // screen points
+        hts_idx_t *idx = indexes[bamIdx];
+        htsFile *fp = bams[bamIdx];
+        bam1_t *b = bam_init1();
+        const uint16_t skip = BAM_FUNMAP | BAM_FSECONDARY | BAM_FQCFAIL | BAM_FDUP;
+        // Exact depth at one position, from the reads of the index window it is in
+        auto depthAt = [&](hts_pos_t p) {
+            hts_itr_t *itr = sam_itr_queryi(idx, tid, p, p + 1);
+            if (!itr) return -1;
+            int depth = 0, seen = 0;
+            while (sam_itr_next(fp, itr, b) >= 0 && ++seen < 200000) {
+                if (b->core.flag & skip) continue;
+                if (b->core.pos <= p && bam_endpos(b) > p) ++depth;
+            }
+            hts_itr_destroy(itr);
+            return depth;
+        };
+
+        const int W = 16384;  // BAI linear index window
+        const hts_pos_t w0 = rgn.start / W, w1 = (rgn.end + W - 1) / W;  // windows [w0, w1)
+        const int nWin = (int)(w1 - w0);
+        const bool isCram = fp->format.format == cram;
+        if (!isCram && nWin >= 300) {
+            // Offset where the reads of each window (and of the window after the last) begin
+            std::vector<double> off((size_t)nWin + 1, -1.0);
+            for (int k = 0; k <= nWin; ++k) {
+                hts_itr_t *itr = sam_itr_queryi(idx, tid, (w0 + k) * W, (w0 + k) * W + 1);
+                if (itr && itr->n_off > 0) {
+                    const uint64_t v = itr->off[0].u;
+                    // compressed block offset, plus the offset within the block scaled to a typical
+                    // BAM compression ratio, so offsets inside one block still grow
+                    off[k] = (double)(v >> 16) + (double)(v & 0xffff) * 0.33;
+                }
+                if (itr) hts_itr_destroy(itr);
+            }
+            // A window with no reads begins where the next one does
+            for (int k = nWin - 1; k >= 0; --k) if (off[k] < 0) off[k] = off[k + 1];
+            std::vector<double> bytes((size_t)nWin, 0.0);
+            for (int k = 0; k < nWin; ++k) {
+                if (off[k] >= 0 && off[k + 1] > off[k]) bytes[k] = off[k + 1] - off[k];
+            }
+            // Bytes to depth, from the exact depth in the middle of evenly spaced windows
+            double sumDepth = 0, sumBytes = 0;
+            const int samples = 16;
+            for (int s = 0; s < samples; ++s) {
+                const int k = (int)(((double)s + 0.5) * nWin / samples);
+                const hts_pos_t mid = std::clamp<hts_pos_t>((w0 + k) * W + W / 2, rgn.start, rgn.end - 1);
+                const int d = depthAt(mid);
+                if (d < 0) continue;
+                sumDepth += d;
+                sumBytes += bytes[k];
+            }
+            if (sumBytes > 0) {
+                const double scale = sumDepth / sumBytes;
+                const int n = std::min(2000, points);
+                cl.sampledCov.assign((size_t)n, 0.0f);
+                for (int i = 0; i < n; ++i) {
+                    const double bs = rgn.start + (double)i * len / n, be = rgn.start + (double)(i + 1) * len / n;
+                    const int k0 = std::clamp((int)(std::floor(bs / W) - (double)w0), 0, nWin - 1);
+                    const int k1 = std::clamp((int)(std::floor((be - 1) / W) - (double)w0), k0, nWin - 1);
+                    double sum = 0;
+                    for (int k = k0; k <= k1; ++k) sum += bytes[k];
+                    cl.sampledCov[i] = (float)(scale * sum / (k1 - k0 + 1));
+                }
+                bam_destroy1(b);
+                return;
+            }
+            // no offsets to go on: count exactly below
+        }
+
+        const int n = std::min(isCram || nWin >= 300 ? 400 : 2000, points);
+        cl.sampledCov.assign((size_t)n, 0.0f);
+        auto midOf = [&](int i) { return rgn.start + (hts_pos_t)(((double)i + 0.5) * len / n); };
+        // Each query reads from the start of a 16 kb index window, so with points closer than that
+        // one pass over the region reads less than a query per point
+        if ((double)len / n < W) {
+            hts_itr_t *itr = sam_itr_queryi(idx, tid, rgn.start, rgn.end);
+            if (itr) {
+                while (sam_itr_next(fp, itr, b) >= 0) {
+                    if (b->core.flag & skip) continue;
+                    const hts_pos_t s = b->core.pos, e = bam_endpos(b);
+                    // points from the first midpoint at or after s, while before e
+                    int i = (int)std::max<double>(0.0, std::ceil((double)(s - rgn.start) * n / len - 0.5));
+                    for (; i < n && midOf(i) < e; ++i) {
+                        if (midOf(i) >= s) cl.sampledCov[i] += 1;
+                    }
+                }
+                hts_itr_destroy(itr);
+            }
+        } else {
+            for (int i = 0; i < n; ++i) cl.sampledCov[i] = (float)std::max(0, depthAt(midOf(i)));
+        }
+        bam_destroy1(b);
+    }
+
+    static bool sampleStale(const Segs::ReadCollection &cl) {
+        return cl.sampledCov.empty() || cl.region == nullptr || cl.sampledChrom != cl.region->chrom ||
+               cl.sampledStart != cl.region->start || cl.sampledEnd != cl.region->end;
+    }
+
+    // True when a view crossed max-view either way, or moved while beyond it, since its reads were
+    // loaded: pans and zooms that keep the loaded reads (trimming or appending) do not suit either
+    // change, so the next draw loads afresh
+    bool GwPlot::coverageOnlyStale() const {
+        for (const auto &cl : collections) {
+            if (cl.region == nullptr || cl.bamIdx < 0) continue;
+            const bool beyond = coverageOnly(*cl.region);
+            if (beyond != cl.coverageOnlyView) return true;
+            if (beyond && opts.max_coverage && sampleStale(cl)) return true;
+        }
+        return false;
+    }
+
+    // Shown in the reads area of a pane beyond max-view
+    void GwPlot::drawCoverageOnlyNote(SkCanvas *canvas, const Segs::ReadCollection &cl) {
+        char msg[160];
+        const double mb = opts.max_view / 1e6;
+        if (mb >= 1) std::snprintf(msg, sizeof(msg), "Coverage only beyond %g Mb (max-view): zoom in to see reads", mb);
+        else std::snprintf(msg, sizeof(msg), "Coverage only beyond %g kb (max-view): zoom in to see reads", opts.max_view / 1e3);
+        const float w = fonts.overlay.measureText(msg, std::strlen(msg), SkTextEncoding::kUTF8);
+        const float x = cl.xOffset + std::max(0.0f, (cl.regionPixels - w) * 0.5f);
+        const float y = cl.yOffset + std::min(cl.readH * 0.5f, fonts.overlayHeight * 3.0f);
+        if (y > cl.yOffset + cl.readH - gap) return;
+        canvas->drawTextBlob(SkTextBlob::MakeFromText(msg, std::strlen(msg), fonts.overlay, SkTextEncoding::kUTF8),
+                             x, y, opts.theme.tcLabels);
+    }
+
     bool GwPlot::bamFit(int bamIdx) const {
         return bamIdx >= 0 && bamIdx < (int)bam_paths.size() && bam_fit.count(bam_paths[bamIdx]) > 0;
     }
@@ -2141,6 +2533,8 @@ namespace Manager {
             cl.linked.clear();
             cl.sortLevels.clear();
             cl.fitUsed = 0;  // a new view fits its own depth
+            cl.sampledCov.clear();
+            cl.coverageOnlyView = false;
             cl.resetDrawState();
         }
         const int shownBams = visibleBams();
@@ -2169,6 +2563,13 @@ namespace Manager {
                 collections[idx].regionIdx = j;
                 collections[idx].region = &regions[j];
                 if (collections[idx].skipDrawingReads) {
+                    continue;
+                }
+                if (coverageOnly(*reg)) {  // beyond max-view: sampled coverage, no reads
+                    collections[idx].coverageOnlyView = true;
+                    if (opts.max_coverage) sampleCoverage(collections[idx], i);
+                    samMaxY = opts.ylim;
+                    idx += 1;
                     continue;
                 }
                 if (opts.max_coverage) {
@@ -2700,6 +3101,7 @@ namespace Manager {
 
         minGapSize = (uint32_t)(drawingWidth() * 0.005);
         setDrawContext(ctx);
+        updateInsertionGaps();
     }
 
     bool GwPlot::collectionsNeedRedrawing() {
@@ -2954,6 +3356,7 @@ namespace Manager {
                 fetchRefSeqs();
             }
         } else {
+            if (coverageOnlyStale()) processed = false;
             processBam();  // Reads may be buffered here, or else streamed using the runDrawNoBuffer functions below
             setScaling();
 
@@ -2996,7 +3399,9 @@ namespace Manager {
                 canvasR->drawPaint(opts.theme.bgPaint);
 
                 if (!cl.skipDrawingReads && cl.bamIdx >= 0 && shownBams > 0) {
-                    if (cl.regionLen >= opts.low_memory && !force_buffered_reads) {
+                    if (coverageOnly(*cl.region)) {
+                        drawCoverageOnlyNote(canvasR, cl);
+                    } else if (cl.regionLen >= opts.low_memory && !force_buffered_reads) {
                         assert (opts.link_op == 0);
                         // low memory mode will be used
                         cl.clear();
@@ -3206,6 +3611,8 @@ namespace Manager {
         ctx.translationButtonPanelWidth = 0.0f;
         ctx.drawLine = drawLine && !showUIOverlay;
         ctx.mouseX = xPos_fb;
+        if (insGaps.empty() || mode != Manager::SINGLE) ctx.gapX = nullptr;
+        else ctx.gapX = [this](float x, int r) { return gapLinearToScreen(x, r); };
     }
 
     void GwPlot::prepareImGui(bool& pending_settings_close, void (*background)(), void (*input)()) {
@@ -3589,7 +3996,7 @@ namespace Manager {
                 canvas->drawPaint(opts.theme.bgPaint);
                 return;
             }
-            Drawing::drawFrameImage(canvas, imageCacheQueue.back().second);
+            drawFrameWithGaps(canvas, imageCacheQueue.back().second);
         } else {
             canvas->drawPaint(opts.theme.bgPaint);
         }
@@ -3914,6 +4321,7 @@ namespace Manager {
 
     void GwPlot::runDrawOnCanvas(SkCanvas *canvas, bool force_buffered_reads) {
         fetchRefSeqs();
+        if (coverageOnlyStale()) processed = false;
         processBam();
         setScaling();
         canvas->drawPaint(opts.theme.bgPaint);
@@ -3939,7 +4347,9 @@ namespace Manager {
 
             if (!cl.skipDrawingReads && cl.bamIdx >= 0 && !bams.empty()) {
 
-                if (cl.regionLen >= opts.low_memory && !force_buffered_reads) {
+                if (coverageOnly(*cl.region)) {
+                    drawCoverageOnlyNote(canvas, cl);
+                } else if (cl.regionLen >= opts.low_memory && !force_buffered_reads) {
                     assert (opts.link_op == 0);
                     // low memory mode will be used
                     cl.clear();
@@ -4007,6 +4417,17 @@ namespace Manager {
                 }
                 col.regionIdx = j;
                 col.region = reg;
+                if (coverageOnly(*reg)) {  // beyond max-view: sampled coverage, no reads
+                    col.covArr.clear();
+                    col.mmVector.clear();
+                    col.coverageOnlyView = true;
+                    if (!opts.max_coverage) col.sampledCov.clear();
+                    else if (sampleStale(col)) sampleCoverage(col, i);  // kept while the view is unchanged
+                    idx += 1;
+                    continue;
+                }
+                col.sampledCov.clear();
+                col.coverageOnlyView = false;
                 if (opts.max_coverage) {
                     col.covArr.resize(reg->end - reg->start + 1, 0);
                 }
@@ -4052,7 +4473,9 @@ namespace Manager {
 
             canvas->drawPaint(opts.theme.bgPaint);
 
-            if (!cl.skipDrawingReads) {
+            if (!cl.skipDrawingReads && coverageOnly(*cl.region)) {
+                drawCoverageOnlyNote(canvas, cl);
+            } else if (!cl.skipDrawingReads) {
                 if (opts.threads == 1) {
                     HGW::iterDraw(cl, bams[cl.bamIdx], headers[cl.bamIdx], indexes[cl.bamIdx],
                                   &regions[cl.regionIdx], (bool) opts.max_coverage,
@@ -4323,11 +4746,26 @@ namespace Manager {
             }
         }
         if (!plot.bam_fit.empty()) stream_reads = false;  // fitting needs every read placed first
+        if (!plot.expandedIns.empty()) {
+            // Gaps need the reads kept, and are opened by copying slices of the finished frame
+            const int w = std::max(1, (int)plot.fb_width), h = std::max(1, (int)plot.fb_height);
+#if !defined(OLD_SKIA) || OLD_SKIA == 0
+            auto surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(w, h));
+#else
+            auto surface = SkSurface::MakeRasterN32Premul(w, h);
+#endif
+            if (surface) {
+                plot.runDrawOnCanvas(surface->getCanvas());
+                plot.drawFrameWithGaps(canvas, surface->makeImageSnapshot());
+                return;
+            }
+        }
         if (stream_reads) {
             plot.runDrawNoBufferOnCanvas(canvas);
         } else {
             plot.runDrawOnCanvas(canvas);
         }
+        plot.drawCentreLines(canvas);
     }
 
     size_t GwPlot::sizeOfBams() {

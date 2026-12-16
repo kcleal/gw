@@ -218,6 +218,11 @@ namespace Segs {
         int rows{0};         // read rows this collection packs and shows; 0 means opts.ylim
         int rowLimit(int ylim) const { return rows > 0 ? rows : ylim; }
         // Fit (autoscale) state, used only when the pane is fitted: GwPlot::fitCollection
+        std::vector<int> expandedInsPos;
+        std::vector<float> sampledCov;    // max-view: depth in evenly spaced bins; reads are not loaded
+        std::string sampledChrom;         // the region sampledCov was made for
+        int sampledStart{0}, sampledEnd{0};
+        bool coverageOnlyView{false};     // loaded as coverage only (beyond max-view)  // insertions opened as gaps: their markers are not drawn
         int fitCap{0};       // capacity the rows were last packed against
         int fitUsed{0};      // rows the pitch is fitted to; grows at once, shrinks past a margin
         bool fitted{false};  // this frame's pitch is a fitted (smaller) one

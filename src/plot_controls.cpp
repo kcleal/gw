@@ -2099,6 +2099,26 @@ namespace Manager {
         if (button == GLFW_MOUSE_BUTTON_LEFT) leftMouseDown = action != GLFW_RELEASE;
         float xW, yW;
         calculateCursorCoordinates(button, action, xW, yW);
+        // Expanded insertions open gaps in the view: map x back to the linear frame drawn under it
+        if (!insGaps.empty() && mode == Manager::SINGLE) {
+            int gi = -1;
+            const float lx = gapScreenToLinear(xW, yW, &gi);
+            if (gi >= 0 && button == GLFW_MOUSE_BUTTON_LEFT && !captureText) {
+                // Outside the read panes (ruler, reference, coverage, tracks) a click closes the gap
+                const InsGap g = insGaps[gi];
+                bool inReads = yW < gapBandTop();  // the scale bar above the gap works as usual
+                for (const auto &cl : collections) {
+                    if (cl.regionIdx == g.regionIdx && yW >= cl.yOffset && yW < cl.yOffset + cl.readH) inReads = true;
+                }
+                if (!inReads) {
+                    if (action == GLFW_RELEASE && !mouseDragged && g.regionIdx < (int)regions.size()) {
+                        toggleExpandedInsertion(regions[g.regionIdx].chrom, g.pos);
+                    }
+                    return;
+                }
+            }
+            xW = lx;  // hit tests use the linear frame; xPos_fb stays in screen pixels for drags
+        }
         struct UndoScope {
             Undo::History* history;
             double x, y;
@@ -2295,7 +2315,8 @@ namespace Manager {
                 yW = (float)y;
             }
         } else {
-            x = xPos_fb;  // We use the existing position
+            // The existing position, in screen pixels if a hover mapped it across gaps
+            x = (xPosIsMapped && xPos_fb == xPosMapped_fb) ? xPosRaw_fb : xPos_fb;
             y = yPos_fb;
             windowW = fb_width;
             windowH = fb_height;
@@ -2312,6 +2333,7 @@ namespace Manager {
         // Update mouse position
         xPos_fb = x;
         yPos_fb = y;
+        xPosIsMapped = false;
     }
 
     void GwPlot::toggleSettingsMode() {
@@ -3171,29 +3193,43 @@ namespace Manager {
                                    const sam_hdr_t *hdr) {
         static const char bases[] = "=ACMGRSVTWYHKDBN";
         const int tol = 3;  // aligners place the same insertion a few bases apart in repeats
+        ankerl::unordered_dense::map<std::string, size_t> rowOf;  // inserted sequence -> row
+        std::string ins;
         for (const auto &a : cl.readQueue) {
             if (a.delegate == nullptr || a.y < -1) continue;
             if (a.pos > insPos || a.reference_end < insPos) continue;
             rp.insPileSpanning += 1;
             int p, qs, len;
             if (!insertionNear(a.delegate, insPos, tol, p, qs, len)) continue;
-            GwPlot::ReadPopup::InsPileRow row;
             const uint8_t *seq = bam_get_seq(a.delegate);
-            row.seq.resize(len);
-            for (int i = 0; i < len; ++i) row.seq[i] = bases[bam_seqi(seq, qs + i)];
-            row.qname = bam_get_qname(a.delegate);
-            row.rev = (a.delegate->core.flag & 16) != 0;
-            row.clicked = a.delegate == clicked;
-            rp.insPile.push_back(std::move(row));
-            if (rp.insPile.size() >= 2000) break;
+            ins.resize(len);
+            for (int i = 0; i < len; ++i) ins[i] = bases[bam_seqi(seq, qs + i)];
+            auto it = rowOf.find(ins);
+            if (it == rowOf.end()) {
+                if (rp.insPile.size() >= 2000) continue;
+                it = rowOf.emplace(ins, rp.insPile.size()).first;
+                rp.insPile.emplace_back();
+                rp.insPile.back().seq = ins;
+                rp.insPile.back().qname = bam_get_qname(a.delegate);
+            }
+            auto &row = rp.insPile[it->second];
+            row.reads += 1;
+            row.rev += (a.delegate->core.flag & 16) != 0;
+            if (a.delegate == clicked) {
+                row.clicked = true;
+                row.qname = bam_get_qname(a.delegate);
+            }
+            rp.insPileReads += 1;
         }
+        // Most common first, then longest
         std::stable_sort(rp.insPile.begin(), rp.insPile.end(), [](const auto &x, const auto &y) {
-            return x.seq.size() > y.seq.size();
+            return x.reads != y.reads ? x.reads > y.reads : x.seq.size() > y.seq.size();
         });
         const char *chrom = sam_hdr_tid2name(hdr, clicked->core.tid);
         std::string num = std::to_string(insPos);
         for (int i = (int) num.size() - 3; i > 0; i -= 3) num.insert((size_t) i, ",");
         rp.insPileLocus = std::string(chrom ? chrom : "?") + ":" + num;
+        rp.insPilePos = insPos;
     }
 
     void GwPlot::toggleReadHighlight(std::vector<Segs::Align>::iterator bnd, Segs::ReadCollection &cl, int pos) {
@@ -3220,10 +3256,14 @@ namespace Manager {
             // Capture for on-screen popup (enable ANSI codes on the stringstream)
             std::ostringstream uiOut;
             uiOut << termcolor::colorize;
+            ReadPopup rp;
             Term::printRead(bnd, headers[cl.bamIdx], selectedAlign, cl.region->refSeq,
                            cl.region->start, cl.region->start + cl.region->refSeqLen, opts.low_memory, uiOut,
-                           pos, opts.indel_length, opts.parse_mods);
-            ReadPopup rp;
+                           pos, opts.indel_length, opts.parse_mods, &rp.seqInsPositions);
+            {
+                const char *chrom = sam_hdr_tid2name(headers[cl.bamIdx], bnd->delegate->core.tid);
+                rp.chrom = chrom ? chrom : cl.region->chrom;
+            }
             rp.ansi = uiOut.str();
             rp.sam  = selectedAlign;
             rp.qname = target_qname;
@@ -3568,6 +3608,8 @@ namespace Manager {
             convertScreenCoordsToFrameBufferCoords(windX, windY, &xPos_fb, &yPos_fb, fb_width, fb_height);
             convertScreenCoordsToFrameBufferCoords(windX, windY, &xPosOri_fb, &yPosOri_fb, fb_width, fb_height);
         }
+        xPosRaw_fb = xPos_fb;  // screen pixels: hover lookups below map across expanded-insertion gaps
+        xPosIsMapped = false;
         // register popup toolbar
         if (captureText && !showUIOverlay && mode != SETTINGS && xPos_fb < (50 + fonts.overlayWidth * 20)) {
             int tip_lb = 0;
@@ -3914,6 +3956,10 @@ namespace Manager {
                 boundaryIndex = 0;
                 if (regions.empty()) {
                     return;
+                }
+                if (!insGaps.empty()) {  // hovering: the reads and tracks under the pointer, across gaps
+                    xPos_fb = xPosMapped_fb = gapScreenToLinear((float)xPos_fb, (float)yPos_fb);
+                    xPosIsMapped = true;
                 }
                 int rs = getCollectionIdx((float)xPos_fb, (float)yPos_fb);
 	            if (rs <= TRACK) {  // print track info

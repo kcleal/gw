@@ -63,16 +63,16 @@ namespace Menu {
                                                             "grid", "font-size", "find", "filter", "expand-tracks", "edges", "cov",  "count", "alignments", "add", "min-junction-reads", "strand"};
 
     // Every command offered by the command bar, in the order listed
-    constexpr std::array<const char*, 71> commandList = {
-        "add", "alignments", "bam-fit", "bam-height", "clear-markers", "clear-roi", "colour", "colour-by", "count", "cov", "edges", "expand-tracks", "filter",
+    constexpr std::array<const char*, 74> commandList = {
+        "add", "alignments", "bam-fit", "bam-height", "centre-line", "clear-markers", "clear-roi", "colour", "colour-by", "count", "cov", "edges", "expand-ins", "expand-tracks", "filter",
         "find", "font-size", "goto", "grid", "header", "help", "hide", "ideogram", "indel-length", "indels", "introns",
-        "labels", "line", "link", "load", "log2-cov", "marker", "mate", "mate add", "min-junction-reads", "mismatches",
+        "labels", "line", "link", "load", "log2-cov", "marker", "mate", "mate add", "max-view", "min-junction-reads", "mismatches",
         "mods", "move-bam", "move-track", "name", "online", "quit", "redo", "refresh", "region-width", "remove", "remove-filter", "remove-marker",
         "remove-roi", "roi", "sam", "save", "settings", "snapshot", "soft-clips", "sort", "strand", "sync-regions", "tab-track-height", "tags",
         "theme", "tiles", "tlen-y", "track-height", "translate", "translate_code", "translate_frame", "translate_strand",
         "undo", "unhide", "var", "view-command", "ylim"};
 
-    constexpr std::array<const char*, 19> exec = {"alignments", "cov", "count", "edges", "expand-tracks", "indels", "line", "log2-cov", "mate", "mate add", "mismatches", "mods", "tags", "soft-clips", "sam", "redo", "refresh", "tlen-y", "undo"};
+    constexpr std::array<const char*, 20> exec = {"alignments", "centre-line", "cov", "count", "edges", "expand-tracks", "indels", "line", "log2-cov", "mate", "mate add", "mismatches", "mods", "tags", "soft-clips", "sam", "redo", "refresh", "tlen-y", "undo"};
 
     int getCommandSwitchValue(Themes::IniOptions &opts, std::string &cmd_s, bool &drawLine);
 

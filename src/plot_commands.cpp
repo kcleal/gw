@@ -1392,7 +1392,19 @@ namespace Commands {
         } else {
             if (out_path.extension() == ".png") {
                 if (!p->imageCacheQueue.empty()) {
-                    Manager::imagePngToFile(p->imageCacheQueue.back().second, out_path.string());
+                    sk_sp<SkImage> img = p->imageCacheQueue.back().second;
+                    if (!p->insGaps.empty() || p->opts.centre_line) {  // as on screen: gaps opened, centre line
+#if !defined(OLD_SKIA) || OLD_SKIA == 0
+                        auto surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(img->width(), img->height()));
+#else
+                        auto surface = SkSurface::MakeRasterN32Premul(img->width(), img->height());
+#endif
+                        if (surface) {
+                            p->drawFrameWithGaps(surface->getCanvas(), img);
+                            img = surface->makeImageSnapshot();
+                        }
+                    }
+                    Manager::imagePngToFile(img, out_path.string());
                     Term::clearLine(out);
                     out << "\rSaved to " << out_path << std::endl;
                 } else {
@@ -2930,6 +2942,100 @@ namespace Commands {
         return Err::NONE;
     }
 
+    // expand-ins [chrom:pos | pos | clear]: open an insertion as a gap in the view, or close it
+    Err expand_insertion(Plot* p, const std::vector<std::string>& parts, std::ostream& out) {
+        if (parts.size() < 2) {
+            if (p->expandedIns.empty()) out << "No insertions expanded\n";
+            for (const auto &e : p->expandedIns) out << e.chrom << ":" << e.pos << "\n";
+            return Err::NONE;
+        }
+        std::string arg = parts[1];
+        if (arg == "clear" || arg == "off" || arg == "none") {
+            p->expandedIns.clear();
+            for (auto &cl : p->collections) cl.resetDrawState();
+            p->imageCacheQueue.clear();
+            p->redraw = true;
+            return Err::NONE;
+        }
+        arg.erase(std::remove(arg.begin(), arg.end(), ','), arg.end());
+        std::string chrom;
+        const size_t colon = arg.rfind(':');
+        if (colon != std::string::npos) {
+            chrom = arg.substr(0, colon);
+            arg = arg.substr(colon + 1);
+        } else if (!p->regions.empty()) {
+            const int r = (p->regionSelection >= 0 && p->regionSelection < (int)p->regions.size()) ? p->regionSelection : 0;
+            chrom = p->regions[r].chrom;
+        }
+        int pos;
+        try {
+            size_t used = 0;
+            pos = std::stoi(arg, &used);
+            if (used != arg.size() || chrom.empty()) throw std::invalid_argument(arg);
+        } catch (...) {
+            out << termcolor::red << "Error:" << termcolor::reset << " expected chrom:pos, pos or 'clear'\n";
+            return Err::SILENT;
+        }
+        p->toggleExpandedInsertion(chrom, pos);  // the view shows it; no message, as clicks run this too
+        return Err::NONE;
+    }
+
+    Err set_centre_line(Plot* p, const std::vector<std::string>& parts, std::ostream& out) {
+        bool on = !p->opts.centre_line;
+        if (parts.size() > 1) {
+            if (parts[1] == "on" || parts[1] == "true" || parts[1] == "1") on = true;
+            else if (parts[1] == "off" || parts[1] == "false" || parts[1] == "0") on = false;
+            else {
+                out << termcolor::red << "Error:" << termcolor::reset << " expected 'on' or 'off'\n";
+                return Err::SILENT;
+            }
+        }
+        p->opts.centre_line = on;
+        p->opts.myIni["general"]["centre_line"] = on ? "true" : "false";
+        p->redraw = true;
+        return Err::NONE;
+    }
+
+    // max-view [size | off]: beyond this region length, show sampled coverage and no reads
+    Err set_max_view(Plot* p, const std::vector<std::string>& parts, std::ostream& out) {
+        if (parts.size() < 2) {
+            if (p->opts.max_view <= 0) out << "max-view is off\n";
+            else out << "max-view " << p->opts.max_view << " bp\n";
+            return Err::NONE;
+        }
+        std::string v = parts[1];
+        std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c){ return std::tolower(c); });
+        v.erase(std::remove(v.begin(), v.end(), ','), v.end());
+        long long bp = 0;
+        if (v != "off" && v != "none") {
+            double mult = 1;
+            if (v.size() > 2 && (v.substr(v.size() - 2) == "mb" || v.substr(v.size() - 2) == "kb" || v.substr(v.size() - 2) == "gb")) {
+                mult = v[v.size() - 2] == 'k' ? 1e3 : v[v.size() - 2] == 'm' ? 1e6 : 1e9;
+                v.resize(v.size() - 2);
+            } else if (v.size() > 1 && (v.back() == 'k' || v.back() == 'm' || v.back() == 'g')) {
+                mult = v.back() == 'k' ? 1e3 : v.back() == 'm' ? 1e6 : 1e9;
+                v.pop_back();
+            } else if (v.size() > 2 && v.substr(v.size() - 2) == "bp") {
+                v.resize(v.size() - 2);
+            }
+            try {
+                size_t used = 0;
+                const double d = std::stod(v, &used);
+                if (used != v.size() || d < 0) throw std::invalid_argument(v);
+                bp = (long long)(d * mult);
+            } catch (...) {
+                out << termcolor::red << "Error:" << termcolor::reset << " expected a size such as 10mb, or 'off'\n";
+                return Err::SILENT;
+            }
+        }
+        p->opts.max_view = (int)std::min<long long>(bp, 2000000000LL);
+        p->opts.myIni["view_thresholds"]["max_view"] = std::to_string(p->opts.max_view);
+        p->processed = false;
+        p->imageCacheQueue.clear();
+        p->redraw = true;
+        return Err::NONE;
+    }
+
     Err set_bam_height(Plot* p, const std::vector<std::string>& parts, std::ostream& out) {
         const int n = (int)p->bams.size();
         if (n == 0) {
@@ -3440,6 +3546,10 @@ namespace Commands {
                 {"region-width", PARAMS { return set_region_width(p, parts, out); }},
                 {"bam-height", PARAMS { return set_bam_height(p, parts, out); }},
                 {"bam-fit", PARAMS { return set_bam_fit(p, parts, out); }},
+                {"expand-ins", PARAMS { return expand_insertion(p, parts, out); }},
+                {"centre-line", PARAMS { return set_centre_line(p, parts, out); }},
+                {"center-line", PARAMS { return set_centre_line(p, parts, out); }},
+                {"max-view", PARAMS { return set_max_view(p, parts, out); }},
                 {"track-labels", PARAMS { return set_track_labels(p, parts, out); }},
                 {"track-scroll", PARAMS { return set_track_scroll(p, parts, out); }},
                 {"sort",     PARAMS { return sort_command(p, command, parts, out); }},
