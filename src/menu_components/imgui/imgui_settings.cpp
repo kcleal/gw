@@ -617,6 +617,14 @@ void drawImGuiSettings(
     ImGui::SameLine();
     if (ImGui::SmallButton("Copy"))
         ImGui::SetClipboardText(opts.ini_path.c_str());
+    // GW's version, at the right of the header row
+    {
+        const std::string version = std::string("GW v") + GW_VERSION;
+        const float w = ImGui::CalcTextSize(version.c_str()).x;
+        ImGui::SameLine(std::max(ImGui::GetCursorPosX() + ImGui::GetStyle().ItemSpacing.x,
+                                 ImGui::GetWindowContentRegionMax().x - w));
+        ImGui::TextDisabled("%s", version.c_str());
+    }
 
     ImGui::Separator();
 

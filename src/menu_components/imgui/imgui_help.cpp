@@ -45,6 +45,9 @@ void drawImGuiHelpDialog(Manager::GwPlot* plot,
         return;
     }
 
+    ImGui::Text("GW v%s", GW_VERSION);
+    ImGui::Spacing();
+
     // -------------------------------------------------------------------------
     // Documentation link
     // -------------------------------------------------------------------------
