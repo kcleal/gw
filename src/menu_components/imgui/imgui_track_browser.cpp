@@ -24,7 +24,9 @@ namespace {
 struct TrackJob {
     Online::Entry entry;
     bool openWhenDone = true;  // false: only download a local copy
-#ifndef __EMSCRIPTEN__
+#ifdef __EMSCRIPTEN__
+    bool cancelled = false;
+#else
     std::future<Online::Entry> task;
     std::shared_ptr<Online::DownloadProgress> progress;
 #endif
@@ -37,6 +39,9 @@ struct TrackBrowserState {
     std::map<std::string, TrackJob> jobs;   // by entry id
     std::map<std::string, std::string> errors;
     std::vector<std::string> deleteWhenClosed;  // local copies to delete once their track closes
+    // The path GW opened for an entry, when that isn't its URL or local copy (the browser
+    // build opens a streamed file from a prepared /online/... path)
+    std::map<std::string, std::string> openedPaths;
     // UCSC search
     char search[96] = "";
     std::string searchedAssembly, searchedQuery, searchError;
@@ -98,13 +103,17 @@ bool isTable(const Online::Entry& e) { return e.format == "ucsc-table"; }
 bool unresolved(const Online::Entry& e) { return e.provider == "ucsc" && e.format.empty(); }
 
 // Where Online::download keeps an entry's local copy: <assembly>.<track>.bed for a UCSC table,
-// <assembly>.<file name> for other UCSC files, the file name otherwise
+// <assembly>.<file name> for other UCSC files, the file name otherwise. The browser build
+// stores a sorted table as <assembly>.<track>.bed.gz with a tabix index.
 std::string localCopyPath(Manager::GwPlot* plot, const Online::Entry& e) {
     if (unresolved(e)) return {};
     std::string name = isTable(e) ? e.assembly + "." + e.providerId + ".bed" : Online::resourceName(e.url);
     if (!isTable(e) && e.provider == "ucsc" && !e.assembly.empty()) name = e.assembly + "." + name;
     for (auto& c : name) if (!std::isalnum(static_cast<unsigned char>(c)) && c != '.' && c != '-' && c != '_') c = '_';
-    return (std::filesystem::path(Online::downloadDirectory(plot->opts.ini_path)) / name).string();
+    const std::string path = (std::filesystem::path(Online::downloadDirectory(plot->opts.ini_path)) / name).string();
+    std::error_code ec;
+    if (isTable(e) && std::filesystem::is_regular_file(path + ".gz", ec)) return path + ".gz";
+    return path;
 }
 
 bool hasLocalCopy(Manager::GwPlot* plot, const Online::Entry& e) {
@@ -126,9 +135,11 @@ Online::Entry localEntry(Manager::GwPlot* plot, const Online::Entry& e) {
 // Index of the open track showing this entry (streamed or its local copy), or -1
 int openTrackIndex(Manager::GwPlot* plot, const Online::Entry& e) {
     const std::string local = localCopyPath(plot, e);
+    const auto& opened = trackBrowserState().openedPaths;
+    const auto prepared = opened.find(e.id);
     for (int i = 0; i < (int)plot->tracks.size(); ++i) {
         const auto& p = plot->tracks[i].path;
-        if (p == e.url || (!local.empty() && p == local)) return i;
+        if (p == e.url || (!local.empty() && p == local) || (prepared != opened.end() && p == prepared->second)) return i;
     }
     return -1;
 }
@@ -153,6 +164,10 @@ void addBrowserTrack(Manager::GwPlot* plot, const Online::Entry& e, bool& redraw
 void deleteLocalCopy(const std::string& path) {
     std::error_code ec;
     for (const char* ext : {"", ".tbi", ".csi", ".bai", ".crai"}) std::filesystem::remove(path + ext, ec);
+#ifdef __EMSCRIPTEN__
+    // Downloads live in IndexedDB-backed storage: save the deletion there too
+    EM_ASM({ if (UTF8ToString($0).indexOf('/persistent/') === 0) FS.syncfs(false, function() {}); }, path.c_str());
+#endif
 }
 
 // Open the entry: its local copy when there is one, else stream it (a table is downloaded first).
@@ -165,13 +180,25 @@ void startTrack(Manager::GwPlot* plot, TrackBrowserState& s, const Online::Entry
         return;
     }
 #ifdef __EMSCRIPTEN__
-    // The browser build prepares remote files in JS, as Open > Online file does
-    if (!openWhenDone) return;
+    // The browser build prepares remote files in JS, as Open > Online file does, and reports
+    // back in Module.gwTrackResult. One at a time: jobs share the page's progress and cancel.
+    if (!s.jobs.empty()) return;
     auto encoded = Online::encodeCatalogue({entry});
-    EM_ASM({
-        if ($1 && Module.gwDownloadOnline) { Module.gwDownloadOnline(UTF8ToString($0), true, true, false, UTF8ToString($2)); return; }
-        if (Module.gwOpenOnline) Module.gwOpenOnline(UTF8ToString($0), true, true, false);
-    }, encoded.c_str(), isTable(entry), Online::downloadDirectory(plot->opts.ini_path).c_str());
+    const int started = EM_ASM_INT({
+        Module.gwTrackResult = null;
+        if (($1 || !$3) && Module.gwDownloadOnline) {
+            Module.gwDownloadOnline(UTF8ToString($0), true, true, false, UTF8ToString($2), 'gwTrackResult', !!$3);
+            return 1;
+        }
+        if (!$1 && $3 && Module.gwOpenOnline) { Module.gwOpenOnline(UTF8ToString($0), true, true, false, 'gwTrackResult'); return 1; }
+        return 0;
+    }, encoded.c_str(), isTable(entry), Online::downloadDirectory(plot->opts.ini_path).c_str(), openWhenDone);
+    if (!started) { s.errors[entry.id] = "This page cannot open online tracks"; return; }
+    TrackJob job;
+    job.entry = entry;
+    job.openWhenDone = openWhenDone;
+    s.jobs[entry.id] = std::move(job);
+    (void)redraw;
 #else
     TrackJob job;
     job.entry = entry;
@@ -232,7 +259,40 @@ void pollTrackJobs(Manager::GwPlot* plot, TrackBrowserState& s, bool& redraw) {
         }
     }
 #else
-    (void)plot; (void)s; (void)redraw;
+    if (s.jobs.empty()) return;
+    char* reply = reinterpret_cast<char*>(EM_ASM_PTR({
+        var text = Module.gwTrackResult;
+        if (!text) return 0;
+        Module.gwTrackResult = null;
+        var size = lengthBytesUTF8(text) + 1;
+        var ptr = _malloc(size);
+        stringToUTF8(text, ptr, size);
+        return ptr;
+    }));
+    if (!reply) return;
+    const std::string text(reply);
+    std::free(reply);
+    const auto job = s.jobs.begin();
+    const std::string id = job->first;
+    const Online::Entry entry = job->second.entry;
+    const bool cancelled = job->second.cancelled;
+    s.jobs.erase(job);
+    if (text.rfind("error:", 0) == 0) {
+        if (!cancelled) s.errors[id] = text.substr(6);
+        return;
+    }
+    const auto colon = text.find(':');
+    if (colon == std::string::npos) return;  // a download only: its local copy is now listed
+    try {
+        const auto opened = Online::parseCatalogue(text.substr(colon + 1), true);
+        if (opened.empty() || text.rfind("saved:", 0) == 0) return;
+        s.openedPaths[id] = opened.front().url;
+        // Labelled as the Tracks window lists it, rather than by file name
+        for (auto& t : plot->tracks) if (t.path == opened.front().url) t.name = entry.name;
+        redraw = true;
+    } catch (const std::exception& ex) {
+        s.errors[id] = ex.what();
+    }
 #endif
 }
 
@@ -261,6 +321,17 @@ std::string sizeHint(Manager::GwPlot* plot, const Online::Entry& e) {
     if (hasLocalCopy(plot, e)) return "downloaded";
     if (isTable(e)) return "download " + Online::fileSizeLabel(e.sizeBytes);
     return "streamed";
+}
+
+// Whether a streamed file can be downloaded here: the browser build keeps downloads in
+// browser storage and refuses files over 512 MiB
+bool downloadable(const Online::Entry& e) {
+#ifdef __EMSCRIPTEN__
+    return e.sizeBytes >= 0 && e.sizeBytes <= 512LL * 1024 * 1024;
+#else
+    (void)e;
+    return true;
+#endif
 }
 
 // Small square icon buttons at the end of a row
@@ -305,15 +376,15 @@ void trackRow(Manager::GwPlot* plot, TrackBrowserState& s, const Online::Entry& 
     const int open = openTrackIndex(plot, e);
     const auto job = s.jobs.find(e.id);
     const bool busy = job != s.jobs.end();
-#ifndef __EMSCRIPTEN__
     const bool downloadOnly = busy && !job->second.openWhenDone;
     const bool local = hasLocalCopy(plot, e);
+#ifdef __EMSCRIPTEN__
+    const bool otherBusy = !busy && !s.jobs.empty();  // the browser build loads one track at a time
 #else
-    const bool downloadOnly = false;
-    const bool local = false;
+    const bool otherBusy = false;
 #endif
     bool on = open >= 0 || (busy && !downloadOnly);
-    ImGui::BeginDisabled(busy && !downloadOnly);
+    ImGui::BeginDisabled((busy && !downloadOnly) || (otherBusy && open < 0));
     if (ImGui::Checkbox(e.name.c_str(), &on)) {
         if (on) startTrack(plot, s, e, redraw);
         else if (open >= 0) pending = "rm track" + std::to_string(open);
@@ -337,18 +408,20 @@ void trackRow(Manager::GwPlot* plot, TrackBrowserState& s, const Online::Entry& 
     std::string state;
     float fraction = -1.f;
     auto err = s.errors.find(e.id);
-#ifndef __EMSCRIPTEN__
     if (busy) {
+#ifdef __EMSCRIPTEN__
+        const long long got = (long long)EM_ASM_DOUBLE({ return Module.gwDownloadReceived || 0; });
+        const long long total = (long long)EM_ASM_DOUBLE({ return Module.gwDownloadTotal || 0; });
+#else
         const long long got = job->second.progress->received, total = job->second.progress->total;
+#endif
         if (isTable(e) || downloadOnly || (unresolved(e) && got > 0)) {
             state = Online::fileSizeLabel(got) + (total > 0 ? " / " + Online::fileSizeLabel(total) : "");
             if (total > 0) fraction = float(double(got) / double(total));
         } else {
             state = "opening…";
         }
-    } else
-#endif
-    if (err != s.errors.end()) {
+    } else if (err != s.errors.end()) {
         state = "failed";
     } else {
         state = sizeHint(plot, e);
@@ -370,10 +443,16 @@ void trackRow(Manager::GwPlot* plot, TrackBrowserState& s, const Online::Entry& 
             }
         }
     }
-#ifndef __EMSCRIPTEN__
     if (busy) {
         ImGui::SameLine(right);
-        if (rowIconButton(RowIcon::Cancel, "Cancel")) job->second.progress->cancelled = true;
+        if (rowIconButton(RowIcon::Cancel, "Cancel")) {
+#ifdef __EMSCRIPTEN__
+            job->second.cancelled = true;
+            EM_ASM({ if (Module.gwOnlineCancel) Module.gwOnlineCancel(); });
+#else
+            job->second.progress->cancelled = true;
+#endif
+        }
     } else if (local) {
         ImGui::SameLine(right);
         std::error_code ec;
@@ -390,12 +469,11 @@ void trackRow(Manager::GwPlot* plot, TrackBrowserState& s, const Online::Entry& 
                 deleteLocalCopy(path);
             }
         }
-    } else if (!isTable(e) && !unresolved(e)) {
+    } else if (!isTable(e) && !unresolved(e) && !otherBusy && downloadable(e)) {
         ImGui::SameLine(right);
         const std::string tip = "Download a local copy (" + Online::fileSizeLabel(e.sizeBytes) + "), then open that instead of streaming";
         if (rowIconButton(RowIcon::Download, tip.c_str())) startTrack(plot, s, e, redraw, false);
     }
-#endif
     ImGui::PopID();
 }
 

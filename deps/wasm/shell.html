@@ -412,7 +412,9 @@
       try{var api=await onlineModule;Module.gwDiscoveryResult=String(await api.fileSize(url));}
       catch(ignore){Module.gwDiscoveryResult='-1';}
     };
-    Module.gwDownloadOnline=async function(encoded,asTrack,checkAssembly,asTable,directory){
+    // resultKey: where the result goes (the Tracks window has its own); openAfter false: only download
+    Module.gwDownloadOnline=async function(encoded,asTrack,checkAssembly,asTable,directory,resultKey,openAfter){
+      var key=resultKey||'gwOnlineResult';
       onlineController=new AbortController();Module.gwOnlineCancelled=false;Module.gwOnlineCommitting=false;
       Module.gwDownloadReceived=0;Module.gwDownloadTotal=0;
       try{
@@ -426,13 +428,14 @@
         if(directory.indexOf('/persistent/')===0)await new Promise(function(resolve,reject){FS.syncfs(false,function(error){if(error)reject(new Error('Could not persist downloaded files: '+error));else resolve();});});
         Module.gwOnlineAsTrack=asTrack;Module.gwOnlineAsTable=asTable;Module.gwOnlineCheckAssembly=checkAssembly;
         var text=JSON.stringify({version:1,entries:entries});
-        if(entries.every(function(e){return e.format==='ucsc-raw';})){Module.gwOnlineResult='saved:'+text;return;}
+        if(openAfter===false||entries.every(function(e){return e.format==='ucsc-raw';})){Module[key]='saved:'+text;return;}
         await new Promise(function(resolve,reject){Module.gwCommandQueue.push({text:'__gw_online '+text,resolve:resolve,reject:reject});});
-        Module.gwOnlineResult='downloaded:'+text;showToast('Downloaded and opened');
-      }catch(error){Module.gwOnlineResult='error:'+error.message;showToast(error.message);}
+        Module[key]='downloaded:'+text;showToast('Downloaded and opened');
+      }catch(error){Module[key]='error:'+error.message;showToast(error.message);}
       finally{onlineController=null;Module.gwOnlineCommitting=false;}
     };
-    Module.gwOpenOnline=async function(encoded,asTrack,checkAssembly,asTable){
+    Module.gwOpenOnline=async function(encoded,asTrack,checkAssembly,asTable,resultKey){
+      var key=resultKey||'gwOnlineResult';
       onlineController=new AbortController();Module.gwOnlineCancelled=false;
       var prepared=[];Module.gwOnlineCommitting=false;
       try{
@@ -441,10 +444,11 @@
           prepared.push(await api.prepareOnline(entry,{FS:FS,Module:Module,signal:onlineController.signal,status:showToast}));
         if(onlineController.signal.aborted)throw new Error('Cancelled');
         Module.gwOnlineAsTrack=asTrack;Module.gwOnlineAsTable=asTable;Module.gwOnlineCheckAssembly=checkAssembly;
-        var text='__gw_online '+JSON.stringify({version:1,entries:prepared.map(function(p){return p.entry;})});
-        await new Promise(function(resolve,reject){Module.gwCommandQueue.push({text:text,resolve:resolve,reject:reject});});
-        showToast('Opened online file');Module.gwOnlineResult='opened';
-      }catch(error){if(!Module.gwOnlineCommitting)for(var resource of prepared)resource.cleanup();showToast(error.message);Module.gwOnlineResult='error:'+error.message;}
+        var opened=JSON.stringify({version:1,entries:prepared.map(function(p){return p.entry;})});
+        await new Promise(function(resolve,reject){Module.gwCommandQueue.push({text:'__gw_online '+opened,resolve:resolve,reject:reject});});
+        // The Tracks window needs the opened paths to know which track is which
+        showToast('Opened online file');Module[key]=key==='gwOnlineResult'?'opened':'opened:'+opened;
+      }catch(error){if(!Module.gwOnlineCommitting)for(var resource of prepared)resource.cleanup();showToast(error.message);Module[key]='error:'+error.message;}
       finally{onlineController=null;Module.gwOnlineCommitting=false;}
     };
     document.addEventListener('keydown',function(event){if(event.key==='Escape')Module.gwOnlineCancel();});

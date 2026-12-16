@@ -135,12 +135,14 @@ export async function fileSize(url){
 export async function downloadOnline(entry,{FS,directory,signal,progress=()=>{},maxBytes=512*1024*1024}){
     const url=httpURL(entry.url),name=new URL(url).pathname.split('/').pop().replace(/[^a-zA-Z0-9_.-]/g,'_');
     if(!name||name==='.'||name==='..')throw Error('The URL needs a filename');
-    let filename=(entry.format==='ucsc-table'?entry.assembly+'.'+entry.providerId+'.bed':entry.format==='ucsc-raw'?entry.assembly+'.'+entry.providerId+'.tsv.gz':name).replace(/[^a-zA-Z0-9_.-]/g,'_');
+    // As native GW names them; hg38 and hg19 share UCSC file names, so those get the assembly
+    let filename=(entry.format==='ucsc-table'?entry.assembly+'.'+entry.providerId+'.bed':entry.format==='ucsc-raw'?entry.assembly+'.'+entry.providerId+'.tsv.gz':
+        (entry.provider==='ucsc'&&entry.assembly?entry.assembly+'.':'')+name).replace(/[^a-zA-Z0-9_.-]/g,'_');
     FS.mkdirTree(directory);
     const exists=path=>{try{FS.lookupPath(path);return true;}catch(ignore){return false;}};
     const dot=filename.indexOf('.'),stem=dot<0?filename:filename.slice(0,dot),extension=dot<0?'':filename.slice(dot);
     let path=directory+'/'+filename;
-    for(let n=2;exists(path)||exists(path+'.part');++n)path=directory+'/'+stem+'_'+n+extension;
+    for(let n=2;exists(path)||exists(path+'.part')||exists(path+'.gz')||exists(path+'.gz.part');++n)path=directory+'/'+stem+'_'+n+extension;
     async function save(source,target){
         const temporary=target+'.part';let stream;
         try{
@@ -180,31 +182,147 @@ export async function downloadOnline(entry,{FS,directory,signal,progress=()=>{},
         await save(entry.compressedIndexURL||u.href,result.compressedIndexURL);
     }
     if(entry.format==='ucsc-table'){
-        const compressed=path+'.source.gz';
-        try{
-            await save(url,compressed);
-            if(typeof DecompressionStream==='undefined')throw Error('This browser cannot decompress UCSC table downloads');
-            const bytes=FS.readFile(compressed),reader=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')).pipeThrough(new TextDecoderStream()).getReader();
-            let stream=FS.open(path+'.part','w'),pending='',position=0;
-            try{
-                for(;;){const {done,value}=await reader.read();if(done)break;
-                    if(signal?.aborted)throw Error('Download cancelled');pending+=value;
-                    let end;while((end=pending.indexOf('\n'))>=0){
-                        const line=pending.slice(0,end);pending=pending.slice(end+1);
-                        const bed=new TextEncoder().encode(tableRowToBed(line,entry.tableColumns));
-                        if(position+bed.length>maxBytes)throw Error('Converted table exceeds the browser download limit');
-                        if(FS.write(stream,bed,0,bed.length,position)!==bed.length)throw Error('Could not save converted track');position+=bed.length;
-                    }
-                    if(pending.length>16*1024*1024)throw Error('UCSC table row is too large');
-                }
-                if(pending){const bed=new TextEncoder().encode(tableRowToBed(pending,entry.tableColumns));if(position+bed.length>maxBytes)throw Error('Converted table exceeds browser download limit');FS.write(stream,bed,0,bed.length,position);}
-                FS.close(stream);stream=null;FS.rename(path+'.part',path);
-            }finally{if(stream)FS.close(stream);await reader.cancel().catch(()=>{});}
-            result.format='bed';result.tableColumns='';
-        }catch(error){try{FS.unlink(path+'.part');}catch(ignore){}throw error;}
-        finally{try{FS.unlink(compressed);}catch(ignore){}}
+        // A table sorted by position (most UCSC tables) becomes a bgzipped BED with a tabix index,
+        // so GW reads only the region in view rather than holding millions of rows in memory.
+        // An unsorted one is downloaded again as plain BED.
+        let converted;
+        try{converted=await convertTable(url,path,entry.tableColumns,{FS,signal,progress,maxBytes,indexed:true});}
+        catch(error){if(!(error instanceof UnsortedTable))throw error;
+            converted=await convertTable(url,path,entry.tableColumns,{FS,signal,progress,maxBytes,indexed:false});}
+        result.url=converted.path;result.indexURL=converted.index;result.format='bed';result.tableColumns='';
     }else await save(url,path);
     return result;
+}
+
+class UnsortedTable extends Error{}
+
+// BGZF: gzip members of at most 64 KiB, with the 'BC' extra field giving the member's size
+const BGZF_INPUT=0xff00;
+const BGZF_EOF=new Uint8Array([31,139,8,4,0,0,0,0,0,255,6,0,66,67,2,0,27,0,3,0,0,0,0,0,0,0,0,0]);
+const CRC_TABLE=(()=>{const t=new Uint32Array(256);for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;t[n]=c>>>0;}return t;})();
+function crc32(bytes){let c=0xFFFFFFFF;for(let i=0;i<bytes.length;i++)c=CRC_TABLE[(c^bytes[i])&0xFF]^(c>>>8);return (c^0xFFFFFFFF)>>>0;}
+async function bgzfBlock(bytes){
+    const data=new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer());
+    const block=new Uint8Array(26+data.length),view=new DataView(block.buffer);
+    if(block.length>65536)throw Error('BGZF block too large');
+    block.set([31,139,8,4,0,0,0,0,0,255,6,0,66,67,2,0]);view.setUint16(16,block.length-1,true);
+    block.set(data,18);view.setUint32(18+data.length,crc32(bytes),true);view.setUint32(22+data.length,bytes.length,true);
+    return block;
+}
+async function bgzf(bytes){
+    const parts=[];for(let i=0;i<bytes.length;i+=BGZF_INPUT)parts.push(await bgzfBlock(bytes.subarray(i,i+BGZF_INPUT)));
+    parts.push(BGZF_EOF);return new Uint8Array(await new Blob(parts).arrayBuffer());
+}
+
+// Tabix index of a sorted BED (htslib's binning scheme: 16 kb windows, 5 levels).
+// Offsets are added as block number * 65536 + offset in block, then mapped to file offsets.
+function reg2bin(beg,end){--end;
+    if(beg>>14===end>>14)return 4681+(beg>>14);if(beg>>17===end>>17)return 585+(beg>>17);
+    if(beg>>20===end>>20)return 73+(beg>>20);if(beg>>23===end>>23)return 9+(beg>>23);
+    if(beg>>26===end>>26)return 1+(beg>>26);return 0;}
+class TabixIndex{
+    constructor(){this.refs=[];this.names=new Set();this.ref=null;}
+    add(chrom,beg,end,vBeg,vEnd){
+        if(!Number.isSafeInteger(beg)||!Number.isSafeInteger(end)||beg<0)throw Error('Invalid UCSC table coordinate');
+        if(end<=beg)end=beg+1;
+        if(end>2**29)throw new UnsortedTable('Position beyond the tabix limit');
+        let ref=this.ref;
+        if(!ref||ref.name!==chrom){
+            if(this.names.has(chrom))throw new UnsortedTable('Chromosomes are not contiguous');
+            this.names.add(chrom);ref=this.ref={name:chrom,bins:new Map(),linear:[],lastBeg:0};this.refs.push(ref);
+        }
+        if(beg<ref.lastBeg)throw new UnsortedTable('Rows are not sorted by position');
+        ref.lastBeg=beg;
+        const bin=reg2bin(beg,end);let chunks=ref.bins.get(bin);
+        if(!chunks)ref.bins.set(bin,chunks=[]);
+        if(chunks.length&&chunks[chunks.length-1]===vBeg)chunks[chunks.length-1]=vEnd;else chunks.push(vBeg,vEnd);
+        for(let w=beg>>14,last=(end-1)>>14;w<=last;++w)if(ref.linear[w]===undefined)ref.linear[w]=vBeg;
+    }
+    bytes(map){
+        let size=44,names='';
+        for(const ref of this.refs){names+=ref.name+'\0';size+=8+ref.linear.length*8;for(const chunks of ref.bins.values())size+=8+chunks.length*8;}
+        const nameBytes=new TextEncoder().encode(names);size+=nameBytes.length;
+        const out=new Uint8Array(size),view=new DataView(out.buffer);let p=0;
+        const i32=v=>{view.setInt32(p,v,true);p+=4;},u64=v=>{view.setUint32(p,v%4294967296,true);view.setUint32(p+4,Math.floor(v/4294967296),true);p+=8;};
+        out.set([84,66,73,1]);p=4;
+        i32(this.refs.length);i32(0x10000);i32(1);i32(2);i32(3);i32(35);i32(0);  // BED: 0-based, cols 1-3, '#' comments
+        i32(nameBytes.length);out.set(nameBytes,p);p+=nameBytes.length;
+        for(const ref of this.refs){
+            i32(ref.bins.size);
+            for(const [bin,chunks] of ref.bins){view.setUint32(p,bin,true);p+=4;i32(chunks.length/2);for(const v of chunks)u64(map(v));}
+            i32(ref.linear.length);let last=0;
+            for(const v of ref.linear){if(v!==undefined)last=map(v);u64(last);}
+        }
+        u64(0);  // no unplaced records
+        if(p!==size)throw Error("Tabix index size mismatch");
+        return out;
+    }
+}
+
+// Download a UCSC table dump, converting rows to BED as they arrive
+async function convertTable(url,path,columns,{FS,signal,progress,maxBytes,indexed}){
+    if(typeof DecompressionStream==='undefined'||typeof TextDecoderStream==='undefined'||(indexed&&typeof CompressionStream==='undefined'))
+        throw Error('This browser cannot convert UCSC table downloads');
+    const target=indexed?path+'.gz':path,temporary=target+'.part',indexPath=target+'.tbi';
+    let stream=null,reader=null;
+    try{
+        if(signal?.aborted)throw Error('Download cancelled');
+        progress(0,0);
+        const response=await fetch(url,{signal,credentials:'omit'});
+        if(!response.ok)throw Error('Download HTTP '+response.status);
+        if(!response.body)throw Error('This browser cannot stream downloads');
+        const total=Number(response.headers.get('Content-Length'))||0;let received=0;
+        const counted=response.body.pipeThrough(new TransformStream({transform(chunk,controller){received+=chunk.length;progress(received,total);controller.enqueue(chunk);}}));
+        reader=counted.pipeThrough(new DecompressionStream('gzip')).pipeThrough(new TextDecoderStream()).getReader();
+        stream=FS.open(temporary,'w');
+        // Rows fill blocks of BGZF_INPUT bytes (1 MiB unindexed); full blocks are written after each chunk
+        const capacity=indexed?BGZF_INPUT:1<<20,encoder=new TextEncoder(),index=indexed?new TabixIndex():null;
+        let block=new Uint8Array(capacity),used=0,sealed=[],offsets=[],position=0,pending='';
+        const add=row=>{
+            const bed=tableRowToBed(row,columns);if(!bed)return;
+            const bytes=encoder.encode(bed);
+            if(bytes.length>capacity)throw Error('UCSC table row is too large');
+            if(used+bytes.length>capacity){sealed.push(block.subarray(0,used));block=new Uint8Array(capacity);used=0;}
+            if(index){
+                const t1=bed.indexOf('\t'),t2=bed.indexOf('\t',t1+1),t3=bed.indexOf('\t',t2+1);
+                const v=(offsets.length+sealed.length)*65536+used;
+                index.add(bed.slice(0,t1),Number(bed.slice(t1+1,t2)),Number(bed.slice(t2+1,t3)),v,v+bytes.length);
+            }
+            block.set(bytes,used);used+=bytes.length;
+        };
+        const write=async()=>{
+            const ready=sealed;sealed=[];
+            const blocks=indexed?await Promise.all(ready.map(bgzfBlock)):ready;
+            for(const bytes of blocks){
+                if(position+bytes.length>maxBytes)throw Error('Converted table exceeds the browser download limit');
+                if(FS.write(stream,bytes,0,bytes.length,position)!==bytes.length)throw Error('Could not save converted track');
+                offsets.push(position);position+=bytes.length;
+            }
+        };
+        for(;;){
+            const {done,value}=await reader.read();if(done)break;
+            if(signal?.aborted)throw Error('Download cancelled');
+            const rows=(pending+value).split('\n');pending=rows.pop();
+            if(pending.length>16*1024*1024)throw Error('UCSC table row is too large');
+            for(const row of rows)add(row);
+            if(sealed.length)await write();
+        }
+        if(total&&received!==total)throw Error('Incomplete download');
+        if(pending)add(pending);
+        if(used)sealed.push(block.subarray(0,used));
+        await write();
+        if(indexed){
+            if(position+BGZF_EOF.length>maxBytes)throw Error('Converted table exceeds the browser download limit');
+            FS.write(stream,BGZF_EOF,0,BGZF_EOF.length,position);
+        }
+        FS.close(stream);stream=null;
+        if(indexed)FS.writeFile(indexPath,await bgzf(index.bytes(v=>offsets[Math.floor(v/65536)]*65536+v%65536)));
+        FS.rename(temporary,target);
+        return {path:target,index:indexed?indexPath:''};
+    }catch(error){
+        try{FS.unlink(temporary);}catch(ignore){}try{FS.unlink(indexPath);}catch(ignore){}
+        throw error;
+    }finally{if(stream)FS.close(stream);if(reader)await reader.cancel().catch(()=>{});}
 }
 
 export function tableRowToBed(row,columns){
@@ -213,11 +331,13 @@ export function tableRowToBed(row,columns){
     if(values.length!==names.length)throw Error('UCSC table does not match its column schema');
     const fields=Object.fromEntries(names.map((name,i)=>[name,values[i]]));
     const number=value=>{if(!/^\d+$/.test(value))throw Error('Invalid UCSC table coordinate');const n=Number(value);if(!Number.isSafeInteger(n))throw Error('Invalid UCSC table coordinate');return n;};
-    const start=number(fields.chromStart??fields.txStart),end=number(fields.chromEnd??fields.txEnd);
-    if(!fields.chrom||end<start)throw Error('Invalid UCSC interval');
+    // genoName/genoStart/genoEnd/repName: RepeatMasker (rmsk) tables
+    const chrom=fields.chrom??fields.genoName;
+    const start=number(fields.chromStart??fields.txStart??fields.genoStart),end=number(fields.chromEnd??fields.txEnd??fields.genoEnd);
+    if(!chrom||end<start)throw Error('Invalid UCSC interval');
     const strand=['+','-'].includes(fields.strand)?fields.strand:'.';
     const score=/^\d+$/.test(fields.score||'')?Math.min(1000,Number(fields.score)):0;
-    const bed=[fields.chrom,start,end,fields.name??fields.name2??'.',score,strand];
+    const bed=[chrom,start,end,fields.name??fields.name2??fields.repName??'.',score,strand];
     const countText=fields.exonCount??fields.blockCount;
     if(countText!==undefined){
         const count=number(countText);if(count>1000000)throw Error('Too many UCSC exon blocks');
