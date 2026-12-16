@@ -2466,9 +2466,9 @@ namespace Drawing {
             const int s = merged[forward ? i : m - 1 - i].first, e = merged[forward ? i : m - 1 - i].second;
             int len = e - s, done = 0;
             auto at = [&](int k) { return forward ? s + k : e - 1 - k; };  // k-th base in transcript order
-            const bool far = e + 3 < rgn.start || s - 3 > rgn.end;
+            const bool offView = e + 3 < rgn.start || s - 3 > rgn.end;
             while (done < len && skip > 0) { ++done; --skip; }
-            if (far) {
+            if (offView) {
                 while (done < len && have > 0) {  // finish a codon begun in an earlier segment
                     pos[have++] = at(done++);
                     if (have == 3) { emit(); have = 0; }
