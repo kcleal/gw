@@ -24,6 +24,17 @@ namespace Menu {
     // table does, and selects that row
     void visitVariantRow(Manager::GwPlot* plot, int index);
 
+    // Rows of a variant file's labels that pass the Variants table's filters (the text filter and
+    // the Expr filter, Label clauses included), as the table last worked them out
+    struct VariantTableFilter {
+        bool active{false};      // a filter is set
+        bool complete{true};     // every record is read and decided; else the matches so far
+        std::vector<int> rows;   // indices into the track's labels
+        unsigned version{0};     // changes whenever active or rows change
+    };
+    // The filter of the track keyed as the table keys it (file name, else path)
+    const VariantTableFilter& variantTableFilter(const std::string& trackKey);
+
 namespace Circos {
 
     enum Kind { Del = 0, Dup, Inv, Ins, Bnd, Indel, Snv, Other, KindCount };
@@ -89,11 +100,21 @@ namespace Circos {
         bool clusters{false};
         int clusterKb{1000};
 
+        // The Variants table's filters: only the variants whose rows pass them are drawn
+        bool filtered{false};
+        bool filterComplete{true};   // the table has decided every record
+        std::vector<uint8_t> pass;   // per variant, while filtered
+        int passCount{0};
+        int passKindCounts[KindCount]{};
+        unsigned filterVersion{0};   // the table's version last applied
+        unsigned filterStamp{0};     // changes whenever what passes changes
+        size_t filterVariants{0};
+
         // Last frame, for hit tests and the UI tests
         ImVec2 canvasMin{0, 0}, canvasMax{0, 0};
         ImVec2 buttonMin{0, 0}, buttonMax{0, 0};  // Circos button in the Variants table
         ImVec2 clusterFieldMin{0, 0}, clusterFieldMax{0, 0};  // cluster size field in the toolbar
-        int drawnVariants{0}, hiddenVariants{0};
+        int drawnVariants{0}, hiddenVariants{0};  // hidden: chromosome not shown; filtered ones are neither
         float dockWant{0};          // height the docked window asks for: a square plot under the toolbar
         int coverageSampled{0};     // coverage bins read so far
         bool coverageDone{false};

@@ -182,11 +182,61 @@ void reset() {
     s.zoom = 1;
     s.pan = ImVec2(0, 0);
     s.hovered = s.selected = -1;
+    s.filtered = false;
+    s.pass.clear();
+    s.filterVariants = 0;
+    ++s.filterStamp;
     seenBreakendPairs.clear();
     autoSelectChecked = false;
 }
 
 static int scanOrdinal = 0;
+
+// Drawn, as far as the Variants table's filters go
+static bool passes(int vi) {
+    const State& s = state();
+    return !s.filtered || (vi >= 0 && vi < (int)s.pass.size() && s.pass[(size_t)vi]);
+}
+
+// Counts for the legend: of the variants that pass the table's filters
+static int legendCount(int kind) {
+    const State& s = state();
+    return s.filtered ? s.passKindCounts[kind] : s.kindCounts[kind];
+}
+
+// Follows the Variants table's filters: the rows that pass them, matched to the variants read here
+static void updateFilter(const HGW::GwVariantTrack& vt) {
+    State& s = state();
+    const VariantTableFilter& f = variantTableFilter(vt.fileName.empty() ? vt.path : vt.fileName);
+    if (!f.active) {
+        if (s.filtered) {
+            s.filtered = false;
+            s.pass.clear();
+            ++s.filterStamp;
+        }
+        return;
+    }
+    if (s.filtered && f.version == s.filterVersion && s.variants.size() == s.filterVariants) return;
+    s.filtered = true;
+    s.filterVersion = f.version;
+    s.filterVariants = s.variants.size();
+    s.filterComplete = f.complete;
+    ++s.filterStamp;
+    s.pass.assign(s.variants.size(), 0);
+    for (int r : f.rows) {
+        if (r < 0 || r >= (int)vt.multiLabels.size()) continue;
+        const auto& l = vt.multiLabels[(size_t)r];
+        auto it = s.byLocus.find(locusKey(l.chrom, l.pos, l.variantId));
+        if (it != s.byLocus.end() && it->second < (int)s.pass.size()) s.pass[(size_t)it->second] = 1;
+    }
+    s.passCount = 0;
+    std::fill(std::begin(s.passKindCounts), std::end(s.passKindCounts), 0);
+    for (size_t i = 0; i < s.pass.size(); ++i) {
+        if (!s.pass[i]) continue;
+        ++s.passCount;
+        ++s.passKindCounts[s.variants[i].kind];
+    }
+}
 
 // What the plot is drawn from: the variant file, with the reference giving the chromosomes
 static std::string sourceKey(Manager::GwPlot* plot, const HGW::GwVariantTrack& vt) {
@@ -353,7 +403,8 @@ static double segmentTime = -1;
 const std::vector<Segment>& segments() {
     State& s = state();
     std::string key = s.source + "|" + std::to_string(s.clusters) + "|" + std::to_string(s.clusterKb) + "|" +
-                      std::to_string(s.variants.size()) + "|" + std::to_string(s.scanDone) + "|";
+                      std::to_string(s.variants.size()) + "|" + std::to_string(s.scanDone) + "|" +
+                      std::to_string(s.filtered ? (long long)s.filterStamp : -1LL) + "|";
     for (const auto& c : s.chroms) {
         key += c.shown ? '1' : '0';
         if (c.fromData) key += std::to_string(c.length);
@@ -375,7 +426,9 @@ const std::vector<Segment>& segments() {
         auto add = [&](int chrom, int64_t p) {
             if (chrom >= 0 && s.chroms[chrom].shown && p >= 0 && p <= s.chroms[chrom].length) points[chrom].push_back(p);
         };
-        for (const auto& v : s.variants) {
+        for (size_t i = 0; i < s.variants.size(); ++i) {
+            if (!passes((int)i)) continue;
+            const Variant& v = s.variants[i];
             add(v.chrom, v.pos);
             add(v.chrom2, v.end);
         }
@@ -851,7 +904,7 @@ bool variantPoint(int i, ImVec2& out) {
     const Layout& L = lastLayout;
     if (!L.valid || i < 0 || i >= (int)s.variants.size()) return false;
     const Variant& v = s.variants[i];
-    if (!drawable(L, v)) return false;
+    if (!passes(i) || !drawable(L, v)) return false;
     if (drawnAsChord(L, v)) {
         out = bezierAt(chordOf(L, v), 0.5f);
     } else {
@@ -954,10 +1007,10 @@ static Legend planLegend(ImVec2 mn, ImVec2 mx) {
     int rows = 0;
     float colW = 0, rowW = 0;
     for (int k = 0; k < KindCount; ++k) {
-        if (!s.kindCounts[k]) continue;
+        if (!legendCount(k)) continue;
         ++rows;
         char buf[48];
-        std::snprintf(buf, sizeof(buf), "%s  %s", kindName(k), Utils::formatNum(s.kindCounts[k]).c_str());
+        std::snprintf(buf, sizeof(buf), "%s  %s", kindName(k), Utils::formatNum(legendCount(k)).c_str());
         colW = std::max(colW, sw + 5.0f + font->CalcTextSizeA(fs, FLT_MAX, 0, buf).x);
     }
     if (rows == 0) return lg;
@@ -969,7 +1022,7 @@ static Legend planLegend(ImVec2 mn, ImVec2 mx) {
     lg.corner = false;
     int lines = 1;
     for (int k = 0; k < KindCount; ++k) {
-        if (!s.kindCounts[k]) continue;
+        if (!legendCount(k)) continue;
         const float w = sw + 4.0f + font->CalcTextSizeA(fs, FLT_MAX, 0, kindName(k)).x + 10.0f;
         if (rowW > 0 && rowW + w > mx.x - mn.x - 12.0f) { ++lines; rowW = 0; }
         rowW += w;
@@ -985,17 +1038,17 @@ static void drawLegend(ImDrawList* dl, const Themes::BaseTheme& theme, ImVec2 mn
     const float sw = fs * 0.75f, rowH = fs + 3.0f;
     const ImU32 textCol = Themes::UI::u32(Themes::UI::palette().textMuted);
     int rows = 0;
-    for (int k = 0; k < KindCount; ++k) rows += s.kindCounts[k] > 0;
+    for (int k = 0; k < KindCount; ++k) rows += legendCount(k) > 0;
     if (rows == 0) return;
     if (lg.corner) {
         float y = mx.y - rows * rowH - 6.0f;
         const float x = mn.x + 8.0f;
         for (int k = 0; k < KindCount; ++k) {
-            if (!s.kindCounts[k]) continue;
+            if (!legendCount(k)) continue;
             const ImVec2 q(x, y + (rowH - sw) * 0.5f);
             dl->AddRectFilled(q, ImVec2(q.x + sw, q.y + sw), kindColor(theme, k), 2.0f);
             char buf[48];
-            std::snprintf(buf, sizeof(buf), "%s  %s", kindName(k), Utils::formatNum(s.kindCounts[k]).c_str());
+            std::snprintf(buf, sizeof(buf), "%s  %s", kindName(k), Utils::formatNum(legendCount(k)).c_str());
             dl->AddText(font, fs, ImVec2(x + sw + 5.0f, y + (rowH - fs) * 0.5f), textCol, buf);
             y += rowH;
         }
@@ -1003,7 +1056,7 @@ static void drawLegend(ImDrawList* dl, const Themes::BaseTheme& theme, ImVec2 mn
     }
     float x = mn.x + 6.0f, y = mx.y - lg.band + 3.0f;
     for (int k = 0; k < KindCount; ++k) {
-        if (!s.kindCounts[k]) continue;
+        if (!legendCount(k)) continue;
         const float w = sw + 4.0f + font->CalcTextSizeA(fs, FLT_MAX, 0, kindName(k)).x + 10.0f;
         if (x > mn.x + 6.0f && x + w > mx.x - 6.0f) { x = mn.x + 6.0f; y += rowH; }
         dl->AddRectFilled(ImVec2(x, y + (rowH - sw) * 0.5f), ImVec2(x + sw, y + (rowH + sw) * 0.5f), kindColor(theme, k), 2.0f);
@@ -1203,6 +1256,7 @@ static void drawCanvas(Manager::GwPlot* plot) {
     if (!s.guardPending) {
         dl->Flags &= ~ImDrawListFlags_AntiAliasedFill;
         for (int vi = 0; vi < (int)s.variants.size(); ++vi) {
+            if (!passes(vi)) continue;
             const Variant& v = s.variants[vi];
             if (!drawable(L, v)) { ++s.hiddenVariants; continue; }
             if (drawnAsChord(L, v)) {
@@ -1353,7 +1407,7 @@ static void drawCanvas(Manager::GwPlot* plot) {
 
     // Selected (the variant shown in the table) and hovered, drawn on top
     auto emphasise = [&](int vi, bool hover) {
-        if (vi < 0 || vi >= (int)s.variants.size()) return;
+        if (vi < 0 || vi >= (int)s.variants.size() || !passes(vi)) return;
         const Variant& v = s.variants[vi];
         if (!drawable(L, v)) return;
         const ImU32 accent = Themes::UI::u32(pal.accent);
@@ -1459,6 +1513,7 @@ void drawImGuiCircos(Manager::GwPlot* plot, bool& redraw) {
         if (!any && !s.variants.empty())
             for (auto& c : s.chroms) c.shown = c.variants > 0;
     }
+    updateFilter(vt);
     if (s.showCoverage) {
         prepareCoverage(plot);
         coverageSlice(6.0);
@@ -1547,6 +1602,9 @@ void drawImGuiCircos(Manager::GwPlot* plot, bool& redraw) {
         }
         std::string status;
         if (s.scanning) status = "Reading " + Utils::formatNum((int)s.variants.size());
+        else if (s.filtered)
+            status = Utils::formatNum(s.passCount) + " of " + Utils::formatNum((int)s.variants.size()) + " variants" +
+                     (s.filterComplete ? ", filtered" : ", filtering");
         else status = Utils::formatNum((int)s.variants.size()) + (s.truncated ? " (first)" : "") + " variants";
         if (s.showCoverage && !coverage.done && !coverage.files.empty()) status += ", sampling coverage";
         const float tw = ImGui::CalcTextSize(status.c_str()).x;

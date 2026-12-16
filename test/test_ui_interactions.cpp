@@ -1271,8 +1271,153 @@ static void testCircosPlot() {
     std::cout << "Circos plot: button, docking, chords, marks, zoom, chromosome choice, clusters and the 100,000 guard passed\n";
 }
 
+// A translocation chord (TRA with CHR2/CHR2_POS) visited from the Circos plot asks for the scene
+// once and then the frames go idle, through the main loops' redraw bookkeeping (GwPlot::uiFrame);
+// and the Circos plot draws only the variants that pass the Variants table's filters
+static void testCircosTraVisitAndTableFilter() {
+    const auto stamp = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    const std::string path = (std::filesystem::temp_directory_path() / ("gw-circos-tra-" + stamp + ".vcf")).string();
+    {
+        std::ofstream out(path);
+        out << "##fileformat=VCFv4.2\n##contig=<ID=chr1,length=1000000>\n##contig=<ID=chr2,length=1000000>\n"
+               "##FILTER=<ID=LowQual,Description=\"low\">\n"
+               "##INFO=<ID=SVTYPE,Number=1,Type=String,Description=\"Type\">\n"
+               "##INFO=<ID=CHR2,Number=1,Type=String,Description=\"Partner chromosome\">\n"
+               "##INFO=<ID=CHR2_POS,Number=1,Type=Integer,Description=\"Partner position\">\n"
+               "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n";
+        // 300 SNVs, every other one PASS, more than the table reads at first (128); the TRA is PASS
+        for (int n = 1; n <= 300; ++n) {
+            out << "chr1\t" << n * 1000 << "\ts" << n << "\tA\tG\t60\t" << (n % 2 ? "PASS" : "LowQual") << "\t.\n";
+            if (n == 5) out << "chr1\t5500\ttra1\tN\t<TRA>\t60\tPASS\tSVTYPE=TRA;CHR2=chr2;CHR2_POS=400000\n";
+        }
+    }
+    Themes::IniOptions opts;
+    opts.theme = Themes::IgvTheme();
+    opts.theme.setAlphas();
+    opts.number = {2, 2};
+    std::vector<std::string> bams, tracks;
+    std::vector<Utils::Region> regions;
+    std::string reg = "chr1:10-100";
+    regions.push_back(Utils::parseRegion(reg));
+    Manager::GwPlot plot("", bams, opts, regions, tracks);
+    plot.terminalOutput = false;
+    plot.setImageSize(1000, 700);
+    plot.showUIOverlay = true;
+    plot.setScaling();
+    std::string vcfPath = path;
+    plot.addVariantTrack(vcfPath, 0, false, true);
+    plot.labelTableDialogOpen = true;
+    plot.circosOpen = true;
+    plot.setAllDocked(true);
+
+    ImGui::CreateContext();
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = {1000, 700};
+    io.DeltaTime = 1.0f / 60;
+    unsigned char* pixels; int w, h;
+    io.Fonts->GetTexDataAsRGBA32(&pixels, &w, &h);
+    // One pass of the main loop: the ImGui frame through uiFrame, then the scene when asked for,
+    // which leaves redraw as the UI asked
+    int scenes = 0;
+    auto frame = [&](ImGuiID activate = 0) {
+        bool uiRedraw = false;
+        const bool scene = plot.uiFrame([&]() {
+            ImGui::NewFrame();
+            if (activate) {
+                auto& context = *ImGui::GetCurrentContext();
+                context.NavActivateId = context.NavActivateDownId = activate;
+                context.NavActivateFlags = ImGuiActivateFlags_PreferInput;
+                context.NavInputSource = ImGuiInputSource_Keyboard;
+            }
+            Menu::drawImGuiLabelTableDialog(&plot, plot.redraw);
+            Menu::drawImGuiCircos(&plot, plot.redraw);
+            ImGui::Render();
+        }, uiRedraw);
+        if (scene) {
+            ++scenes;
+            plot.redraw = false;  // as drawScreen and drawTiles leave it
+        }
+        plot.redraw = uiRedraw;
+    };
+    auto& circos = Menu::Circos::state();
+    for (int i = 0; i < 2000 && !circos.scanDone; ++i) frame();
+    for (int i = 0; i < 30; ++i) frame();
+    assert(circos.scanDone && circos.variants.size() == 301);
+    int tra = -1;
+    for (int i = 0; i < (int)circos.variants.size(); ++i) if (circos.variants[i].id == "tra1") tra = i;
+    assert(tra >= 0 && circos.variants[tra].vartype == "TRA");
+    assert(circos.chroms[circos.variants[tra].chrom2].name == "chr2" && circos.variants[tra].end == 400000);
+    // Idle before the click
+    scenes = 0;
+    for (int i = 0; i < 10; ++i) frame();
+    assert(scenes == 0);
+    ImVec2 p;
+    assert(Menu::Circos::variantPoint(tra, p));
+    io.AddMousePosEvent(p.x, p.y); frame(); frame();
+    assert(circos.hovered == tra);
+    io.AddMouseButtonEvent(0, true); frame();
+    scenes = 0;
+    io.AddMouseButtonEvent(0, false); frame();
+    assert(circos.selected == tra && plot.variantTracks[0].blockStart + plot.mouseOverTileIndex == 5);
+    for (int i = 0; i < 3; ++i) frame();
+    const int settle = scenes;
+    assert(settle >= 1 && settle <= 3);
+    for (int i = 0; i < 30; ++i) frame();
+    assert(scenes == settle);  // idle: no scene redrawn on every frame
+
+    // The table's Expr filter: only the variants that pass are drawn, the rest of the file read
+    // for the plot although the table had read only its first rows
+    auto* window = ImGui::FindWindowByName("Variants");
+    assert(window);
+    frame(window->GetID("##vcf_expr"));
+    io.AddInputCharactersUTF8("filter == PASS");
+    frame();
+    io.AddKeyEvent(ImGuiKey_Enter, true); frame();
+    io.AddKeyEvent(ImGuiKey_Enter, false);
+    for (int i = 0; i < 400 && !(circos.filtered && circos.filterComplete); ++i) frame();
+    frame();
+    assert(circos.filtered && circos.filterComplete);
+    assert(plot.variantTracks[0].multiLabels.size() == 301);
+    assert(circos.passCount == 151 && circos.drawnVariants == 151);
+    assert(circos.passKindCounts[Menu::Circos::Snv] == 150 && circos.passKindCounts[Menu::Circos::Bnd] == 1);
+    int lowQual = -1;
+    for (int i = 0; i < (int)circos.variants.size(); ++i) if (circos.variants[i].id == "s2") lowQual = i;
+    assert(lowQual >= 0 && !Menu::Circos::variantPoint(lowQual, p) && Menu::Circos::variantPoint(tra, p));
+    // Clusters follow the filter: at 1 kb the PASS SNVs, 2 kb apart, are clusters of their own
+    circos.clusters = true;
+    circos.clusterKb = 1;
+    frame(); frame();
+    const size_t clustersFiltered = Menu::Circos::segments().size();
+    assert(clustersFiltered == 151);  // 150 SNVs and the TRA's end on chr2 (its start joins s5's cluster)
+    circos.clusters = false;
+    // The text filter too: one variant
+    frame(window->GetID("##vcf_expr"));
+    io.AddKeyEvent(ImGuiMod_Ctrl, true); io.AddKeyEvent(ImGuiKey_A, true); frame();
+    io.AddKeyEvent(ImGuiKey_A, false); io.AddKeyEvent(ImGuiMod_Ctrl, false);
+    io.AddKeyEvent(ImGuiKey_Backspace, true); frame();
+    io.AddKeyEvent(ImGuiKey_Backspace, false);
+    io.AddKeyEvent(ImGuiKey_Enter, true); frame();
+    io.AddKeyEvent(ImGuiKey_Enter, false); frame(); frame();
+    assert(!circos.filtered && circos.drawnVariants == 301);
+    frame(window->GetID("##label_filter"));
+    io.AddInputCharactersUTF8("tra1");
+    frame();
+    io.AddKeyEvent(ImGuiKey_Enter, true); frame();
+    io.AddKeyEvent(ImGuiKey_Enter, false); frame(); frame();
+    assert(circos.filtered && circos.passCount == 1 && circos.drawnVariants == 1);
+
+    plot.circosOpen = false;
+    frame();
+    Menu::Circos::reset();
+    ImGui::DestroyContext();
+    std::filesystem::remove(path);
+    std::cout << "Circos plot: translocation visit settles, table filters passed\n";
+}
+
 int main() {
     testCircosPlot();
+    testCircosTraVisitAndTableFilter();
     testOnlineCatalogueAndValidation();
     testOnlineReferenceSwitch();
     testThemeCommandSelection();

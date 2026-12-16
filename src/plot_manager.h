@@ -684,6 +684,11 @@ namespace Manager {
         // regions and their scroll, and highlighting the read; see alignmentJumpViews
         void jumpToAlignment(int regionIdx, const std::string &chrom, long long pos, int refLen, const std::string &qname);
         std::string flushLog();
+        // One frame's redraw bookkeeping for the main loops: runs ui (the ImGui pass) with redraw
+        // cleared, and returns whether the scene is to be drawn this frame, because it was asked
+        // for before the frame or by the UI. uiRedraw is what the UI asked for, which the loop sets
+        // redraw back to after drawing, for one more frame.
+        bool uiFrame(const std::function<void()>& ui, bool& uiRedraw);
         // Build UI and finish any lazy file reads before drawing to the GPU framebuffer.
         void prepareImGui(bool& pending_settings_close, void (*background)() = nullptr, void (*input)() = nullptr);
         // Existing overlay, reusable above a locally or remotely rendered frame.

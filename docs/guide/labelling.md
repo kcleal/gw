@@ -133,6 +133,12 @@ colours. A legend in the corner gives the number of each kind.
 The variant shown in the alignment view, or selected in the Variant list, is highlighted with a
 small dot (a mark) or circles at both ends (a chord).
 
+The plot follows the Variants panel's filters: with a **Filter** or **Expr** filter applied, only
+the variants that pass it are drawn, and the count at the top right reads, for example,
+"1,204 of 5,000 variants, filtered". While the plot is open, GW reads the rest of the file for
+the filter a slice at a time, and the plot fills in as matches are found. Clusters are formed
+from the variants that pass.
+
 The plot reads the variant file again by itself, a slice at a time, so GW stays responsive while
 a large file is drawn; the count at the top right shows progress. Before drawing more than 100,000
 variants GW asks whether to go on: **Draw all**, **First 100,000** or **Cancel**. Use

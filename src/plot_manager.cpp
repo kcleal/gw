@@ -2291,11 +2291,11 @@ namespace Manager {
                 autoSaveTimer = std::chrono::high_resolution_clock::now();
             }
 
-            bool sceneRedraw = redraw;
-            uiWakeAt = 0;
-            prepareImGui(pending_settings_close);
-            sceneRedraw = sceneRedraw || redraw;
-            const bool uiRedraw = redraw;
+            bool uiRedraw = false;
+            const bool sceneRedraw = uiFrame([&]() {
+                uiWakeAt = 0;
+                prepareImGui(pending_settings_close);
+            }, uiRedraw);
             if (sceneRedraw) {
                 if (mode == Show::SINGLE) {
                     drawScreen();
@@ -2539,11 +2539,8 @@ namespace Manager {
 
             // Complete variant-list/detail reads before touching the WebGL backbuffer.
             // Asyncify can return control to the browser while those reads are pending.
-            bool sceneRedraw = p->redraw;
-            p->redraw = false;
-            p->prepareImGui(s.pending_settings_close);
-            sceneRedraw = sceneRedraw || p->redraw;
-            const bool uiRedraw = p->redraw;
+            bool uiRedraw = false;
+            const bool sceneRedraw = p->uiFrame([&]() { p->prepareImGui(s.pending_settings_close); }, uiRedraw);
             if (sceneRedraw) {
                 if (p->mode == Show::SINGLE) {
                     p->drawScreen();
@@ -3686,6 +3683,17 @@ namespace Manager {
         ctx.mouseX = xPos_fb;
         if (insGaps.empty() || mode != Manager::SINGLE) ctx.gapX = nullptr;
         else ctx.gapX = [this](float x, int r) { return gapLinearToScreen(x, r); };
+    }
+
+    bool GwPlot::uiFrame(const std::function<void()>& ui, bool& uiRedraw) {
+        const bool asked = redraw;
+        // Cleared first, so uiRedraw is only what the UI asks for in this frame. Left set (as for a
+        // while on the desktop), the scene was drawn again on every frame after any redraw, which
+        // showed as a hang where drawing is slow: two regions of a deep BAM, after a translocation
+        redraw = false;
+        ui();
+        uiRedraw = redraw;
+        return asked || redraw;
     }
 
     void GwPlot::prepareImGui(bool& pending_settings_close, void (*background)(), void (*input)()) {

@@ -3,6 +3,7 @@
 // Extracted from menu.cpp with no functional changes.
 
 #include <algorithm>
+#include <chrono>
 #include <cctype>
 #include <cfloat>
 #include <cstring>
@@ -945,6 +946,29 @@ static bool showVariantRow(Manager::GwPlot* plot, HGW::GwVariantTrack& vt, int i
     return shown;
 }
 
+// The filter results the table publishes for the Circos plot, by track
+static std::unordered_map<std::string, VariantTableFilter> tableFilters;
+
+const VariantTableFilter& variantTableFilter(const std::string& trackKey) {
+    static const VariantTableFilter none;
+    auto it = tableFilters.find(trackKey);
+    return it == tableFilters.end() ? none : it->second;
+}
+
+static void publishTableFilter(const std::string& trackKey, bool active, bool complete, const std::vector<int>& rows) {
+    VariantTableFilter& f = tableFilters[trackKey];
+    if (!active) {
+        if (f.active) { f.active = false; f.complete = true; f.rows.clear(); ++f.version; }
+        return;
+    }
+    if (!f.active || f.complete != complete || f.rows != rows) {
+        f.active = true;
+        f.complete = complete;
+        f.rows = rows;
+        ++f.version;
+    }
+}
+
 // Row the table selects on its next frame, after another view (the Circos plot) showed it
 static std::string pendingRowTrack;
 static int pendingRow = -1;
@@ -1286,6 +1310,18 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
 
             ImGui::Separator();
 
+            // The Circos plot draws the rows that pass the filters: while it is open, the rest of
+            // the file is read for it, a time slice per frame
+            const bool filterActive = !trimmedFilter.empty() || (!exprFilter.empty() && isVcfTrack);
+            if (plot->circosOpen && filterActive && hasMoreVariants()) {
+                const auto t0 = std::chrono::steady_clock::now();
+                while (hasMoreVariants() &&
+                       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() < 8.0)
+                    vt.iterateToIndex((int)vt.multiLabels.size() + 256);
+                plot->requestUiWake(ImGui::GetTime());
+            }
+            if (!filterActive) publishTableFilter(trackKey, false, true, {});
+
             // Build visible-row list from committed filter only
             std::vector<int> visibleRows;
             Utils::Region filterRegion;
@@ -1311,6 +1347,30 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
                 }
                 if (keep) visibleRows.push_back(i);
             }
+
+            // Expression filter, applied up front so the list can be clipped to the visible rows, and
+            // also while the list is out of sight (the Circos plot follows it)
+            const size_t preExprCount = visibleRows.size();
+            size_t exprUnknown = 0;
+            if (!exprFilter.empty() && isVcfTrack) {
+                // Label clauses follow labelling at once; the rest is read from the file once
+                std::string vcfExpr;
+                std::vector<std::pair<bool, std::string>> labelClauses;
+                splitLabelClauses(exprFilter, vcfExpr, labelClauses);
+                ExprFilterState& st = exprStateByTrack[trackKey];
+                if (!vcfExpr.empty()) {
+                    exprUnknown = updateExprFilter(st, vt, labels, visibleRows, vcfExpr, selectedSampleIdx);
+                    if (exprUnknown > 0) plot->requestUiWake(ImGui::GetTime());  // carry on next frame
+                }
+                size_t kept = 0;
+                for (int i : visibleRows)
+                    if ((vcfExpr.empty() || st.pass[(size_t)i] == 1) && labelClausesPass(labelClauses, labels[(size_t)i].current()))
+                        visibleRows[kept++] = i;
+                visibleRows.resize(kept);
+            } else if (exprStateByTrack.count(trackKey)) {
+                exprStateByTrack.erase(trackKey);
+            }
+            if (filterActive) publishTableFilter(trackKey, true, !hasMoreVariants() && exprUnknown == 0, visibleRows);
 
             // --- Section 1: Master List (top pane, resizable) ---
             // Per-track persisted fraction of the remaining vertical space used by the master list.
@@ -1507,27 +1567,6 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
 
                     ImDrawList* drawList = ImGui::GetWindowDrawList();
 
-                    // Expression filter is applied up front so the list can be clipped to the visible rows
-                    const size_t preExprCount = visibleRows.size();
-                    size_t exprUnknown = 0;
-                    if (!exprFilter.empty() && isVcfTrack) {
-                        // Label clauses follow labelling at once; the rest is read from the file once
-                        std::string vcfExpr;
-                        std::vector<std::pair<bool, std::string>> labelClauses;
-                        splitLabelClauses(exprFilter, vcfExpr, labelClauses);
-                        ExprFilterState& st = exprStateByTrack[trackKey];
-                        if (!vcfExpr.empty()) {
-                            exprUnknown = updateExprFilter(st, vt, labels, visibleRows, vcfExpr, selectedSampleIdx);
-                            if (exprUnknown > 0) plot->requestUiWake(ImGui::GetTime());  // carry on next frame
-                        }
-                        size_t kept = 0;
-                        for (int i : visibleRows)
-                            if ((vcfExpr.empty() || st.pass[(size_t)i] == 1) && labelClausesPass(labelClauses, labels[(size_t)i].current()))
-                                visibleRows[kept++] = i;
-                        visibleRows.resize(kept);
-                    } else if (exprStateByTrack.count(trackKey)) {
-                        exprStateByTrack.erase(trackKey);
-                    }
 
                     // Only rows in view are submitted; the selected row is always included so it can be scrolled to
                     ImGuiListClipper clipper;
