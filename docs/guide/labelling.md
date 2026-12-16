@@ -92,6 +92,51 @@ static tile, for example to page through variants with the mouse wheel.
 
 Folders of pre-made images (`-i`) are always shown as tiles.
 
+### The whole file at once: the Circos plot
+
+![The Circos plot of a structural variant file]({{ site.baseurl }}/assets/images/v2/circos.png){: width="520" }
+
+The ring icon at the right of the **Variant List** header opens a Circos plot of the variant file:
+the whole genome as a circle, with every variant in its place. It opens docked below the
+Variants panel; press `D` in its title bar to float it as a window of its own, which you can move
+and make as large as you like.
+
+From the outside in, the plot shows:
+
+- **Chromosome names and ticks.** Tick labels appear once the plot is large or zoomed in
+- **The ideogram.** Cytobands are drawn when an ideogram is loaded (see
+  [Ideograms]({{ site.baseurl }}/guide/tracks.html#ideograms)), otherwise a plain segment per
+  chromosome
+- **Coverage** (off by default). Tick **Coverage** to sample read depth from the open alignment
+  files. GW reads a short window at the middle of each of about 720 bins through the index, so it
+  is quick even for whole genomes, and fills in the ring while you carry on
+- **Variant rings.** One ring each for structural variants, small indels and SNVs. Each
+  variant is a short mark at its position, as wide as the variant when there is room
+- **Chords.** A structural variant with two breakpoints is a curve between them: translocations
+  and breakends (`BND`, or an SV whose `CHR2` names another chromosome) join two chromosomes, and
+  deletions, duplications and inversions large enough to show join their start and `END`
+
+Colours follow the theme's colours for read pairs: deletions, duplications, inversions,
+insertions and translocations as in the alignment view, with small indels and SNVs in two quieter
+colours. A legend in the corner gives the number of each kind.
+
+| To... | Do this |
+|-------|---------|
+| See a variant's ID, type, position and length | Hover over its mark or chord |
+| Visit a variant | Click its mark or chord. GW shows it as a row click in the Variant list does, and selects its row |
+| Zoom | Scroll the mouse wheel over the plot, which zooms about the pointer |
+| Pan | Drag the plot |
+| Return to the whole circle | **Reset view** |
+| Choose the chromosomes drawn | **Chromosomes**: tick them one by one, or pick **All**, **Main** (1-22, X and Y), **Autosomes**, **With variants** or **None** |
+
+The variant shown in the alignment view, or selected in the Variant list, is highlighted with a
+small dot (a mark) or circles at both ends (a chord).
+
+The plot reads the variant file again by itself, a slice at a time, so GW stays responsive while
+a large file is drawn; the count at the top right shows progress. Before drawing more than 100,000
+variants GW asks whether to go on: **Draw all**, **First 100,000** or **Cancel**. Use
+`--vcf-filter` to draw a subset.
+
 ### Choosing which variants to review
 
 `--vcf-filter` shows only the records of the `-v` file that match `FIELD OP VALUE`. Fields are

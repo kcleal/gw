@@ -3853,6 +3853,7 @@ namespace Manager {
         Menu::drawImGuiTrackPopup(this);
         Menu::drawImGuiSeqPopup(this);
         Menu::drawImGuiLabelTableDialog(this, redraw);
+        Menu::drawImGuiCircos(this, redraw);
         Menu::drawImGuiVariantNav(this, redraw);
         const float wantBarSpace = (showUIOverlay && commandBarVisible) ? topMenuSpace : 0;
         if (drawingWidth() != lastDrawingWidth || wantBarSpace != commandBarSpace) {

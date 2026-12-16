@@ -131,6 +131,10 @@ namespace Manager {
         bool toolsCollapsed{false};
         bool labelTableCollapsed{false};
         float labelTableWidth{260.0f}; // logical pixels; dock width, resized from the left edge
+        // Circos plot of the current variant file, opened from the Variants table (imgui_circos.cpp)
+        bool circosOpen{false};
+        bool circosDocked{true};
+        bool circosCollapsed{false};
         int lastDrawingWidth{0};
         std::string cachedTileLayout;
         // Info popups (Read info, coverage, Track info, Sequence, Amino acids). Docked, each kind
@@ -159,12 +163,13 @@ namespace Manager {
         }
         // Docks or floats Tools, Variants and every kind of info popup ('dock_windows' in .gw.ini)
         void setAllDocked(bool docked) {
-            toolsDocked = labelTableDocked = docked;
+            toolsDocked = labelTableDocked = circosDocked = docked;
             for (bool& d : popupDocked) d = docked;
         }
         bool rightDockOpen() const {
             return showUIOverlay && !drawToBackWindow &&
                    ((labelTableDialogOpen && labelTableDocked) || (commandDialogOpen && toolsDocked) ||
+                    (circosOpen && circosDocked && !variantTracks.empty()) ||
                     dockedPopupsOpen());
         }
         int drawingWidth() const {

@@ -762,6 +762,38 @@ static void drawVariantFileInfoWindow(Manager::GwPlot* plot, HGW::GwVariantTrack
     ImGui::End();
 }
 
+// What clicking a row of the variant list does: show variant i as its tile, or in the alignment
+// view when the grid is 1 x 1. False when the alignment view could not show it.
+static bool showVariantRow(Manager::GwPlot* plot, HGW::GwVariantTrack& vt, int i) {
+    bool shown = true;
+    if (plot->singleTileIsLive()) {
+        shown = plot->openVariantInAlignmentView(i);
+    } else {
+        plot->mode = Manager::Show::TILED;
+        int tilesPerPage = plot->opts.number.x * plot->opts.number.y;
+        vt.blockStart = (i / tilesPerPage) * tilesPerPage;
+        plot->mouseOverTileIndex = i - vt.blockStart;
+    }
+    plot->redraw = true;
+    plot->processed = false;
+    return shown;
+}
+
+// Row the table selects on its next frame, after another view (the Circos plot) showed it
+static std::string pendingRowTrack;
+static int pendingRow = -1;
+
+void visitVariantRow(Manager::GwPlot* plot, int index) {
+    if (plot->variantTracks.empty()) return;
+    if (plot->variantFileSelection < 0 || plot->variantFileSelection >= (int)plot->variantTracks.size())
+        plot->variantFileSelection = 0;
+    auto& vt = plot->variantTracks[plot->variantFileSelection];
+    if (index < 0 || index >= (int)vt.multiLabels.size()) return;
+    if (!showVariantRow(plot, vt, index)) return;
+    pendingRowTrack = vt.fileName.empty() ? vt.path : vt.fileName;
+    pendingRow = index;
+}
+
 void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
         if (!plot->labelTableDialogOpen) return;
         // Label file chosen in the browser last frame: handled here, before anything below
@@ -864,6 +896,15 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
         if (selectedRow < 0 || selectedRow >= labelCount) {
             selectedRow = std::min(std::max(vt.blockStart, 0), labelCount - 1);
         }
+        const bool visitedElsewhere = pendingRow >= 0 && pendingRowTrack == trackKey && pendingRow < labelCount;
+        if (visitedElsewhere) {
+            selectedRow = pendingRow;
+            if (plot->mode == Manager::Show::SINGLE) {
+                alignmentViewTrack = trackKey;
+                alignmentViewRow = pendingRow;
+            }
+        }
+        pendingRow = -1;
 
         int& selectedSampleIdx = sampleByTrack[trackKey];
         std::string& filterPending  = filterPendingByTrack[trackKey];
@@ -878,6 +919,7 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
         int& tileMarkerIndex        = tileMarkerIndexByTrack[trackKey];
         int& lastSyncedTile         = lastSyncedTileByTrack[trackKey];
         int& lastSyncedBlock        = lastSyncedBlockByTrack[trackKey];
+        if (visitedElsewhere) tileMarkerIndex = plot->mouseOverTileIndex;
 
         // Sync when the tile selection or page changes externally
         // (right-click on tile, or LEFT/RIGHT arrow page flips)
@@ -1116,14 +1158,50 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
             bool& detailsCollapsed = detailsCollapsedByTrack[trackKey];
             ImGui::SetNextItemAllowOverlap();
             bool listOpen = Themes::UI::collapsingHeader("Variant List", ImGuiTreeNodeFlags_DefaultOpen);
+            // Circos icon: opens the Circos plot of this file (imgui_circos.cpp)
+            float circosIconX = 0;
+            {
+                const float side = ImGui::GetFrameHeight();
+                ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - side * 4 - 6);
+                const ImVec2 p0 = ImGui::GetCursorScreenPos();
+                circosIconX = p0.x;
+                if (vt.type != HGW::TrackType::IMAGES &&
+                    ImGui::InvisibleButton("##circos_btn", ImVec2(side, side))) {
+                    plot->circosOpen = !plot->circosOpen;
+                    redraw = true;
+                }
+                if (vt.type == HGW::TrackType::IMAGES) ImGui::Dummy(ImVec2(side, side));
+                Circos::state().buttonMin = p0;
+                Circos::state().buttonMax = ImVec2(p0.x + side, p0.y + side);
+                const bool hov = ImGui::IsItemHovered() && vt.type != HGW::TrackType::IMAGES;
+                ImDrawList* dl = ImGui::GetWindowDrawList();
+                if (hov || plot->circosOpen)
+                    dl->AddRectFilled(p0, ImVec2(p0.x + side, p0.y + side),
+                                      ImGui::GetColorU32(plot->circosOpen ? ImGuiCol_ButtonActive : ImGuiCol_ButtonHovered),
+                                      ImGui::GetStyle().FrameRounding);
+                if (hov) ImGui::SetTooltip(plot->circosOpen ? "Close the Circos plot" : "Circos plot of this file");
+                if (vt.type != HGW::TrackType::IMAGES) {
+                    // A ring with two chords
+                    const ImU32 col = ImGui::GetColorU32(ImGuiCol_Text, hov ? 1.0f : 0.8f);
+                    const float t = iconStrokeThickness(plot->monitorScale);
+                    const ImVec2 c(p0.x + side * 0.5f, p0.y + side * 0.5f);
+                    const float r = side * 0.3f;
+                    dl->AddCircle(c, r, col, 20, t);
+                    auto at = [&](float deg) {
+                        const float a = deg * 3.14159265f / 180.0f;
+                        return ImVec2(c.x + std::cos(a) * r, c.y + std::sin(a) * r);
+                    };
+                    dl->AddBezierQuadratic(at(200), c, at(20), col, t, 10);
+                    dl->AddBezierQuadratic(at(250), ImVec2(c.x, c.y + r * 0.2f), at(320), col, t, 10);
+                }
+            }
+            ImGui::SetNextItemAllowOverlap();
             // Columns icon: which optional columns the list shows
             static bool showLabelColumn = true, showCommentColumn = false;
-            float columnsIconX = 0;
             {
                 const float side = ImGui::GetFrameHeight();
                 ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - side * 3 - 4);
                 const ImVec2 p0 = ImGui::GetCursorScreenPos();
-                columnsIconX = p0.x;
                 if (ImGui::InvisibleButton("##variant_columns_btn", ImVec2(side, side))) ImGui::OpenPopup("##variant_columns_menu");
                 const bool hov = ImGui::IsItemHovered();
                 ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -1186,7 +1264,7 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
                              iconStrokeThickness(plot->monitorScale));
                 if (ImGui::GetTime() < labelFileMessageUntil) {
                     const float w = ImGui::CalcTextSize(labelFileMessage.c_str()).x;
-                    dl->AddText(ImVec2(columnsIconX - w - ImGui::GetStyle().ItemSpacing.x, p0.y + ImGui::GetStyle().FramePadding.y),
+                    dl->AddText(ImVec2(circosIconX - w - ImGui::GetStyle().ItemSpacing.x, p0.y + ImGui::GetStyle().FramePadding.y),
                                 ImGui::GetColorU32(ImGuiCol_Text, 0.8f), labelFileMessage.c_str());
                 }
                 ImGui::SetNextWindowPos(ImVec2(p0.x + side, p0.y + side + 2), ImGuiCond_Appearing, ImVec2(1.0f, 0));
@@ -1366,18 +1444,8 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
                         if (ImGui::Selectable(location.c_str(), isSelected,
                                               ImGuiSelectableFlags_None)) {
                             selectedRow = i;
-                            if (plot->singleTileIsLive()) {
-                                // 1 x 1 grid: the row opens in the alignment view
-                                if (plot->openVariantInAlignmentView(i)) tileMarkerIndex = plot->mouseOverTileIndex;
-                            } else {
-                                plot->mode = Manager::Show::TILED;
-                                int tilesPerPage = plot->opts.number.x * plot->opts.number.y;
-                                vt.blockStart = (i / tilesPerPage) * tilesPerPage;
-                                plot->mouseOverTileIndex = i - vt.blockStart;
-                                tileMarkerIndex = plot->mouseOverTileIndex; // only update on click
-                            }
-                            plot->redraw = true;
-                            plot->processed = false;
+                            // 1 x 1 grid: the row opens in the alignment view
+                            if (showVariantRow(plot, vt, i)) tileMarkerIndex = plot->mouseOverTileIndex; // only update on click
                         }
 
                         // ---- Label text ----

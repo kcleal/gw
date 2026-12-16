@@ -1,0 +1,1383 @@
+// imgui_circos.cpp
+// Circos plot of the current variant file (see imgui_circos.h). Included by menu.cpp, after the
+// Variants table, so it shares the right-hand dock helpers (dockSlot, drawDockTitleButton).
+//
+// Rings, outside in: chromosome names and ticks, the ideogram (cytobands when loaded), optional
+// coverage sampled from the alignment files, then a ring per group of one-locus variants (SVs,
+// small indels, SNVs). Two-locus SVs are translucent Bezier chords inside the rings.
+//
+// The variant file is read again by the plot itself, a slice per frame, so the window stays
+// responsive and the Variants table keeps its own lazy loading. Coverage is sampled the same way.
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <unordered_set>
+
+#include "imgui_circos.h"
+#include "menu.h"
+#include "plot_manager.h"
+#include "hts_funcs.h"
+#include "ui_style.h"
+
+#include "htslib/faidx.h"
+#include "htslib/sam.h"
+#include "htslib/vcf.h"
+
+#include "imgui.h"
+#include "imgui_internal.h"
+
+namespace Menu {
+namespace Circos {
+
+static constexpr double kPi = 3.14159265358979323846;
+static constexpr double kTau = 2.0 * kPi;
+
+const char* kindName(int kind) {
+    static const char* names[KindCount] = {"DEL", "DUP", "INV", "INS", "BND", "Indel", "SNV", "Other"};
+    return kind >= 0 && kind < KindCount ? names[kind] : "Other";
+}
+
+int classify(const std::string& vartype, bool otherChrom) {
+    if (otherChrom) return Bnd;
+    std::string t = vartype;
+    for (auto& c : t) c = (char)std::toupper((unsigned char)c);
+    auto has = [&](const char* s) { return t.find(s) != std::string::npos; };
+    if (t == "SNP" || t == "SNV" || t == "MNP" || t == "MNV") return Snv;
+    if (t == "INDEL" || t == "OVERLAP") return Indel;
+    if (has("BND") || has("TRA") || has("CTX") || has("TRANSLOC")) return Bnd;
+    if (has("DEL") || has("LOSS")) return Del;
+    if (has("DUP") || has("GAIN") || has("CNV")) return Dup;
+    if (has("INV")) return Inv;
+    if (has("INS") || has("MEI") || has("ALU") || has("LINE") || has("SVA")) return Ins;
+    return Other;
+}
+
+bool parseBreakend(const std::string& alt, std::string& chrom, int64_t& pos) {
+    size_t a = alt.find_first_of("[]");
+    if (a == std::string::npos) return false;
+    size_t b = alt.find_first_of("[]", a + 1);
+    if (b == std::string::npos || b <= a + 1) return false;
+    std::string locus = alt.substr(a + 1, b - a - 1);
+    size_t colon = locus.rfind(':');
+    if (colon == std::string::npos || colon == 0) return false;
+    try {
+        long long p = std::stoll(locus.substr(colon + 1));
+        chrom = locus.substr(0, colon);
+        pos = std::max(0LL, p - 1);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+State& state() {
+    static State s;
+    return s;
+}
+
+// -----------------------------------------------------------------------------
+// Reading the variant file
+// -----------------------------------------------------------------------------
+
+static std::unordered_set<std::string> seenBreakendPairs;
+static bool autoSelectChecked = false;
+
+// chr1..chr22, X, Y (and W, Z): the chromosomes shown at first
+static bool isMainChrom(const std::string& name, bool autosomeOnly = false) {
+    std::string n = name;
+    if (n.size() > 3 && (n.compare(0, 3, "chr") == 0 || n.compare(0, 3, "Chr") == 0 || n.compare(0, 3, "CHR") == 0))
+        n = n.substr(3);
+    if (n.empty() || n.size() > 3) return false;
+    if (std::all_of(n.begin(), n.end(), [](char c) { return std::isdigit((unsigned char)c); }))
+        return n[0] != '0';
+    if (autosomeOnly) return false;
+    return n == "X" || n == "Y" || n == "W" || n == "Z";
+}
+
+static int addChrom(const std::string& name, int64_t length, bool fromData) {
+    State& s = state();
+    auto it = s.chromIndex.find(name);
+    if (it != s.chromIndex.end()) {
+        Chrom& c = s.chroms[it->second];
+        if (c.length <= 0) c.length = length;
+        return it->second;
+    }
+    Chrom c;
+    c.name = name;
+    c.length = length;
+    c.fromData = fromData;
+    c.shown = isMainChrom(name);
+    s.chroms.push_back(c);
+    s.chromIndex[name] = (int)s.chroms.size() - 1;
+    return (int)s.chroms.size() - 1;
+}
+
+// Index of a chromosome named in the variant file; "1" and "chr1" are taken as the same
+static int resolveChrom(const std::string& name) {
+    State& s = state();
+    auto it = s.chromIndex.find(name);
+    if (it != s.chromIndex.end()) return it->second;
+    if (name.size() > 3 && name.compare(0, 3, "chr") == 0) {
+        it = s.chromIndex.find(name.substr(3));
+        if (it != s.chromIndex.end()) return it->second;
+    } else {
+        it = s.chromIndex.find("chr" + name);
+        if (it != s.chromIndex.end()) return it->second;
+    }
+    const int i = addChrom(name, 0, true);
+    if (!std::any_of(s.chroms.begin(), s.chroms.end(), [](const Chrom& c) { return c.shown; }))
+        s.chroms[i].shown = true;
+    return i;
+}
+
+static std::string locusKey(const std::string& chrom, int64_t pos, const std::string& id) {
+    return chrom + ":" + std::to_string(pos) + ":" + id;
+}
+
+static void addVariant(const std::string& chromName, int64_t pos, std::string chrom2Name, int64_t end,
+                       const std::string& id, const std::string& vartype, int ordinal) {
+    State& s = state();
+    if (chrom2Name.empty()) chrom2Name = chromName;
+    Variant v;
+    v.chrom = resolveChrom(chromName);
+    v.chrom2 = chrom2Name == chromName ? v.chrom : resolveChrom(chrom2Name);
+    v.pos = std::max<int64_t>(0, pos);
+    v.end = std::max<int64_t>(0, end);
+    v.kind = (uint8_t)classify(vartype, v.chrom2 != v.chrom);
+    v.ordinal = ordinal;
+    v.id = id;
+    v.vartype = vartype;
+    if (v.kind == Bnd && v.chrom2 >= 0) {
+        // Both records of a breakend pair describe one junction: draw it once
+        std::string a = std::to_string(v.chrom) + ":" + std::to_string(v.pos / 10);
+        std::string b = std::to_string(v.chrom2) + ":" + std::to_string(v.end / 10);
+        std::string key = a < b ? a + "|" + b : b + "|" + a;
+        if (!seenBreakendPairs.insert(key).second) return;
+    }
+    for (int c : {v.chrom, v.chrom2}) {
+        Chrom& ch = s.chroms[c];
+        const int64_t p = c == v.chrom ? std::max(v.pos, v.chrom2 == v.chrom ? v.end : v.pos) : v.end;  // furthest locus
+        if (ch.fromData && p + 1 > ch.length) ch.length = p + 1;
+        ++ch.variants;
+        if (v.chrom == v.chrom2) break;
+    }
+    ++s.kindCounts[v.kind];
+    s.byLocus.emplace(locusKey(chromName, pos, id), (int)s.variants.size());
+    s.variants.push_back(std::move(v));
+}
+
+void reset() {
+    State& s = state();
+    s.source.clear();
+    s.chroms.clear();
+    s.chromIndex.clear();
+    s.variants.clear();
+    s.byLocus.clear();
+    std::fill(std::begin(s.kindCounts), std::end(s.kindCounts), 0);
+    s.scanning = s.scanDone = s.guardPending = s.guardAccepted = s.truncated = false;
+    s.vcf.reset();
+    s.track.reset();
+    s.zoom = 1;
+    s.pan = ImVec2(0, 0);
+    s.hovered = s.selected = -1;
+    seenBreakendPairs.clear();
+    autoSelectChecked = false;
+}
+
+static int scanOrdinal = 0;
+
+// What the plot is drawn from: the variant file, with the reference giving the chromosomes
+static std::string sourceKey(Manager::GwPlot* plot, const HGW::GwVariantTrack& vt) {
+    return vt.path + "\n" + plot->reference;
+}
+
+static void startScan(Manager::GwPlot* plot, HGW::GwVariantTrack& vt) {
+    reset();
+    State& s = state();
+    s.source = sourceKey(plot, vt);
+    scanOrdinal = 0;
+    // Chromosomes in reference order, then those the variant file adds
+    if (plot->fai) {
+        for (int i = 0; i < faidx_nseq(plot->fai); ++i) {
+            const char* name = faidx_iseq(plot->fai, i);
+            addChrom(name, faidx_seq_len(plot->fai, name), false);
+        }
+    } else if (!plot->headers.empty() && plot->headers[0]) {
+        sam_hdr_t* hdr = plot->headers[0];
+        for (int tid = 0; tid < sam_hdr_nref(hdr); ++tid)
+            addChrom(sam_hdr_tid2name(hdr, tid), sam_hdr_tid2len(hdr, tid), false);
+    }
+    const bool fromStdin = vt.path == "-" || vt.path.empty();
+    try {
+        if (vt.type == HGW::TrackType::VCF && !fromStdin) {
+            auto reader = std::make_shared<HGW::VCFfile>();
+            reader->cacheStdin = false;
+            reader->label_to_parse = plot->opts.parse_label.c_str();
+            reader->filters = plot->opts.vcf_filters;
+            reader->open(vt.path);
+            if (reader->hdr) {
+                for (int i = 0; i < reader->hdr->n[BCF_DT_CTG]; ++i) {
+                    const char* name = reader->hdr->id[BCF_DT_CTG][i].key;
+                    const int64_t len = reader->hdr->id[BCF_DT_CTG][i].val ? (int64_t)reader->hdr->id[BCF_DT_CTG][i].val->info[0] : 0;
+                    if (s.chromIndex.count(name)) continue;
+                    // A contig the reference spells with or without "chr" is the same one
+                    std::string n(name);
+                    const bool alias = n.size() > 3 && n.compare(0, 3, "chr") == 0 ? s.chromIndex.count(n.substr(3)) > 0
+                                                                                   : s.chromIndex.count("chr" + n) > 0;
+                    if (!alias) addChrom(n, len, len <= 0);
+                }
+            }
+            s.vcf = reader;
+        } else if (vt.type == HGW::TrackType::GW_TRACK && !fromStdin) {
+            auto reader = std::make_shared<HGW::GwTrack>();
+            reader->track_label_parser_rules = vt.variantTrack.track_label_parser_rules;
+            reader->open(vt.path, false);
+            reader->fetch(nullptr);
+            s.track = reader;
+        }
+    } catch (...) {
+        s.vcf.reset();
+        s.track.reset();
+    }
+    if (!s.vcf && !s.track && vt.type != HGW::TrackType::IMAGES) {
+        // Read from stdin (or could not reopen): draw what the Variants table has loaded
+        for (size_t i = 0; i < vt.multiLabels.size(); ++i) {
+            const auto& lbl = vt.multiLabels[i];
+            std::string chrom2 = lbl.chrom;
+            int64_t end = lbl.pos;
+            if (i < vt.multiRegions.size() && !vt.multiRegions[i].empty()) {
+                const auto& regs = vt.multiRegions[i];
+                const auto& last = regs.back();
+                chrom2 = last.chrom;
+                if (!last.markers.empty()) end = regs.size() > 1 ? last.markers[0].first : last.markers[0].second;
+            }
+            addVariant(lbl.chrom, lbl.pos, chrom2, end, lbl.variantId, lbl.vartype, (int)i);
+        }
+        s.scanDone = true;
+    } else {
+        s.scanning = vt.type != HGW::TrackType::IMAGES;
+        s.scanDone = !s.scanning;
+    }
+    // Nothing matches the main chromosomes (another organism, scaffolds): show the largest
+    if (!std::any_of(s.chroms.begin(), s.chroms.end(), [](const Chrom& c) { return c.shown; })) {
+        std::vector<int> order(s.chroms.size());
+        for (size_t i = 0; i < order.size(); ++i) order[i] = (int)i;
+        std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return s.chroms[a].length > s.chroms[b].length; });
+        for (size_t i = 0; i < order.size() && i < 40; ++i) s.chroms[order[i]].shown = true;
+    }
+}
+
+// Reads records for up to `budgetMs`; stops at guardLimit until the user agrees to go on
+static void scanSlice(double budgetMs) {
+    State& s = state();
+    if (!s.scanning || s.guardPending) return;
+    const auto t0 = std::chrono::steady_clock::now();
+    int n = 0;
+    while (true) {
+        if ((++n & 127) == 0) {
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            if (ms > budgetMs) break;
+        }
+        if (s.vcf) {
+            HGW::VCFfile& r = *s.vcf;
+            r.next();
+            if (r.done) { s.scanning = false; s.scanDone = true; break; }
+            std::string chrom2 = r.chrom2;
+            int64_t end = r.stop;
+            std::string vartype = r.vartype;
+            const bool breakend = vartype == "BND" || (bcf_get_variant_types(r.v) & VCF_BND);
+            if (breakend) {
+                bcf_unpack(r.v, BCF_UN_STR);
+                std::string partner;
+                int64_t ppos = 0;
+                if (r.v->n_allele > 1 && parseBreakend(r.v->d.allele[1], partner, ppos)) {
+                    chrom2 = partner;
+                    end = ppos;
+                } else {
+                    chrom2 = r.chrom;
+                    end = r.start;
+                }
+                if (vartype != "BND" && classify(vartype, false) == Other) vartype = "BND";
+            }
+            addVariant(r.chrom, r.start, chrom2, end, r.rid, vartype, scanOrdinal++);
+        } else if (s.track) {
+            HGW::GwTrack& r = *s.track;
+            r.next();
+            if (r.done) { s.scanning = false; s.scanDone = true; break; }
+            addVariant(r.chrom, r.start, r.chrom2.empty() ? r.chrom : r.chrom2, r.stop, r.rid, r.vartype, scanOrdinal++);
+        } else {
+            s.scanning = false;
+            s.scanDone = true;
+            break;
+        }
+        if (!s.guardAccepted && (int)s.variants.size() > guardLimit) {
+            s.guardPending = true;
+            break;
+        }
+    }
+    if (s.scanDone) {
+        s.vcf.reset();
+        s.track.reset();
+    }
+}
+
+// Keeps the first `count` variants (the guard's "First 100,000")
+static void truncateVariants(size_t count) {
+    State& s = state();
+    while (s.variants.size() > count) {
+        const Variant& v = s.variants.back();
+        --s.kindCounts[v.kind];
+        --s.chroms[v.chrom].variants;
+        if (v.chrom2 != v.chrom) --s.chroms[v.chrom2].variants;
+        s.variants.pop_back();
+    }
+    s.byLocus.clear();
+    for (size_t i = 0; i < s.variants.size(); ++i) {
+        const Variant& v = s.variants[i];
+        // byLocus keys use the file's spelling; the chromosome list may spell it otherwise
+        s.byLocus.emplace(locusKey(s.chroms[v.chrom].name, v.pos, v.id), (int)i);
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Coverage ring: depth sampled from the alignment files at the middle of each bin
+// -----------------------------------------------------------------------------
+
+struct CoverageFile { htsFile* fp{nullptr}; sam_hdr_t* hdr{nullptr}; hts_idx_t* idx{nullptr}; };
+
+struct Coverage {
+    std::string key;
+    int64_t binSize{0};
+    std::vector<std::vector<float>> depth;  // per chromosome; NAN = not sampled yet
+    std::vector<CoverageFile> files;
+    size_t chrom{0}, bin{0};
+    bool done{false};
+    int sampled{0}, sampledAtScale{-1};
+    float scaleMax{1};
+
+    void close() {
+        for (auto& f : files) {
+            if (f.idx) hts_idx_destroy(f.idx);
+            if (f.hdr) sam_hdr_destroy(f.hdr);
+            if (f.fp) hts_close(f.fp);
+        }
+        files.clear();
+    }
+    ~Coverage() { close(); }
+};
+
+static Coverage coverage;
+
+static void prepareCoverage(Manager::GwPlot* plot) {
+    State& s = state();
+    int64_t total = 0;
+    std::string key;
+    for (const auto& p : plot->bam_paths) key += p + "\n";
+    for (const auto& c : s.chroms) if (c.shown) { total += c.length; key += c.name + ","; }
+    const int64_t binSize = std::max<int64_t>(1000, total / 720);
+    key += "|" + std::to_string(binSize) + "|" + s.source;
+    if (key == coverage.key) return;
+    coverage.close();
+    coverage.key = key;
+    coverage.binSize = binSize;
+    coverage.depth.assign(s.chroms.size(), {});
+    for (size_t i = 0; i < s.chroms.size(); ++i)
+        if (s.chroms[i].shown && s.chroms[i].length > 0)
+            coverage.depth[i].assign((size_t)((s.chroms[i].length + binSize - 1) / binSize), NAN);
+    coverage.chrom = coverage.bin = 0;
+    coverage.done = false;
+    coverage.sampled = 0;
+    coverage.sampledAtScale = -1;
+    for (const auto& path : plot->bam_paths) {
+        CoverageFile f;
+        f.fp = sam_open(path.c_str(), "r");
+        if (!f.fp) continue;
+        if (!plot->reference.empty()) hts_set_fai_filename(f.fp, plot->reference.c_str());
+        f.hdr = sam_hdr_read(f.fp);
+        f.idx = f.hdr ? sam_index_load(f.fp, path.c_str()) : nullptr;
+        if (!f.hdr || !f.idx) {
+            if (f.hdr) sam_hdr_destroy(f.hdr);
+            hts_close(f.fp);
+            continue;
+        }
+        coverage.files.push_back(f);
+    }
+    if (coverage.files.empty()) coverage.done = true;
+}
+
+static float sampleDepth(const std::string& chrom, int64_t start, int64_t end) {
+    float total = 0;
+    bam1_t* b = bam_init1();
+    for (auto& f : coverage.files) {
+        int tid = sam_hdr_name2tid(f.hdr, chrom.c_str());
+        if (tid < 0) {
+            const std::string alt = chrom.size() > 3 && chrom.compare(0, 3, "chr") == 0 ? chrom.substr(3) : "chr" + chrom;
+            tid = sam_hdr_name2tid(f.hdr, alt.c_str());
+        }
+        if (tid < 0) continue;
+        hts_itr_t* itr = sam_itr_queryi(f.idx, tid, start, end);
+        if (!itr) continue;
+        int64_t bases = 0;
+        int reads = 0;
+        while (sam_itr_next(f.fp, itr, b) >= 0 && reads < 4000) {
+            if (b->core.flag & (BAM_FUNMAP | BAM_FSECONDARY | BAM_FDUP | BAM_FQCFAIL)) continue;
+            const int64_t a0 = std::max<int64_t>(b->core.pos, start);
+            const int64_t a1 = std::min<int64_t>(bam_endpos(b), end);
+            if (a1 > a0) bases += a1 - a0;
+            ++reads;
+        }
+        hts_itr_destroy(itr);
+        total += (float)bases / (float)std::max<int64_t>(1, end - start);
+    }
+    bam_destroy1(b);
+    return total;
+}
+
+static void coverageSlice(double budgetMs) {
+    State& s = state();
+    if (coverage.done) return;
+    const auto t0 = std::chrono::steady_clock::now();
+    while (coverage.chrom < coverage.depth.size()) {
+        auto& bins = coverage.depth[coverage.chrom];
+        if (coverage.bin >= bins.size()) { ++coverage.chrom; coverage.bin = 0; continue; }
+        const int64_t mid = (int64_t)coverage.bin * coverage.binSize + coverage.binSize / 2;
+        const int64_t half = std::min<int64_t>(coverage.binSize, 1000) / 2;
+        const int64_t start = std::max<int64_t>(0, mid - half);
+        const int64_t end = std::min<int64_t>(s.chroms[coverage.chrom].length, mid + half);
+        bins[coverage.bin] = end > start ? sampleDepth(s.chroms[coverage.chrom].name, start, end) : 0.0f;
+        ++coverage.bin;
+        ++coverage.sampled;
+        if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() > budgetMs) return;
+    }
+    coverage.done = true;
+}
+
+static float coverageScale() {
+    if (coverage.sampledAtScale == coverage.sampled) return coverage.scaleMax;
+    std::vector<float> values;
+    for (const auto& bins : coverage.depth)
+        for (float d : bins) if (!std::isnan(d) && d > 0) values.push_back(d);
+    float m = 1;
+    if (!values.empty()) {
+        size_t k = (size_t)(values.size() * 0.95);
+        if (k >= values.size()) k = values.size() - 1;
+        std::nth_element(values.begin(), values.begin() + k, values.end());
+        m = std::max(1.0f, values[k] * 1.15f);
+    }
+    coverage.scaleMax = m;
+    coverage.sampledAtScale = coverage.sampled;
+    return m;
+}
+
+// -----------------------------------------------------------------------------
+// Layout
+// -----------------------------------------------------------------------------
+
+enum Lane { LaneSv = 0, LaneIndel, LaneSnv, LaneCount };
+
+static int laneOf(int kind) {
+    return kind == Snv ? LaneSnv : kind == Indel ? LaneIndel : LaneSv;
+}
+
+struct Layout {
+    ImVec2 c;
+    float R{0};          // outer edge of the ideogram, zoomed
+    float R0{0};         // unzoomed
+    float ideoIn{0}, ideoOut{0}, covIn{0}, covOut{0}, chordR{0};
+    float laneIn[LaneCount]{}, laneOut[LaneCount]{};
+    bool lane[LaneCount]{};
+    std::vector<double> a0;  // start angle of each chromosome; NAN when hidden
+    double radPerBp{0};
+    bool valid{false};
+};
+
+static Layout lastLayout;
+
+static ImVec2 polar(const Layout& L, double a, float r) {
+    return ImVec2(L.c.x + (float)std::cos(a) * r, L.c.y + (float)std::sin(a) * r);
+}
+
+static double angleOf(const Layout& L, int chrom, int64_t pos) {
+    return L.a0[chrom] + (double)pos * L.radPerBp;
+}
+
+static Layout makeLayout(ImVec2 canvasMin, ImVec2 canvasMax, bool showCoverage) {
+    State& s = state();
+    Layout L;
+    const ImVec2 size(canvasMax.x - canvasMin.x, canvasMax.y - canvasMin.y);
+    const float outer = ImGui::GetFontSize() * 1.25f + 16.0f;  // names and ticks outside the ring
+    L.R0 = std::max(24.0f, std::min(size.x, size.y) * 0.5f - outer);
+    L.R = L.R0 * s.zoom;
+    L.c = ImVec2(canvasMin.x + size.x * 0.5f + s.pan.x, canvasMin.y + size.y * 0.5f + s.pan.y);
+    const float ideoT = std::clamp(L.R0 * 0.055f, 5.0f, 14.0f);
+    const float covT = std::clamp(L.R0 * 0.11f, 8.0f, 30.0f);
+    const float laneT = std::clamp(L.R0 * 0.05f, 5.0f, 13.0f);
+    L.ideoOut = L.R;
+    L.ideoIn = L.R - ideoT;
+    float r = L.ideoIn - 3.0f;
+    if (showCoverage) {
+        L.covOut = r;
+        L.covIn = r - covT;
+        r = L.covIn - 3.0f;
+    }
+    L.lane[LaneSv] = s.kindCounts[Del] + s.kindCounts[Dup] + s.kindCounts[Inv] + s.kindCounts[Ins] +
+                     s.kindCounts[Bnd] + s.kindCounts[Other] > 0;
+    L.lane[LaneIndel] = s.kindCounts[Indel] > 0;
+    L.lane[LaneSnv] = s.kindCounts[Snv] > 0;
+    for (int l = 0; l < LaneCount; ++l) {
+        if (!L.lane[l]) continue;
+        L.laneOut[l] = r;
+        L.laneIn[l] = r - laneT;
+        r = L.laneIn[l] - 2.0f;
+    }
+    L.chordR = std::max(4.0f, r - 2.0f);
+
+    L.a0.assign(s.chroms.size(), NAN);
+    int64_t total = 0;
+    int shown = 0;
+    for (const auto& c : s.chroms) if (c.shown && c.length > 0) { total += c.length; ++shown; }
+    if (shown == 0 || total <= 0) return L;
+    // Thin gaps between the segments, as in Circos and circlize, smaller when there are many
+    const double gap = shown > 1 ? std::min(0.6 * kPi / 180.0, 0.2 * kTau / shown) : 0.0;
+    L.radPerBp = (kTau - gap * shown) / (double)total;
+    double a = -kPi / 2 + gap / 2;
+    for (size_t i = 0; i < s.chroms.size(); ++i) {
+        if (!s.chroms[i].shown || s.chroms[i].length <= 0) continue;
+        L.a0[i] = a;
+        a += s.chroms[i].length * L.radPerBp + gap;
+    }
+    L.valid = true;
+    return L;
+}
+
+// Angles of the ring that can be on screen: everything when the centre is in view
+struct VisibleArc { double lo{0}, hi{0}; bool all{true}; };
+
+static VisibleArc visibleArc(const Layout& L, ImVec2 mn, ImVec2 mx) {
+    VisibleArc v;
+    if (L.c.x >= mn.x && L.c.x <= mx.x && L.c.y >= mn.y && L.c.y <= mx.y) return v;
+    v.all = false;
+    const double ref = std::atan2((mn.y + mx.y) * 0.5 - L.c.y, (mn.x + mx.x) * 0.5 - L.c.x);
+    double lo = 0, hi = 0;
+    const ImVec2 corners[4] = {mn, ImVec2(mx.x, mn.y), mx, ImVec2(mn.x, mx.y)};
+    for (const auto& p : corners) {
+        double d = std::atan2(p.y - L.c.y, p.x - L.c.x) - ref;
+        while (d > kPi) d -= kTau;
+        while (d <= -kPi) d += kTau;
+        lo = std::min(lo, d);
+        hi = std::max(hi, d);
+    }
+    v.lo = ref + lo;
+    v.hi = ref + hi;
+    return v;
+}
+
+template <typename F>
+static void forVisible(const VisibleArc& v, double s, double e, F f) {
+    if (v.all) { f(s, e); return; }
+    for (int k = -1; k <= 1; ++k) {
+        const double lo = std::max(s, v.lo + k * kTau), hi = std::min(e, v.hi + k * kTau);
+        if (lo < hi) f(lo, hi);
+    }
+}
+
+static bool angleVisible(const VisibleArc& v, double a) {
+    if (v.all) return true;
+    for (int k = -1; k <= 1; ++k)
+        if (a >= v.lo + k * kTau && a <= v.hi + k * kTau) return true;
+    return false;
+}
+
+// -----------------------------------------------------------------------------
+// Drawing
+// -----------------------------------------------------------------------------
+
+static ImU32 skColor(const SkPaint& p, float alpha = 1.0f) {
+    const SkColor c = p.getColor();
+    return IM_COL32(SkColorGetR(c), SkColorGetG(c), SkColorGetB(c), (int)(SkColorGetA(c) * alpha));
+}
+
+static ImU32 kindColor(const Themes::BaseTheme& t, int kind, float alpha = 1.0f) {
+    switch (kind) {
+        case Del: return skColor(t.fcDel, alpha);
+        case Dup: return skColor(t.fcDup, alpha);
+        case Inv: return skColor(t.fcInvF, alpha);
+        case Ins: return skColor(t.fcIns, alpha);
+        case Bnd: return skColor(t.fcTra, alpha);
+        case Indel: return skColor(t.fcSoftClip, alpha);
+        case Snv: return Themes::UI::u32(Themes::UI::palette().text, 0.75f * alpha);
+        default: return Themes::UI::u32(Themes::UI::palette().textMuted, alpha);
+    }
+}
+
+// Vertices a window's draw list can take: 16-bit indices without the renderer's vertex offset
+// (WebGL) wrap past 65535
+static int vertexLimit(const ImDrawList* dl) {
+    return (dl->Flags & ImDrawListFlags_AllowVtxOffset) ? 4000000 : 60000;
+}
+
+// Filled annular sector from angle a0 to a1, as a strip of quads (an annulus is not convex)
+static void ringSector(ImDrawList* dl, ImVec2 c, float r0, float r1, double a0, double a1, ImU32 col, int segs) {
+    segs = std::max(1, segs);
+    dl->PrimReserve(segs * 6, (segs + 1) * 2);
+    const ImVec2 uv = dl->_Data->TexUvWhitePixel;
+    const unsigned int base = dl->_VtxCurrentIdx;
+    for (int i = 0; i <= segs; ++i) {
+        const double a = a0 + (a1 - a0) * i / segs;
+        const float cs = (float)std::cos(a), sn = (float)std::sin(a);
+        dl->PrimWriteVtx(ImVec2(c.x + cs * r1, c.y + sn * r1), uv, col);
+        dl->PrimWriteVtx(ImVec2(c.x + cs * r0, c.y + sn * r0), uv, col);
+    }
+    for (int i = 0; i < segs; ++i) {
+        const unsigned int k = base + i * 2;
+        dl->PrimWriteIdx((ImDrawIdx)k); dl->PrimWriteIdx((ImDrawIdx)(k + 1)); dl->PrimWriteIdx((ImDrawIdx)(k + 2));
+        dl->PrimWriteIdx((ImDrawIdx)(k + 1)); dl->PrimWriteIdx((ImDrawIdx)(k + 3)); dl->PrimWriteIdx((ImDrawIdx)(k + 2));
+    }
+}
+
+static int arcSegments(double a0, double a1, float r) {
+    return std::clamp((int)((a1 - a0) * r / 5.0) + 1, 1, 160);
+}
+
+// Where a one-locus variant's mark is drawn: its angles, widened to be seen
+static void markAngles(const Layout& L, const Variant& v, double& a0, double& a1) {
+    const int64_t start = v.chrom2 == v.chrom ? std::min(v.pos, v.end) : v.pos;
+    const int64_t end = v.chrom2 == v.chrom ? std::max(v.end, v.pos + 1) : v.pos + 1;
+    a0 = angleOf(L, v.chrom, start);
+    a1 = angleOf(L, v.chrom, end);
+    const float r = L.laneOut[laneOf(v.kind)];
+    const double minA = 1.6 / std::max(1.0f, r);
+    if (a1 - a0 < minA) {
+        const double m = (a0 + a1) * 0.5;
+        a0 = m - minA * 0.5;
+        a1 = m + minA * 0.5;
+    }
+}
+
+// Drawn as a chord: two loci on different chromosomes, or far enough apart on one
+static bool drawnAsChord(const Layout& L, const Variant& v) {
+    if (!v.twoLoci()) return false;
+    if (v.chrom2 != v.chrom) return true;
+    return (double)std::llabs((long long)(v.end - v.pos)) * L.radPerBp * L.chordR >= 8.0;
+}
+
+// On chromosomes shown, and within them: a reference shorter than the variant file's contigs
+// (another assembly) would otherwise put variants on the next chromosome
+static bool drawable(const Layout& L, const Variant& v) {
+    const State& s = state();
+    if (std::isnan(L.a0[v.chrom]) || std::isnan(L.a0[v.chrom2])) return false;
+    return v.pos <= s.chroms[v.chrom].length && v.end <= s.chroms[v.chrom2].length;
+}
+
+struct Chord { ImVec2 p1, ctrl, p2; };
+
+static Chord chordOf(const Layout& L, const Variant& v) {
+    const double a1 = angleOf(L, v.chrom, v.pos), a2 = angleOf(L, v.chrom2, v.end);
+    double d = std::fabs(a2 - a1);
+    if (d > kPi) d = kTau - d;
+    double mid = (a1 + a2) * 0.5;
+    if (std::fabs(a2 - a1) > kPi) mid += kPi;  // the short way round
+    const float rc = L.chordR;
+    const float len = 2.0f * rc * (float)std::sin(d * 0.5);
+    const float ctrlR = std::max(0.0f, std::min(rc * (float)std::cos(d * 0.5) - 0.35f * len, rc * (float)(1.0 - d / kPi)));
+    return {polar(L, a1, rc), polar(L, mid, ctrlR), polar(L, a2, rc)};
+}
+
+static ImVec2 bezierAt(const Chord& c, float t) {
+    const float u = 1 - t;
+    return ImVec2(u * u * c.p1.x + 2 * u * t * c.ctrl.x + t * t * c.p2.x,
+                  u * u * c.p1.y + 2 * u * t * c.ctrl.y + t * t * c.p2.y);
+}
+
+static bool chordInView(const Chord& c, ImVec2 mn, ImVec2 mx) {
+    const float x0 = std::min({c.p1.x, c.ctrl.x, c.p2.x}), x1 = std::max({c.p1.x, c.ctrl.x, c.p2.x});
+    const float y0 = std::min({c.p1.y, c.ctrl.y, c.p2.y}), y1 = std::max({c.p1.y, c.ctrl.y, c.p2.y});
+    return x1 >= mn.x && x0 <= mx.x && y1 >= mn.y && y0 <= mx.y;
+}
+
+static float distToChord(const Chord& c, ImVec2 p) {
+    float best = FLT_MAX;
+    ImVec2 prev = c.p1;
+    for (int i = 1; i <= 20; ++i) {
+        const ImVec2 q = bezierAt(c, i / 20.0f);
+        const ImVec2 cp = ImLineClosestPoint(prev, q, p);
+        best = std::min(best, ImLengthSqr(ImVec2(cp.x - p.x, cp.y - p.y)));
+        prev = q;
+    }
+    return std::sqrt(best);
+}
+
+bool variantPoint(int i, ImVec2& out) {
+    const State& s = state();
+    const Layout& L = lastLayout;
+    if (!L.valid || i < 0 || i >= (int)s.variants.size()) return false;
+    const Variant& v = s.variants[i];
+    if (!drawable(L, v)) return false;
+    if (drawnAsChord(L, v)) {
+        out = bezierAt(chordOf(L, v), 0.5f);
+    } else {
+        double a0, a1;
+        markAngles(L, v, a0, a1);
+        const int l = laneOf(v.kind);
+        out = polar(L, (a0 + a1) * 0.5, (L.laneIn[l] + L.laneOut[l]) * 0.5f);
+    }
+    return out.x >= s.canvasMin.x && out.x <= s.canvasMax.x && out.y >= s.canvasMin.y && out.y <= s.canvasMax.y;
+}
+
+static double niceStep(double x) {
+    const double p = std::pow(10.0, std::floor(std::log10(std::max(1.0, x))));
+    const double m = x / p;
+    return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * p;
+}
+
+static std::string formatBp(int64_t v, double step) {
+    char buf[32];
+    if (step >= 1e6) std::snprintf(buf, sizeof(buf), std::fmod(step, 1e6) == 0 ? "%.0fM" : "%.1fM", v / 1e6);
+    else if (step >= 1e3) std::snprintf(buf, sizeof(buf), std::fmod(step, 1e3) == 0 ? "%.0fk" : "%.1fk", v / 1e3);
+    else std::snprintf(buf, sizeof(buf), "%lld", (long long)v);
+    return buf;
+}
+
+// Text placed outside the ring at angle a, its nearest edge at radius r
+static ImVec2 outsideText(const Layout& L, double a, float r, ImVec2 size) {
+    const float cs = (float)std::cos(a), sn = (float)std::sin(a);
+    const float push = std::fabs(cs) * size.x * 0.5f + std::fabs(sn) * size.y * 0.5f;
+    const ImVec2 p = polar(L, a, r + push);
+    return ImVec2(p.x - size.x * 0.5f, p.y - size.y * 0.5f);
+}
+
+static std::string variantTooltip(const Variant& v) {
+    const State& s = state();
+    const std::string& c1 = s.chroms[v.chrom].name;
+    const std::string& c2 = s.chroms[v.chrom2].name;
+    std::string text = "ID: " + (v.id.empty() || v.id == "." ? std::string("-") : v.id) + "\n";
+    text += "Type: " + (v.vartype.empty() ? std::string(kindName(v.kind)) : v.vartype) + "\n";
+    if (v.chrom2 != v.chrom) {
+        text += "Position: " + c1 + ":" + Utils::formatNum((int)(v.pos + 1)) + " - " + c2 + ":" + Utils::formatNum((int)(v.end + 1));
+        text += "\nLength: -";
+    } else {
+        text += "Position: " + c1 + ":" + Utils::formatNum((int)(v.pos + 1));
+        if (v.end > v.pos + 1) text += "-" + Utils::formatNum((int)v.end);
+        text += "\nLength: " + Utils::formatNum((int)std::max<int64_t>(1, v.end - v.pos)) + " bp";
+    }
+    return text;
+}
+
+// The table row (index into the variant file's labels) of variant v, reading on as far as needed
+static int labelIndexOf(HGW::GwVariantTrack& vt, const Variant& v) {
+    const State& s = state();
+    const std::string& chrom = s.chroms[v.chrom].name;
+    auto matches = [&](const Utils::Label& l) {
+        return l.pos == (int)v.pos && l.variantId == v.id &&
+               (l.chrom == chrom || "chr" + l.chrom == chrom || l.chrom == "chr" + chrom);
+    };
+    // The record number is the row, unless the table has added search matches out of order
+    auto& labels = vt.multiLabels;
+    if (v.ordinal >= (int)labels.size()) vt.iterateToIndex(v.ordinal + 1);
+    if (v.ordinal < (int)labels.size() && matches(labels[v.ordinal])) return v.ordinal;
+    for (int i = 0; i < (int)labels.size(); ++i)
+        if (matches(labels[i])) return i;
+    return -1;
+}
+
+static void visit(Manager::GwPlot* plot, int variant) {
+    State& s = state();
+    if (plot->variantTracks.empty()) return;
+    auto& vt = plot->variantTracks[plot->variantFileSelection];
+    const int row = labelIndexOf(vt, s.variants[variant]);
+    s.selected = variant;
+    if (row >= 0) visitVariantRow(plot, row);
+}
+
+// Legend: a column of swatches with counts in the bottom-left corner when the circle leaves the
+// corner free, else names only, flowing in rows along the bottom with the circle above them
+struct Legend {
+    bool corner{true};
+    float band{0};   // height kept free at the bottom for the rows
+};
+
+static float legendFontSize() { return ImGui::GetFontSize() * 0.85f; }
+
+static Legend planLegend(ImVec2 mn, ImVec2 mx) {
+    const State& s = state();
+    Legend lg;
+    const float fs = legendFontSize(), sw = fs * 0.75f, rowH = fs + 3.0f;
+    ImFont* font = ImGui::GetFont();
+    int rows = 0;
+    float colW = 0, rowW = 0;
+    for (int k = 0; k < KindCount; ++k) {
+        if (!s.kindCounts[k]) continue;
+        ++rows;
+        char buf[48];
+        std::snprintf(buf, sizeof(buf), "%s  %s", kindName(k), Utils::formatNum(s.kindCounts[k]).c_str());
+        colW = std::max(colW, sw + 5.0f + font->CalcTextSizeA(fs, FLT_MAX, 0, buf).x);
+    }
+    if (rows == 0) return lg;
+    // The circle with its names, at zoom 1, reaches min(w, h) / 2 from the centre
+    const ImVec2 c((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f);
+    const float reach = std::min(mx.x - mn.x, mx.y - mn.y) * 0.5f;
+    const ImVec2 inner(mn.x + 8.0f + colW, mx.y - 6.0f - rows * rowH);
+    if (ImLengthSqr(ImVec2(inner.x - c.x, inner.y - c.y)) >= reach * reach) return lg;
+    lg.corner = false;
+    int lines = 1;
+    for (int k = 0; k < KindCount; ++k) {
+        if (!s.kindCounts[k]) continue;
+        const float w = sw + 4.0f + font->CalcTextSizeA(fs, FLT_MAX, 0, kindName(k)).x + 10.0f;
+        if (rowW > 0 && rowW + w > mx.x - mn.x - 12.0f) { ++lines; rowW = 0; }
+        rowW += w;
+    }
+    lg.band = lines * rowH + 6.0f;
+    return lg;
+}
+
+static void drawLegend(ImDrawList* dl, const Themes::BaseTheme& theme, ImVec2 mn, ImVec2 mx, const Legend& lg) {
+    const State& s = state();
+    const float fs = legendFontSize();
+    ImFont* font = ImGui::GetFont();
+    const float sw = fs * 0.75f, rowH = fs + 3.0f;
+    const ImU32 textCol = Themes::UI::u32(Themes::UI::palette().textMuted);
+    int rows = 0;
+    for (int k = 0; k < KindCount; ++k) rows += s.kindCounts[k] > 0;
+    if (rows == 0) return;
+    if (lg.corner) {
+        float y = mx.y - rows * rowH - 6.0f;
+        const float x = mn.x + 8.0f;
+        for (int k = 0; k < KindCount; ++k) {
+            if (!s.kindCounts[k]) continue;
+            const ImVec2 q(x, y + (rowH - sw) * 0.5f);
+            dl->AddRectFilled(q, ImVec2(q.x + sw, q.y + sw), kindColor(theme, k), 2.0f);
+            char buf[48];
+            std::snprintf(buf, sizeof(buf), "%s  %s", kindName(k), Utils::formatNum(s.kindCounts[k]).c_str());
+            dl->AddText(font, fs, ImVec2(x + sw + 5.0f, y + (rowH - fs) * 0.5f), textCol, buf);
+            y += rowH;
+        }
+        return;
+    }
+    float x = mn.x + 6.0f, y = mx.y - lg.band + 3.0f;
+    for (int k = 0; k < KindCount; ++k) {
+        if (!s.kindCounts[k]) continue;
+        const float w = sw + 4.0f + font->CalcTextSizeA(fs, FLT_MAX, 0, kindName(k)).x + 10.0f;
+        if (x > mn.x + 6.0f && x + w > mx.x - 6.0f) { x = mn.x + 6.0f; y += rowH; }
+        dl->AddRectFilled(ImVec2(x, y + (rowH - sw) * 0.5f), ImVec2(x + sw, y + (rowH + sw) * 0.5f), kindColor(theme, k), 2.0f);
+        dl->AddText(font, fs, ImVec2(x + sw + 4.0f, y + (rowH - fs) * 0.5f), textCol, kindName(k));
+        x += w;
+    }
+}
+
+static int currentTableVariant(Manager::GwPlot* plot) {
+    if (plot->variantTracks.empty()) return -1;
+    auto& vt = plot->variantTracks[plot->variantFileSelection];
+    int row = plot->mode == Manager::Show::SINGLE ? plot->liveVariantIndex : vt.blockStart + std::max(0, plot->mouseOverTileIndex);
+    if (row < 0 || row >= (int)vt.multiLabels.size()) return -1;
+    const auto& l = vt.multiLabels[row];
+    auto it = state().byLocus.find(locusKey(l.chrom, l.pos, l.variantId));
+    return it == state().byLocus.end() ? -1 : it->second;
+}
+
+// The plot: rings, marks, chords, labels, legend; hit tests and zoom / pan
+static void drawCanvas(Manager::GwPlot* plot) {
+    State& s = state();
+    const Themes::BaseTheme& theme = plot->opts.theme;
+    const auto& pal = Themes::UI::palette();
+    ImGuiIO& io = ImGui::GetIO();
+
+    ImVec2 size = ImGui::GetContentRegionAvail();
+    size.x = std::max(size.x, 40.0f);
+    size.y = std::max(size.y, 40.0f);
+    const ImVec2 mn = ImGui::GetCursorScreenPos();
+    const ImVec2 mx(mn.x + size.x, mn.y + size.y);
+    s.canvasMin = mn;
+    s.canvasMax = mx;
+
+    ImGui::InvisibleButton("##circos_canvas", size, ImGuiButtonFlags_MouseButtonLeft);
+    const bool hoveredCanvas = ImGui::IsItemHovered();
+    const bool active = ImGui::IsItemActive();
+    const bool released = ImGui::IsItemDeactivated();
+    static bool dragged = false;
+    static ImVec2 panFrom;
+    if (ImGui::IsItemActivated()) {
+        dragged = false;
+        panFrom = s.pan;
+    }
+    ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
+
+    // Zoom about the pointer with the wheel; drag to pan
+    if (hoveredCanvas && io.MouseWheel != 0.0f) {
+        const float old = s.zoom;
+        s.zoom = std::clamp(s.zoom * std::pow(1.18f, io.MouseWheel), 1.0f, 20000.0f);
+        const ImVec2 centre(mn.x + size.x * 0.5f, mn.y + size.y * 0.5f);
+        const ImVec2 m(io.MousePos.x - centre.x, io.MousePos.y - centre.y);
+        const float f = s.zoom / old;
+        s.pan = ImVec2(m.x - (m.x - s.pan.x) * f, m.y - (m.y - s.pan.y) * f);
+        if (s.zoom == 1.0f) s.pan = ImVec2(0, 0);
+    }
+    // Measured from where the button was pressed, not summed per frame, so the plot stays under
+    // the pointer; also on the release frame, for a move that arrives with the release
+    if (active || released) {
+        const ImVec2 d(io.MousePos.x - io.MouseClickedPos[0].x, io.MousePos.y - io.MouseClickedPos[0].y);
+        if (dragged || d.x * d.x + d.y * d.y > 9.0f) {
+            dragged = true;
+            s.pan = ImVec2(panFrom.x + d.x, panFrom.y + d.y);
+        }
+    }
+    if (dragged && active) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+
+    const Legend legend = planLegend(mn, mx);
+    const Layout L = makeLayout(mn, ImVec2(mx.x, mx.y - legend.band), s.showCoverage);
+    lastLayout = L;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->PushClipRect(mn, mx, true);
+    s.drawnVariants = s.hiddenVariants = 0;
+    if (!L.valid) {
+        const char* msg = s.chroms.empty() ? "No chromosomes" : "No chromosomes chosen";
+        const ImVec2 ts = ImGui::CalcTextSize(msg);
+        dl->AddText(ImVec2((mn.x + mx.x - ts.x) * 0.5f, (mn.y + mx.y - ts.y) * 0.5f), Themes::UI::u32(pal.textMuted), msg);
+        dl->PopClipRect();
+        return;
+    }
+    const VisibleArc vis = visibleArc(L, mn, mx);
+    const int vtxLimit = vertexLimit(dl);
+    const int reserve = 12000;  // labels and ticks drawn after the variants
+
+    // Ideogram: cytobands when loaded, else a plain segment; faint rings behind the tracks
+    const ImDrawListFlags savedFlags = dl->Flags;
+    for (size_t i = 0; i < s.chroms.size(); ++i) {
+        if (std::isnan(L.a0[i])) continue;
+        const Chrom& ch = s.chroms[i];
+        const double a0 = L.a0[i], a1 = a0 + ch.length * L.radPerBp;
+        forVisible(vis, a0, a1, [&](double lo, double hi) {
+            for (int l = 0; l < LaneCount; ++l)
+                if (L.lane[l]) ringSector(dl, L.c, L.laneIn[l], L.laneOut[l], lo, hi, Themes::UI::u32(pal.hover, 0.45f), arcSegments(lo, hi, L.laneOut[l]));
+            if (s.showCoverage)
+                ringSector(dl, L.c, L.covIn, L.covOut, lo, hi, Themes::UI::u32(pal.hover, 0.3f), arcSegments(lo, hi, L.covOut));
+        });
+        auto bands = plot->ideogram.find(ch.name);
+        if (bands == plot->ideogram.end()) {
+            const std::string alt = ch.name.size() > 3 && ch.name.compare(0, 3, "chr") == 0 ? ch.name.substr(3) : "chr" + ch.name;
+            bands = plot->ideogram.find(alt);
+        }
+        forVisible(vis, a0, a1, [&](double lo, double hi) {
+            ringSector(dl, L.c, L.ideoIn, L.ideoOut, lo, hi, Themes::UI::u32(pal.card), arcSegments(lo, hi, L.R));
+        });
+        if (bands != plot->ideogram.end()) {
+            for (const auto& b : bands->second) {
+                const double b0 = a0 + std::max<int64_t>(0, b.start) * L.radPerBp;
+                const double b1 = a0 + std::min<int64_t>(ch.length, b.end) * L.radPerBp;
+                if (b1 <= b0) continue;
+                const SkColor c = b.paint.getColor();
+                if (SkColorGetA(c) == 0) continue;
+                forVisible(vis, b0, b1, [&](double lo, double hi) {
+                    ringSector(dl, L.c, L.ideoIn, L.ideoOut, lo, hi, skColor(b.paint), arcSegments(lo, hi, L.R));
+                });
+            }
+        }
+        // Thin outline of the segment
+        forVisible(vis, a0, a1, [&](double lo, double hi) {
+            const ImU32 edge = Themes::UI::u32(pal.border);
+            dl->PathArcTo(L.c, L.ideoOut, (float)lo, (float)hi, arcSegments(lo, hi, L.R));
+            dl->PathStroke(edge, 0, 1.0f);
+            dl->PathArcTo(L.c, L.ideoIn, (float)lo, (float)hi, arcSegments(lo, hi, L.ideoIn));
+            dl->PathStroke(edge, 0, 1.0f);
+        });
+    }
+
+    // Coverage bars, outward from the inner edge of their ring
+    if (s.showCoverage) {
+        const float scale = coverageScale();
+        const ImU32 col = skColor(theme.fcCoverage);
+        for (size_t i = 0; i < coverage.depth.size() && i < s.chroms.size(); ++i) {
+            if (std::isnan(L.a0[i])) continue;
+            const auto& bins = coverage.depth[i];
+            for (size_t k = 0; k < bins.size(); ++k) {
+                if (std::isnan(bins[k]) || bins[k] <= 0) continue;
+                const double b0 = L.a0[i] + (double)k * coverage.binSize * L.radPerBp;
+                const double b1 = L.a0[i] + (double)std::min<int64_t>(s.chroms[i].length, (k + 1) * coverage.binSize) * L.radPerBp;
+                const float h = (L.covOut - L.covIn) * std::min(1.0f, bins[k] / scale);
+                forVisible(vis, b0, b1, [&](double lo, double hi) {
+                    ringSector(dl, L.c, L.covIn, L.covIn + h, lo, hi, col, arcSegments(lo, hi, L.covOut));
+                });
+            }
+        }
+    }
+
+    // Variants, while the guard is not waiting: marks binned to the pixel so a dense file draws
+    // one mark per pixel and kind, chords binned by their two ends
+    const int tableVariant = currentTableVariant(plot);
+    if (tableVariant >= 0) s.selected = tableVariant;
+    static std::vector<uint8_t> occupied;
+    const double occA0 = vis.all ? -kPi : vis.lo;
+    const double occSpan = vis.all ? kTau : std::max(1e-9, vis.hi - vis.lo);
+    // Bins of 1.5 px on the outer ring, coarser when the ring is far bigger than the canvas
+    const double occScale = std::min((double)L.R / 1.5, 2.0e5 / occSpan);
+    occupied.assign((size_t)(occSpan * occScale + 1) * LaneCount, 0);
+    std::unordered_set<uint64_t> chordBins;
+    const double chordBin = 2.0 / std::max(1.0f, L.chordR);
+    int hoverBest = -1;
+    float hoverDist = 6.0f;
+    const ImVec2 mouse = io.MousePos;
+    const bool probe = hoveredCanvas && !dragged;
+    const double mouseA = std::atan2(mouse.y - L.c.y, mouse.x - L.c.x);
+    const float mouseR = std::sqrt(ImLengthSqr(ImVec2(mouse.x - L.c.x, mouse.y - L.c.y)));
+    if (!s.guardPending) {
+        dl->Flags &= ~ImDrawListFlags_AntiAliasedFill;
+        for (int vi = 0; vi < (int)s.variants.size(); ++vi) {
+            const Variant& v = s.variants[vi];
+            if (!drawable(L, v)) { ++s.hiddenVariants; continue; }
+            if (drawnAsChord(L, v)) {
+                const Chord c = chordOf(L, v);
+                if (!chordInView(c, mn, mx)) continue;
+                if (probe && mouseR <= L.chordR + 4.0f) {
+                    const float d = distToChord(c, mouse);
+                    if (d < hoverDist) { hoverDist = d; hoverBest = vi; }
+                }
+                const double a1 = angleOf(L, v.chrom, v.pos), a2 = angleOf(L, v.chrom2, v.end);
+                const uint64_t key = ((uint64_t)(int64_t)std::floor(a1 / chordBin + 1e6) << 34) ^
+                                     ((uint64_t)(int64_t)std::floor(a2 / chordBin + 1e6) << 4) ^ v.kind;
+                if (!chordBins.insert(key).second) { ++s.drawnVariants; continue; }
+                if (dl->VtxBuffer.Size > vtxLimit - reserve) { ++s.hiddenVariants; continue; }
+                dl->Flags = savedFlags;
+                dl->AddBezierQuadratic(c.p1, c.ctrl, c.p2, kindColor(theme, v.kind, 0.45f), 1.4f, 14);
+                dl->Flags &= ~ImDrawListFlags_AntiAliasedFill;
+                ++s.drawnVariants;
+            } else {
+                double a0, a1;
+                markAngles(L, v, a0, a1);
+                const double am = (a0 + a1) * 0.5;
+                if (!angleVisible(vis, am)) continue;
+                const int l = laneOf(v.kind);
+                const ImVec2 p = polar(L, am, L.laneOut[l]);
+                if (p.x < mn.x - 4 || p.x > mx.x + 4 || p.y < mn.y - 4 || p.y > mx.y + 4) {
+                    const ImVec2 q = polar(L, am, L.laneIn[l]);
+                    if (q.x < mn.x - 4 || q.x > mx.x + 4 || q.y < mn.y - 4 || q.y > mx.y + 4) continue;
+                }
+                if (probe && mouseR >= L.laneIn[l] - 3 && mouseR <= L.laneOut[l] + 3) {
+                    double da = mouseA - am;
+                    while (da > kPi) da -= kTau;
+                    while (da < -kPi) da += kTau;
+                    const float d = std::max(0.0f, (float)(std::fabs(da) - (a1 - a0) * 0.5) * mouseR);
+                    if (d < hoverDist) { hoverDist = d; hoverBest = vi; }
+                }
+                // One mark per 1.5 px of ring and kind; wide marks always drawn
+                const double width = (a1 - a0) * L.laneOut[l];
+                if (width < 3.0) {
+                    double d = std::fmod(am - occA0, kTau);
+                    if (d < 0) d += kTau;
+                    const size_t bin = (size_t)(d * occScale) * LaneCount + l;
+                    if (bin < occupied.size()) {
+                        const uint8_t bit = (uint8_t)(1u << v.kind);
+                        if (occupied[bin] & bit) { ++s.drawnVariants; continue; }
+                        occupied[bin] |= bit;
+                    }
+                }
+                if (dl->VtxBuffer.Size > vtxLimit - reserve) { ++s.hiddenVariants; continue; }
+                ringSector(dl, L.c, L.laneIn[l], L.laneOut[l], a0, a1, kindColor(theme, v.kind, 0.9f), arcSegments(a0, a1, L.laneOut[l]));
+                ++s.drawnVariants;
+            }
+        }
+        dl->Flags = savedFlags;
+    }
+    s.hovered = hoverBest;
+
+    // Ticks and names outside the ring
+    {
+        const double bpPerPx = 1.0 / (L.radPerBp * L.R);
+        const double major = niceStep(bpPerPx * 110.0);
+        const double minor = major / 5.0;
+        const bool minorTicks = minor / bpPerPx >= 7.0;
+        const bool tickLabels = L.R >= 150.0f;
+        const float fsSmall = ImGui::GetFontSize() * 0.72f;
+        ImFont* font = ImGui::GetFont();
+        const ImU32 tickCol = Themes::UI::u32(pal.textMuted, 0.8f);
+        const ImU32 nameCol = Themes::UI::u32(pal.text);
+        int shownCount = 0;
+        for (size_t i = 0; i < s.chroms.size(); ++i) shownCount += !std::isnan(L.a0[i]);
+        const bool shortNames = L.R * kTau / std::max(1, shownCount) < ImGui::CalcTextSize("chr22").x * 1.3f;
+        struct Name { std::string text; ImVec2 pos, size; int64_t length; };
+        std::vector<Name> names;
+        int ticks = 0;
+        for (size_t i = 0; i < s.chroms.size(); ++i) {
+            if (std::isnan(L.a0[i])) continue;
+            const Chrom& ch = s.chroms[i];
+            const double a0 = L.a0[i], a1 = a0 + ch.length * L.radPerBp;
+            forVisible(vis, a0, a1, [&](double lo, double hi) {
+                const double step = minorTicks ? minor : major;
+                int64_t from = (int64_t)std::ceil((lo - a0) / L.radPerBp / step);
+                const int64_t to = (int64_t)std::floor((hi - a0) / L.radPerBp / step);
+                for (int64_t k = std::max<int64_t>(0, from); k <= to && ticks < 600; ++k, ++ticks) {
+                    const int64_t bp = (int64_t)(k * step);
+                    const bool isMajor = std::fmod((double)bp, major) == 0;
+                    const double a = a0 + bp * L.radPerBp;
+                    const float len = isMajor ? 6.0f : 3.0f;
+                    dl->AddLine(polar(L, a, L.R + 1.0f), polar(L, a, L.R + 1.0f + len), tickCol, 1.0f);
+                    if (isMajor && tickLabels && bp > 0) {
+                        const std::string t = formatBp(bp, major);
+                        const ImVec2 ts = font->CalcTextSizeA(fsSmall, FLT_MAX, 0, t.c_str());
+                        if (major / bpPerPx < ts.x + 10) continue;
+                        dl->AddText(font, fsSmall, outsideText(L, a, L.R + 8.0f, ts), tickCol, t.c_str());
+                    }
+                }
+                // Name at the middle of the part on screen
+                const double mid = (lo + hi) * 0.5;
+                const float arcPx = (float)((hi - lo) * L.R);
+                std::string name = ch.name;
+                ImVec2 ts = ImGui::CalcTextSize(name.c_str());
+                if ((shortNames || ts.x > arcPx * 1.6f) && name.size() > 3 && name.compare(0, 3, "chr") == 0) {
+                    name = name.substr(3);
+                    ts = ImGui::CalcTextSize(name.c_str());
+                }
+                if (ts.x > arcPx * 3.0f && ts.x > 14.0f) return;
+                const float rName = L.R + 9.0f + (tickLabels ? fsSmall + 2.0f : 0.0f);
+                names.push_back({name, outsideText(L, mid, rName, ts), ts, ch.length});
+            });
+        }
+        // Larger chromosomes keep their names when names would overlap
+        std::stable_sort(names.begin(), names.end(), [](const Name& a, const Name& b) { return a.length > b.length; });
+        std::vector<ImRect> placed;
+        for (const auto& n : names) {
+            const ImRect r(ImVec2(n.pos.x - 2, n.pos.y - 1), ImVec2(n.pos.x + n.size.x + 2, n.pos.y + n.size.y + 1));
+            if (placed.size() > 300 || std::any_of(placed.begin(), placed.end(), [&](const ImRect& p) { return p.Overlaps(r); }))
+                continue;
+            placed.push_back(r);
+            dl->AddText(n.pos, nameCol, n.text.c_str());
+        }
+    }
+
+    // Selected (the variant shown in the table) and hovered, drawn on top
+    auto emphasise = [&](int vi, bool hover) {
+        if (vi < 0 || vi >= (int)s.variants.size()) return;
+        const Variant& v = s.variants[vi];
+        if (!drawable(L, v)) return;
+        const ImU32 accent = Themes::UI::u32(pal.accent);
+        if (drawnAsChord(L, v)) {
+            const Chord c = chordOf(L, v);
+            dl->AddBezierQuadratic(c.p1, c.ctrl, c.p2, kindColor(theme, v.kind), hover ? 3.0f : 2.4f, 32);
+            if (!hover) {
+                dl->AddCircle(c.p1, 4.0f, accent, 0, 1.6f);
+                dl->AddCircle(c.p2, 4.0f, accent, 0, 1.6f);
+            }
+        } else {
+            double a0, a1;
+            markAngles(L, v, a0, a1);
+            const int l = laneOf(v.kind);
+            const double pad = 2.0 / std::max(1.0f, L.laneOut[l]);
+            ringSector(dl, L.c, L.laneIn[l] - 1, L.laneOut[l] + 1, a0 - pad, a1 + pad, kindColor(theme, v.kind), arcSegments(a0, a1, L.laneOut[l]));
+            if (!hover) {
+                const ImVec2 p = polar(L, (a0 + a1) * 0.5, L.laneOut[l] + 6.0f);
+                dl->AddCircleFilled(p, 3.0f, accent);
+            }
+        }
+    };
+    if (!s.guardPending) {
+        emphasise(s.selected, false);
+        if (s.hovered != s.selected) emphasise(s.hovered, true);
+    }
+
+    drawLegend(dl, theme, mn, mx, legend);
+    dl->PopClipRect();
+
+    if (s.hovered >= 0) {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        ImGui::SetTooltip("%s", variantTooltip(s.variants[s.hovered]).c_str());
+    }
+    // A click (not a drag) visits the variant under the pointer
+    if (released && !dragged && s.hovered >= 0) visit(plot, s.hovered);
+}
+
+// Chromosome chooser: presets and a checkbox per chromosome
+static void drawChromosomePopup() {
+    State& s = state();
+    static char filter[64] = {};
+    auto setAll = [&](auto pred) { for (auto& c : s.chroms) c.shown = pred(c); };
+    if (ImGui::Button("All")) setAll([](const Chrom&) { return true; });
+    ImGui::SameLine();
+    if (ImGui::Button("Main")) setAll([](const Chrom& c) { return isMainChrom(c.name); });
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("1-22, X and Y");
+    ImGui::SameLine();
+    if (ImGui::Button("Autosomes")) setAll([](const Chrom& c) { return isMainChrom(c.name, true); });
+    ImGui::SameLine();
+    if (ImGui::Button("With variants")) setAll([](const Chrom& c) { return c.variants > 0; });
+    ImGui::SameLine();
+    if (ImGui::Button("None")) setAll([](const Chrom&) { return false; });
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    ImGui::InputTextWithHint("##circos_chrom_filter", "Filter", filter, sizeof(filter));
+    std::string f = filter;
+    for (auto& c : f) c = (char)std::tolower((unsigned char)c);
+    const float rowH = ImGui::GetFrameHeightWithSpacing();
+    const float h = std::min(rowH * 14.0f, rowH * (float)std::max<size_t>(1, s.chroms.size()) + 4.0f);
+    if (ImGui::BeginChild("##circos_chrom_list", ImVec2(std::max(260.0f, ImGui::GetContentRegionAvail().x), h))) {
+        for (size_t i = 0; i < s.chroms.size(); ++i) {
+            Chrom& c = s.chroms[i];
+            if (!f.empty()) {
+                std::string n = c.name;
+                for (auto& ch : n) ch = (char)std::tolower((unsigned char)ch);
+                if (n.find(f) == std::string::npos) continue;
+            }
+            ImGui::PushID((int)i);
+            ImGui::Checkbox(c.name.c_str(), &c.shown);
+            if (c.variants > 0) {
+                ImGui::SameLine();
+                ImGui::TextDisabled("%s", Utils::formatNum(c.variants).c_str());
+            }
+            ImGui::PopID();
+        }
+    }
+    ImGui::EndChild();
+}
+
+}  // namespace Circos
+
+void drawImGuiCircos(Manager::GwPlot* plot, bool& redraw) {
+    using namespace Circos;
+    State& s = state();
+    if (!plot->circosOpen) return;
+    if (plot->variantTracks.empty()) {
+        plot->circosOpen = false;
+        reset();
+        return;
+    }
+    if (plot->variantFileSelection < 0 || plot->variantFileSelection >= (int)plot->variantTracks.size())
+        plot->variantFileSelection = 0;
+    auto& vt = plot->variantTracks[plot->variantFileSelection];
+    if (s.source != sourceKey(plot, vt) || (s.chroms.empty() && !s.scanning && !s.scanDone)) startScan(plot, vt);
+
+    // Read on a slice per frame, and keep frames coming while there is more to read
+    scanSlice(8.0);
+    if (s.scanDone && !autoSelectChecked) {
+        autoSelectChecked = true;
+        // None of the variants is on a chromosome shown: show the ones that have them
+        bool any = false;
+        for (const auto& c : s.chroms) any |= c.shown && c.variants > 0;
+        if (!any && !s.variants.empty())
+            for (auto& c : s.chroms) c.shown = c.variants > 0;
+    }
+    if (s.showCoverage) {
+        prepareCoverage(plot);
+        coverageSlice(6.0);
+        s.coverageSampled = coverage.sampled;
+        s.coverageDone = coverage.done;
+        s.coverageMax = 0;
+        for (const auto& bins : coverage.depth)
+            for (float d : bins) if (!std::isnan(d)) s.coverageMax = std::max(s.coverageMax, d);
+    }
+    if ((s.scanning && !s.guardPending) || (s.showCoverage && !coverage.done))
+        plot->requestUiWake(ImGui::GetTime() + 0.01);
+
+    ImGuiIO& io = ImGui::GetIO();
+    static bool wasDocked = false;
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
+    const float dockW = (plot->fb_width - plot->drawingWidth()) / plot->monitorScale;
+    const bool docked = plot->circosDocked && dockW > 0;
+    if (docked) {
+        const DockSlotRect slot = dockSlot(plot, DockCircos);
+        ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - dockW, slot.y), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(dockW, slot.h), ImGuiCond_Always);
+        flags |= ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize;
+    } else {
+        // Undocked it opens large, in the middle of the window
+        const float side = std::max(240.0f, std::min(io.DisplaySize.x, io.DisplaySize.y) * 0.75f);
+        const ImGuiCond cond = wasDocked ? ImGuiCond_Always : ImGuiCond_Appearing;
+        ImGui::SetNextWindowPos(ImVec2((io.DisplaySize.x - side) * 0.5f, (io.DisplaySize.y - side) * 0.5f), cond);
+        ImGui::SetNextWindowSize(ImVec2(side, side), cond);
+        ImGui::SetNextWindowSizeConstraints(ImVec2(200, 200), ImVec2(io.DisplaySize.x, io.DisplaySize.y));
+    }
+    wasDocked = docked;
+    if (docked) {
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+    }
+    pushDockTitleColors();
+    const bool visible = Themes::UI::begin("Circos", &plot->circosOpen, flags);
+    ImGui::PopStyleColor(3);
+    if (docked) ImGui::PopStyleVar(2);
+    plot->circosCollapsed = ImGui::IsWindowCollapsed();
+    if (closeOnEscape(&plot->circosOpen)) redraw = true;
+    drawDockTitleButton(plot->circosDocked, 0);
+    if (visible) {
+        if (docked) drawDockResizeHandle(plot, dockW);
+        // Toolbar: chromosomes, coverage, reset, status; wraps onto a new line in a narrow dock
+        const ImGuiStyle& style = ImGui::GetStyle();
+        auto nextFits = [&](float w) {
+            ImGui::SameLine();
+            if (ImGui::GetContentRegionAvail().x < w) ImGui::NewLine();
+        };
+        auto buttonW = [&](const char* t) { return ImGui::CalcTextSize(t).x + style.FramePadding.x * 2; };
+        if (ImGui::Button("Chromosomes")) ImGui::OpenPopup("##circos_chroms");
+        if (ImGui::BeginPopup("##circos_chroms")) {
+            drawChromosomePopup();
+            ImGui::EndPopup();
+        }
+        nextFits(ImGui::GetFrameHeight() + style.ItemInnerSpacing.x + ImGui::CalcTextSize("Coverage").x);
+        ImGui::BeginDisabled(plot->bam_paths.empty());
+        ImGui::Checkbox("Coverage", &s.showCoverage);
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort | ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip(plot->bam_paths.empty() ? "Open an alignment file to show coverage"
+                                                      : "Read depth sampled from the alignment files");
+        nextFits(buttonW("Reset view"));
+        if (ImGui::Button("Reset view")) {
+            s.zoom = 1;
+            s.pan = ImVec2(0, 0);
+        }
+        std::string status;
+        if (s.scanning) status = "Reading " + Utils::formatNum((int)s.variants.size());
+        else status = Utils::formatNum((int)s.variants.size()) + (s.truncated ? " (first)" : "") + " variants";
+        if (s.showCoverage && !coverage.done && !coverage.files.empty()) status += ", sampling coverage";
+        const float tw = ImGui::CalcTextSize(status.c_str()).x;
+        nextFits(tw);
+        const float x = ImGui::GetWindowContentRegionMax().x - tw;
+        if (x > ImGui::GetCursorPosX()) ImGui::SetCursorPosX(x);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("%s", status.c_str());
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
+            ImGui::SetTooltip("%s\nWheel to zoom, drag to pan, click a variant to visit it", vt.path.c_str());
+
+        // Docked, ask for a square plot below the toolbar (see dockSlot)
+        s.dockWant = ImGui::GetCursorPosY() + ImGui::GetContentRegionAvail().x + style.WindowPadding.y;
+        if (vt.type == HGW::TrackType::IMAGES) {
+            ImGui::TextDisabled("Circos needs a VCF or BED variant file");
+        } else if (ImGui::BeginChild("##circos_plot", ImVec2(0, 0), ImGuiChildFlags_None,
+                                     ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoMove)) {
+            drawCanvas(plot);
+        }
+        if (vt.type != HGW::TrackType::IMAGES) ImGui::EndChild();
+    }
+    ImGui::End();
+    if (!plot->circosOpen) return;
+
+    // Past guardLimit variants: ask before drawing them all
+    if (s.guardPending && !ImGui::IsPopupOpen("Draw all variants?##circos_guard"))
+        ImGui::OpenPopup("Draw all variants?##circos_guard");
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (Themes::UI::beginPopupModal("Draw all variants?##circos_guard", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::Text("This file has more than %s variants.", Utils::formatNum(guardLimit).c_str());
+        ImGui::TextDisabled("Drawing them all can make GW slow. Are you sure?");
+        ImGui::Spacing();
+        if (ImGui::Button("Draw all")) {
+            s.guardPending = false;
+            s.guardAccepted = true;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(("First " + Utils::formatNum(guardLimit)).c_str())) {
+            s.guardPending = false;
+            s.scanning = false;
+            s.scanDone = true;
+            s.truncated = true;
+            truncateVariants(guardLimit);
+            s.vcf.reset();
+            s.track.reset();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel")) {
+            plot->circosOpen = false;
+            reset();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+}
+
+}  // namespace Menu

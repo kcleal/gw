@@ -157,8 +157,8 @@ shown. Drag the dock's left edge to make it wider, and click the arrow in a titl
 Press `D` in a floating popup's title bar to dock that kind, and `D` in a docked window's title
 bar to undock it again: each popup becomes a window of its own that you can move. Set
 `dock_windows` in **Settings → General** (or the `[general]` section of `.gw.ini`) to `true` to
-start with Tools, the Variants table and every popup docked, or `false` (the default) to start
-with them all floating.
+start with Tools, the Variants table, the Circos plot and every popup docked, or `false` (the
+default) to start with them all floating.
 
 ## Command bar
 

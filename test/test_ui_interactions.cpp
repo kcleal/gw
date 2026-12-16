@@ -905,7 +905,183 @@ static void testOnlineReferenceSwitch() {
     std::filesystem::remove_all(directory);
 }
 
+// Circos plot: the Variants table button opens it docked below the table, clicking a chord or a
+// mark visits that variant as a row click does, and more than 100,000 variants ask first
+static void testCircosPlot() {
+    const auto stamp = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    const std::string path = (std::filesystem::temp_directory_path() / ("gw-circos-" + stamp + ".vcf")).string();
+    const std::string bigPath = (std::filesystem::temp_directory_path() / ("gw-circos-big-" + stamp + ".vcf")).string();
+    const std::string header = "##fileformat=VCFv4.2\n"
+        "##contig=<ID=chr1,length=1000000>\n##contig=<ID=chr2,length=800000>\n##contig=<ID=chrX,length=500000>\n"
+        "##INFO=<ID=END,Number=1,Type=Integer,Description=\"End\">\n"
+        "##INFO=<ID=SVTYPE,Number=1,Type=String,Description=\"Type\">\n"
+        "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n";
+    std::ofstream(path) << header <<
+        "chr1\t1000\tdel1\tN\t<DEL>\t60\tPASS\tSVTYPE=DEL;END=300000\n"
+        "chr1\t400000\tbnd1\tN\tN]chr2:200000]\t60\tPASS\tSVTYPE=BND\n"
+        "chr2\t200000\tbnd2\tN\tN]chr1:400000]\t60\tPASS\tSVTYPE=BND\n"
+        "chr2\t500000\tsnp1\tA\tG\t60\tPASS\t.\n"
+        "chr2\t600000\tins1\tA\tAT\t60\tPASS\t.\n"
+        "chrX\t100000\tdup1\tN\t<DUP>\t60\tPASS\tSVTYPE=DUP;END=200000\n";
+    {
+        std::ofstream big(bigPath);
+        big << header;
+        for (int i = 0; i < Menu::Circos::guardLimit + 1; ++i)
+            big << "chr1\t" << (i % 900000) + 1 << "\tv" << i << "\tA\tG\t60\tPASS\t.\n";
+    }
+    // Breakend partners and kinds
+    {
+        std::string chrom; int64_t pos = 0;
+        assert(Menu::Circos::parseBreakend("N]chr2:200000]", chrom, pos) && chrom == "chr2" && pos == 199999);
+        assert(Menu::Circos::parseBreakend("[HLA-A*01:01:01:01:5[N", chrom, pos) && chrom == "HLA-A*01:01:01:01" && pos == 4);
+        assert(!Menu::Circos::parseBreakend("<DEL>", chrom, pos) && !Menu::Circos::parseBreakend(".A", chrom, pos));
+        using namespace Menu::Circos;
+        assert(classify("DEL", false) == Del && classify("DUP:TANDEM", false) == Dup && classify("INV", false) == Inv);
+        assert(classify("INS", false) == Ins && classify("BND", false) == Bnd && classify("DEL", true) == Bnd);
+        assert(classify("INDEL", false) == Indel && classify("SNP", false) == Snv && classify("REF", false) == Other);
+    }
+
+    Themes::IniOptions opts;
+    opts.theme = Themes::IgvTheme();
+    opts.theme.setAlphas();
+    opts.number = {2, 2};
+    std::vector<std::string> bams, tracks;
+    std::vector<Utils::Region> regions;
+    std::string reg = "chr1:10-100";
+    regions.push_back(Utils::parseRegion(reg));
+    Manager::GwPlot plot("", bams, opts, regions, tracks);
+    plot.terminalOutput = false;
+    plot.setImageSize(1000, 700);
+    plot.showUIOverlay = true;
+    plot.setScaling();
+    std::string vcfPath = path;
+    plot.addVariantTrack(vcfPath, 0, false, true);
+    plot.variantTracks[0].nextN(2);
+    plot.labelTableDialogOpen = true;
+    plot.setAllDocked(true);
+
+    ImGui::CreateContext();
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = {1000, 700};
+    io.DeltaTime = 1.0f / 60;
+    unsigned char* pixels; int w, h;
+    io.Fonts->GetTexDataAsRGBA32(&pixels, &w, &h);
+    auto frame = [&]() {
+        ImGui::NewFrame();
+        bool redraw = false;
+        Menu::drawImGuiLabelTableDialog(&plot, redraw);
+        Menu::drawImGuiCircos(&plot, redraw);
+        ImGui::Render();
+    };
+    auto click = [&](ImVec2 p) {
+        io.AddMousePosEvent(p.x, p.y); frame();
+        io.AddMouseButtonEvent(0, true); frame();
+        io.AddMouseButtonEvent(0, false); frame();
+    };
+    auto& circos = Menu::Circos::state();
+    auto readAll = [&]() {
+        frame();  // starts reading a newly chosen file
+        for (int i = 0; i < 2000 && !circos.scanDone && !circos.guardPending; ++i) frame();
+    };
+    frame(); frame();
+    assert(!plot.circosOpen);
+    // The button opens the plot, docked below the Variants table
+    click(ImVec2((circos.buttonMin.x + circos.buttonMax.x) * 0.5f, (circos.buttonMin.y + circos.buttonMax.y) * 0.5f));
+    assert(plot.circosOpen && plot.rightDockOpen());
+    readAll();
+    frame(); frame();
+    assert(circos.scanDone && !circos.guardPending);
+    assert(circos.variants.size() == 5);  // the breakend mate is drawn once
+    assert(circos.kindCounts[Menu::Circos::Del] == 1 && circos.kindCounts[Menu::Circos::Bnd] == 1);
+    assert(circos.kindCounts[Menu::Circos::Snv] == 1 && circos.kindCounts[Menu::Circos::Indel] == 1);
+    assert(circos.kindCounts[Menu::Circos::Dup] == 1);
+    auto* variants = ImGui::FindWindowByName("Variants");
+    auto* window = ImGui::FindWindowByName("Circos");
+    assert(window && window->Active && variants);
+    assert(window->Pos.y >= variants->Pos.y + variants->Size.y - 1);
+    assert(window->Pos.x == variants->Pos.x && window->Size.x == variants->Size.x);
+    assert(circos.drawnVariants == 5 && circos.hiddenVariants == 0);
+
+    // Hover and click the translocation chord: the variant's tile is shown and its row selected
+    auto indexOf = [&](const char* id) {
+        for (int i = 0; i < (int)circos.variants.size(); ++i) if (circos.variants[i].id == id) return i;
+        return -1;
+    };
+    const int bnd = indexOf("bnd1");
+    ImVec2 p;
+    assert(bnd >= 0 && Menu::Circos::variantPoint(bnd, p));
+    io.AddMousePosEvent(p.x, p.y); frame(); frame();
+    assert(circos.hovered == bnd);
+    click(p);
+    frame();
+    assert(plot.mode == Manager::Show::TILED);
+    assert(plot.variantTracks[0].blockStart + plot.mouseOverTileIndex == 1);
+    assert(circos.selected == bnd);
+    // A mark on the SNV ring (record 3, on the second page of 2 x 2 tiles)
+    const int snp = indexOf("snp1");
+    assert(snp >= 0 && Menu::Circos::variantPoint(snp, p));
+    click(p);
+    frame();
+    assert(plot.variantTracks[0].blockStart == 0 && plot.mouseOverTileIndex == 3);
+    assert(plot.variantTracks[0].multiLabels.size() >= 4 && plot.variantTracks[0].multiLabels[3].variantId == "snp1");
+    // A chord inside one chromosome (the deletion)
+    const int del = indexOf("del1");
+    assert(del >= 0 && Menu::Circos::variantPoint(del, p));
+    click(p);
+    frame();
+    assert(plot.variantTracks[0].blockStart + plot.mouseOverTileIndex == 0 && circos.selected == del);
+
+    // Wheel zooms about the pointer, dragging pans
+    const ImVec2 mid((circos.canvasMin.x + circos.canvasMax.x) * 0.5f, (circos.canvasMin.y + circos.canvasMax.y) * 0.5f);
+    io.AddMousePosEvent(mid.x, mid.y); frame();
+    io.AddMouseWheelEvent(0, 3); frame(); frame();
+    assert(circos.zoom > 1.5f);
+    io.AddMouseButtonEvent(0, true); frame();
+    io.AddMousePosEvent(mid.x + 30, mid.y + 20); frame(); frame();
+    io.AddMouseButtonEvent(0, false); frame();
+    assert(std::fabs(circos.pan.x - 30) < 1.0f && std::fabs(circos.pan.y - 20) < 1.0f);
+    // Hidden chromosomes drop their variants: only the deletion is on chr1 alone
+    circos.zoom = 1; circos.pan = ImVec2(0, 0);
+    for (auto& c : circos.chroms) c.shown = c.name == "chr1";
+    frame(); frame();
+    assert(circos.hiddenVariants == 4 && circos.drawnVariants == 1);
+    for (auto& c : circos.chroms) c.shown = true;
+    // Coverage ring: depth sampled from the alignment file a slice per frame
+    plot.bam_paths = {"test/test.bam"};
+    circos.showCoverage = true;
+    for (int i = 0; i < 2000 && !circos.coverageDone; ++i) frame();
+    assert(circos.coverageDone && circos.coverageSampled > 100 && circos.coverageMax > 1.0f);
+    circos.showCoverage = false;
+    plot.bam_paths.clear();
+    // Undocked it floats, larger than the dock
+    plot.circosDocked = false;
+    frame(); frame();
+    assert(!plot.rightDockOpen() || plot.labelTableDocked);
+    assert(window->Size.x > variants->Size.x);
+
+    // More than 100,000 variants: the plot asks before drawing them
+    std::string bigVcf = bigPath;
+    plot.addVariantTrack(bigVcf, 0, false, true);
+    plot.variantFileSelection = (int)plot.variantTracks.size() - 1;
+    readAll();
+    frame(); frame();
+    assert(circos.guardPending && !circos.scanDone && (int)circos.variants.size() == Menu::Circos::guardLimit + 1);
+    assert(circos.drawnVariants == 0);
+    auto* guard = ImGui::FindWindowByName("Draw all variants?##circos_guard");
+    assert(guard && guard->Active);
+
+    plot.circosOpen = false;
+    frame();
+    Menu::Circos::reset();
+    ImGui::DestroyContext();
+    std::filesystem::remove(path);
+    std::filesystem::remove(bigPath);
+    std::cout << "Circos plot: button, docking, chords, marks, zoom, chromosome choice and the 100,000 guard passed\n";
+}
+
 int main() {
+    testCircosPlot();
     testOnlineCatalogueAndValidation();
     testOnlineReferenceSwitch();
     testThemeCommandSelection();

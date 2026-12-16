@@ -194,9 +194,9 @@ static void pushDockTitleColors() {
 }
 
 // Windows sharing the right-hand dock, top to bottom: Tools, a window per kind of info
-// popup (in Manager::GwPlot::PopupKind order), then Variants
+// popup (in Manager::GwPlot::PopupKind order), then Variants and the Circos plot
 enum DockSlotId { DockTools = 0, DockRead, DockCoverage, DockTrack, DockSequence, DockAminoAcid,
-                  DockVariants, DockSlotCount };
+                  DockVariants, DockCircos, DockSlotCount };
 
 struct DockSlotRect { float y{0}, h{0}; };
 
@@ -216,6 +216,11 @@ static DockSlotRect dockSlot(const Manager::GwPlot* plot, int id) {
     present[DockVariants] = plot->labelTableDialogOpen && plot->labelTableDocked && !plot->variantTracks.empty();
     collapsed[DockVariants] = plot->labelTableCollapsed;
     want[DockVariants] = flexible;
+    // Circos asks for a square the width of the dock, plus its title bar and toolbar
+    present[DockCircos] = plot->circosOpen && plot->circosDocked && !plot->variantTracks.empty();
+    collapsed[DockCircos] = plot->circosCollapsed;
+    want[DockCircos] = Menu::Circos::state().dockWant > 0 ? Menu::Circos::state().dockWant
+                     : (plot->fb_width - plot->drawingWidth()) / std::max(plot->monitorScale, 0.01f) + titleH * 2.5f;
     for (int k = 0; k < Manager::GwPlot::PopupKindCount; ++k) {
         const int s = DockRead + k;
         present[s] = plot->popupDocked[k] && plot->hasPopups(k);

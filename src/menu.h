@@ -40,6 +40,8 @@
 #include "include/core/SkColorSpace.h"
 #include "include/core/SkSurface.h"
 
+#include "menu_components/imgui/imgui_circos.h"  // drawImGuiCircos, visitVariantRow
+
 
 namespace Manager { class GwPlot; }  // forward declaration
 
