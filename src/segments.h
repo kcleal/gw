@@ -217,6 +217,10 @@ namespace Segs {
         float paneTop{0};    // top of the coverage area
         int rows{0};         // read rows this collection packs and shows; 0 means opts.ylim
         int rowLimit(int ylim) const { return rows > 0 ? rows : ylim; }
+        // Fit (autoscale) state, used only when the pane is fitted: GwPlot::fitCollection
+        int fitCap{0};       // capacity the rows were last packed against
+        int fitUsed{0};      // rows the pitch is fitted to; grows at once, shrinks past a margin
+        bool fitted{false};  // this frame's pitch is a fitted (smaller) one
         float covH{0};       // coverage height
         float readH{0};      // height of the read area
         double yScaling{0};  // row pitch (double, like GwPlot::yScaling, for hit tests)

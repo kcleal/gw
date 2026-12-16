@@ -461,6 +461,43 @@ static void testPanBeyondShortReference() {
     assert(plot.regions[0].start<refEnd && plot.regions[0].refSeqLen>0);
 }
 
+// Fit (autoscale) packs a pane's reads to their depth and shrinks the row pitch, down to a pixel
+static void testBamFit() {
+    Themes::IniOptions options;options.threads=1;
+    std::vector<std::string> paths{"test/test.bam"},tracks;
+    std::vector<Utils::Region> regions{Utils::Region("chr1",9900,10300)};
+    Manager::GwPlot plot("test/test.fa",paths,options,regions,tracks);
+    plot.terminalOutput=false;plot.setImageSize(1000,700);plot.makeRasterSurface();
+    auto draw=[&](){plot.processed=false;plot.drawScreen();plot.drawScreen();};
+    auto maxRow=[&](const Segs::ReadCollection& cl){int m=-1;for(const auto& a:cl.readQueue)m=std::max(m,a.y);return m;};
+    draw();
+    auto* cl=&plot.collections[0];
+    // Normal mode keeps the pane's own rows and pitch
+    const double normalPitch=cl->yScaling;const int normalRows=cl->rowLimit(plot.opts.ylim);
+    assert(!cl->fitted && cl->yScaling==plot.panes[0].yScaling && maxRow(*cl)<normalRows);
+
+    plot.setBamFit(0,true);draw();cl=&plot.collections[0];
+    const int cap=plot.fitCapacity(plot.panes[0].readH);
+    assert(cl->rows==cap && cl->fitted);
+    // This pileup is deeper than the pane, so every row is used at the one-pixel minimum
+    assert(maxRow(*cl)==cap-1 && cl->yScaling==1.0 && cl->yScaling<normalPitch);
+    // Hit tests map a row's pixels back to that row
+    for(int row:{0,cap/2,cap-1}){
+        const float y=cl->yOffset+(float)(row*cl->yScaling)+0.5f;
+        assert((int)((y-cl->yOffset)/cl->yScaling)==row);
+    }
+    // Grouped rows compact to the deepest group's band when the pileup is shallower than the pane
+    plot.regions[0]=Utils::Region("chr1",11000,41000);plot.inputText="sort strand";plot.commandProcessed();draw();
+    cl=&plot.collections[0];
+    assert(cl->sortLevels.size()==2 && cl->rows<cap && cl->fitted);
+    int unplaced=0;for(const auto& a:cl->readQueue)if(a.y==-1)++unplaced;
+    assert(unplaced==0);  // compacting loses no reads
+    assert(cl->yScaling*cl->rows<=plot.panes[0].readH-plot.gap+1e-3);
+    // Back to scrolling restores the normal layout
+    plot.setBamFit(0,false);draw();cl=&plot.collections[0];
+    assert(!cl->fitted && cl->yScaling==plot.panes[0].yScaling);
+}
+
 static void testHiddenMismatchPrefix() {
     std::string headerText = "@SQ\tSN:chr1\tLN:2000\n";
     auto* header = sam_hdr_parse(headerText.size(), headerText.c_str());
@@ -780,6 +817,7 @@ int main() {
     testCustomThemePersistence();
     testReferenceWindowOwnership();
     testPanBeyondShortReference();
+    testBamFit();
     testHiddenMismatchPrefix();
     testLeftClipDrawingPastRightEdge();
     testStableRowGaps();

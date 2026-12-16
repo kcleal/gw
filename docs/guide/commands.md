@@ -56,6 +56,23 @@ add chr1:1-20000
 Toggle alignments. Alignment drawing is turned on or off.
 <br>
 
+- ## bam-fit
+
+Choose how an alignment pane shows more reads than fit its height. `scroll` (the default) keeps
+rows at a readable height and you scroll to deeper reads. `fit` autoscales the pane: rows shrink
+so the whole pileup is shown, down to one device pixel per row (two rows per point on a HiDPI
+screen). Deeper reads still scroll, and a shallow pileup keeps the normal row height. Fit is not
+used for very large regions (`low_memory`) or with `tlen-y`. The third button beside an
+alignment file's label switches it too.
+
+```shell
+bam-fit               # list files and their mode
+bam-fit 0             # switch bam0 between fit and scroll
+bam-fit 1 fit
+bam-fit all scroll
+```
+<br>
+
 - ## bam-height
 
 Set the height of each alignment pane, as a share of the space for alignments. A taller pane

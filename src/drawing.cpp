@@ -1133,7 +1133,8 @@ namespace Drawing {
         std::array<std::array<SkPaint, 4>, 4> modPaints;
         if (opts.parse_mods) {
             modPaints = opts.theme.ModPaints;
-            const float sw = std::fmax(std::fmin(pH * 0.333f, 6 * monitorScale), 2.5f * monitorScale);
+            float sw = std::fmax(std::fmin(pH * 0.333f, 6 * monitorScale), 2.5f * monitorScale);
+            if (cl.fitted && pH < sw) sw = std::fmax(pH, 1.0f);  // fitted rows can be a pixel high: stay in the row
             for (auto &row : modPaints) {
                 for (auto &paint : row) {
                     paint.setStrokeWidth(sw);
@@ -1181,7 +1182,8 @@ namespace Drawing {
 
         const bool plotSoftClipAsBlock = cl.plotSoftClipAsBlock;
         const bool plotPointedPolygons = cl.plotPointedPolygons;
-        const bool drawEdges = cl.drawEdges;
+        // A fitted pane's rows can be too thin for an outline, which would cover the rows beside it
+        const bool drawEdges = cl.drawEdges && !(cl.fitted && pH < 3 * monitorScale);
 
         std::vector<Segs::Mismatches> &mm_vector = cl.mmVector;
 

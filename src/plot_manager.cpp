@@ -865,6 +865,99 @@ namespace Manager {
         return it->second;
     }
 
+    bool GwPlot::bamFit(int bamIdx) const {
+        return bamIdx >= 0 && bamIdx < (int)bam_paths.size() && bam_fit.count(bam_paths[bamIdx]) > 0;
+    }
+
+    void GwPlot::setBamFit(int bamIdx, bool fit) {
+        if (bamIdx < 0 || bamIdx >= (int)bam_paths.size() || bamFit(bamIdx) == fit) return;
+        if (fit) bam_fit.insert(bam_paths[bamIdx]);
+        else bam_fit.erase(bam_paths[bamIdx]);
+        for (auto &cl : collections) {
+            if (cl.bamIdx != bamIdx) continue;
+            cl.vScroll = 0;  // a fitted pane starts at the top; a scrolled one would hide the fit
+            cl.fitCap = cl.fitUsed = 0;
+            cl.rows = -1;    // differs from any target, so setScaling packs the reads again
+        }
+        imageCacheQueue.clear();
+        redraw = true;
+    }
+
+    // Fit needs every read in memory and rows stacked by depth, so not for streamed (low memory)
+    // views or the insert-size layout
+    bool GwPlot::fitApplies(int bamIdx, int regionLen) const {
+        return !opts.tlen_yscale && regionLen < opts.low_memory && bamFit(bamIdx);
+    }
+
+    // One row per device pixel: one per point on a standard screen, two on a HiDPI one
+    int GwPlot::fitCapacity(float readH) const {
+        return std::max(1, (int)std::floor(readH - gap));
+    }
+
+    // Packs a fitted pane's reads against its capacity and sets the row pitch so that the rows in
+    // use fill the pane. Only ever shrinks rows: a shallow pileup keeps the normal pitch.
+    void GwPlot::fitCollection(Segs::ReadCollection &cl, const PaneLayout &pane, bool &repack) {
+        const int cap = fitCapacity(pane.readH);
+        const Utils::SortType group = Utils::sortGroup(cl.region->getSortOption());
+        const bool grouped = group != Utils::SortType::NONE;
+        auto pack = [&](int rows) {
+            cl.rows = rows;
+            if (cl.readQueue.empty()) return;
+            cl.levelsStart.clear();
+            cl.levelsEnd.clear();
+            cl.linked.clear();
+            for (auto &a : cl.readQueue) a.y = -1;
+            Segs::findY(cl, cl.readQueue, opts.link_op, opts, false, cl.region->getSortOption());
+            cl.resetDrawState();
+            repack = true;
+        };
+        if (cl.fitCap != cap || cl.rows <= 0 || cl.rows > cap) {
+            cl.fitCap = cap;
+            if (cl.rows != cap) pack(cap);
+        } else if (grouped && cl.rows < cap && cl.vScroll == 0) {
+            // Reads added by panning may not fit the compacted bands: measure again at capacity
+            for (const auto &a : cl.readQueue) {
+                if (a.y == -1) { pack(cap); break; }
+            }
+        }
+        int used = 0;
+        if (grouped) {
+            // Groups share the rows equally, so compact them to the deepest group's band, plus
+            // the spare row that findYWithSort keeps between groups
+            const int n = std::max(1, (int)cl.sortLevels.size());
+            if (cl.rows == cap && cl.vScroll == 0 && !cl.readQueue.empty()) {
+                int band = 0;
+                for (const auto &a : cl.readQueue) {
+                    if (a.y < 0) continue;
+                    // findYWithSort places group g from row g * rows / n
+                    int g = std::min(n - 1, (int)((int64_t)a.y * n / cap));
+                    while (g + 1 < n && (g + 1) * cap / n <= a.y) ++g;
+                    while (g > 0 && g * cap / n > a.y) --g;
+                    band = std::max(band, a.y - g * cap / n + 1);
+                }
+                const int want = std::max(1, n > 1 ? n * (band + 1) : band);
+                if (want < cap) pack(want);
+            }
+            used = cl.rows;
+        } else {
+            for (const auto &a : cl.readQueue) used = std::max(used, a.y + 1);
+        }
+        // Grows at once; shrinks only past a margin, so the pitch holds steady while panning
+        if (used > cl.fitUsed || used < cl.fitUsed * 0.8) cl.fitUsed = used;
+
+        const float area = pane.readH - gap;
+        double pitch = cl.fitUsed > 0 ? area / (double)cl.fitUsed : pane.yScaling;
+        cl.fitted = pitch < pane.yScaling;
+        if (!cl.fitted) return;  // the normal pitch already shows every row
+        pitch = std::max(1.0, pitch);  // one device pixel
+        if (pitch > 3 * monitorScale) pitch = std::floor(pitch);
+        cl.yScaling = pitch;
+        cl.pH = (pitch > 3 * monitorScale) ? (float)pitch - monitorScale * opts.read_y_gap : (float)pitch;
+        if (cl.pH > 8) cl.pH = (float)(int)cl.pH;
+        cl.pointSlop = (float)(tan(0.55) * (pitch * 0.5));
+        cl.textDrop = std::fmax(0, ((float)pitch - fonts.overlayHeight) * 0.5f);
+    }
+
     bool GwPlot::addBam(std::string &bam_path) {
         std::ostream& outerr = terminalOutput ? std::cerr : outStr;
 #ifdef __EMSCRIPTEN__
@@ -1402,6 +1495,9 @@ namespace Manager {
                     if (std::isfinite(w) && w > 0) bam_height_weights[bam_paths.back()] = w;
                 } catch (...) {}
             }
+            if (opts.seshIni["show"].has("bam_fit" + bamKeys[i].substr(3)) &&
+                    opts.seshIni["show"]["bam_fit" + bamKeys[i].substr(3)] == "1")
+                bam_fit.insert(bam_paths.back());
         }
         if (opts.seshIni.has("commands")) {
             for (auto &item: opts.seshIni["commands"]) {
@@ -1487,6 +1583,7 @@ namespace Manager {
                 std::snprintf(buf, sizeof(buf), "%.4g", (double)bamHeightWeight((int)i));
                 extraShow.emplace_back("bam_height" + std::to_string(i), buf);
             }
+            if (bamFit(i)) extraShow.emplace_back("bam_fit" + std::to_string(i), "1");
         }
         const Show shownMode = (mode == Show::SETTINGS) ? last_mode : mode;
         if (!variantTracks.empty() && variantFileSelection >= 0 && variantFileSelection < (int)variantTracks.size()) {
@@ -2043,6 +2140,7 @@ namespace Manager {
             cl.levelsEnd.clear();
             cl.linked.clear();
             cl.sortLevels.clear();
+            cl.fitUsed = 0;  // a new view fits its own depth
             cl.resetDrawState();
         }
         const int shownBams = visibleBams();
@@ -2063,6 +2161,10 @@ namespace Manager {
                 collections[idx].bamIdx = i;
                 collections[idx].slot = slot;
                 collections[idx].rows = slot < (int)panes.size() ? panes[slot].rows : 0;  // before packing
+                if (slot < (int)panes.size() && fitApplies(i, reg->end - reg->start)) {
+                    // Packed straight to the fit capacity, so setScaling has no second pass to do
+                    collections[idx].rows = collections[idx].fitCap = fitCapacity(panes[slot].readH);
+                }
                 collections[idx].name = bamLabel(i);  // slots move when panes change
                 collections[idx].regionIdx = j;
                 collections[idx].region = &regions[j];
@@ -2546,6 +2648,7 @@ namespace Manager {
             cl.xOffset = regionLeft(cl.regionIdx) + gap;
             if (cl.slot >= 0 && cl.slot < (int)panes.size()) {
                 const PaneLayout &pane = panes[cl.slot];
+                const double lastPitch = cl.yScaling;  // last frame's, to see if a fitted pitch moved
                 cl.yOffset = pane.readTop;
                 cl.yPixels = pane.readH + pane.covH;
                 cl.paneTop = pane.top;
@@ -2555,7 +2658,11 @@ namespace Manager {
                 cl.pH = pane.pH;
                 cl.pointSlop = pane.pointSlop;
                 cl.textDrop = pane.textDrop;
-                if (cl.rows != pane.rows) {
+                cl.fitted = false;
+                if (fitApplies(cl.bamIdx, cl.region->end - cl.region->start) && pane.readH > gap) {
+                    fitCollection(cl, pane, repack);
+                    if (cl.yScaling != lastPitch) repack = true;  // a new pitch redraws the whole pane
+                } else if (cl.rows != pane.rows) {
                     cl.rows = pane.rows;
                     if (!cl.readQueue.empty()) {
                         cl.levelsStart.clear();
@@ -4215,6 +4322,7 @@ namespace Manager {
                 }
             }
         }
+        if (!plot.bam_fit.empty()) stream_reads = false;  // fitting needs every read placed first
         if (stream_reads) {
             plot.runDrawNoBufferOnCanvas(canvas);
         } else {

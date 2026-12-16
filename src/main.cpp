@@ -686,7 +686,8 @@ int main(int argc, char *argv[]) try {
                                                           plt->commandProcessed();
                                                       }
                                                   }
-                                                  plt->runDrawNoBuffer();
+                                                  if (plt->bam_fit.empty()) plt->runDrawNoBuffer();
+                                                  else plt->runDraw();  // fitting needs buffered reads
 
                                                   sk_sp<SkImage> img(plt->rasterSurface->makeImageSnapshot());
                                                   std::filesystem::path fname = "GW~" + plt->regions[0].chrom + "~" +
@@ -824,6 +825,7 @@ int main(int argc, char *argv[]) try {
                                                         }
                                                     }
                                                 }
+                                                if (!plt->bam_fit.empty()) stream_reads = false;  // fitting needs buffered reads
                                                 if (stream_reads) {
                                                     plt->runDrawNoBuffer();
                                                 } else {

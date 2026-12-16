@@ -116,8 +116,9 @@ namespace Undo {
             bool hidden;
             std::string label;
             float height{1};  // pane height weight
+            bool fit{false};  // reads fitted to the pane
             bool operator==(const BamRec& o) const {
-                return header == o.header && hidden == o.hidden && label == o.label && height == o.height;
+                return header == o.header && hidden == o.hidden && label == o.label && height == o.height && fit == o.fit;
             }
         };
 
@@ -203,7 +204,7 @@ namespace Undo {
             for (size_t i = 0; i < p.bams.size(); ++i) {
                 auto it = p.bam_labels.find(p.bam_paths[i]);
                 s.bams.push_back({p.headers[i], p.bamHidden((int)i), it == p.bam_labels.end() ? "" : it->second,
-                                  p.bamHeightWeight((int)i)});
+                                  p.bamHeightWeight((int)i), p.bamFit((int)i)});
             }
             for (auto& t : p.tracks) {
                 s.tracks.push_back({trackId(t), t.hidden, t.height_fraction, t.name,
@@ -287,7 +288,7 @@ namespace Undo {
             Change<std::vector<Utils::Marker>> markers;
             Change<std::vector<RoiRec>> rois;
             Change<std::vector<BamRec>> bams;
-            bool bamHeightsOnly{false};  // only pane heights changed
+            bool bamHeightsOnly{false};  // only pane heights or fit changed
             Change<std::vector<TrackRec>> tracks;
             Change<ViewRec> view;
             Change<std::string> theme;
@@ -349,6 +350,7 @@ namespace Undo {
                 for (size_t i = 0; s.bamHeightsOnly && i < from.bams.size(); ++i) {
                     BamRec same = from.bams[i];
                     same.height = to.bams[i].height;
+                    same.fit = to.bams[i].fit;
                     s.bamHeightsOnly = same == to.bams[i];
                 }
             }
@@ -377,7 +379,7 @@ namespace Undo {
             if (s.filters.on) return "filter";
             if (s.rois.on) return "region of interest";
             if (s.markers.on) return "markers";
-            if (s.bams.on) return s.bamHeightsOnly ? "alignment height" : "alignment files";
+            if (s.bams.on) return s.bamHeightsOnly ? "alignment layout" : "alignment files";
             if (s.tracks.on) return "tracks";
             if (!s.values.empty()) return fields()[s.values.front().first].label;
             return "change";
@@ -588,6 +590,7 @@ namespace Undo {
                 else p.bam_labels[p.bam_paths[i]] = b.label;
                 if (b.height == 1.0f) p.bam_height_weights.erase(p.bam_paths[i]);
                 else p.bam_height_weights[p.bam_paths[i]] = b.height;
+                p.setBamFit(i, b.fit);
                 p.setBamHidden(i, b.hidden);
             }
         }

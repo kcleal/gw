@@ -2884,6 +2884,52 @@ namespace Commands {
             << "    bam-height equal                 make all panes the same height\n";
     }
 
+    // 'bam-fit' lists files; 'bam-fit 0' switches bam0 between fit and scroll; 'bam-fit 0 fit'
+    // or 'bam-fit all scroll' set it. Index or 'bamN' both work.
+    Err set_bam_fit(Plot* p, const std::vector<std::string>& parts, std::ostream& out) {
+        const int n = (int)p->bams.size();
+        if (n == 0) {
+            out << "No alignment files open\n";
+            return Err::NONE;
+        }
+        if (parts.size() < 2) {
+            for (int i = 0; i < n; ++i)
+                out << "bam" << i << "  " << p->bamLabel(i) << "  " << (p->bamFit(i) ? "fit" : "scroll") << "\n";
+            return Err::NONE;
+        }
+        std::string target = parts[1];
+        std::transform(target.begin(), target.end(), target.begin(), [](unsigned char c){ return std::tolower(c); });
+        int first = 0, last = n - 1;
+        if (target != "all") {
+            if (target.rfind("bam", 0) == 0) target = target.substr(3);
+            try {
+                size_t used = 0;
+                first = last = std::stoi(target, &used);
+                if (used != target.size()) throw std::invalid_argument(target);
+            } catch (...) {
+                out << termcolor::red << "Error:" << termcolor::reset << " expected a file index, bamN or 'all'\n";
+                return Err::SILENT;
+            }
+            if (first < 0 || first >= n) {
+                out << termcolor::red << "Error:" << termcolor::reset << " file index must be 0-" << n - 1 << "\n";
+                return Err::SILENT;
+            }
+        }
+        int mode = -1;  // -1 switches each file
+        if (parts.size() > 2) {
+            if (parts[2] == "fit" || parts[2] == "on") mode = 1;
+            else if (parts[2] == "scroll" || parts[2] == "off") mode = 0;
+            else {
+                out << termcolor::red << "Error:" << termcolor::reset << " expected 'fit' or 'scroll'\n";
+                return Err::SILENT;
+            }
+        }
+        for (int i = first; i <= last; ++i) p->setBamFit(i, mode < 0 ? !p->bamFit(i) : mode == 1);
+        if (p->opts.tlen_yscale)
+            out << "Note: fit applies once the insert-size layout (tlen-y) is off\n";
+        return Err::NONE;
+    }
+
     Err set_bam_height(Plot* p, const std::vector<std::string>& parts, std::ostream& out) {
         const int n = (int)p->bams.size();
         if (n == 0) {
@@ -3393,6 +3439,7 @@ namespace Commands {
                 {"track-height", PARAMS { return set_track_height(p, command, parts, out); }},
                 {"region-width", PARAMS { return set_region_width(p, parts, out); }},
                 {"bam-height", PARAMS { return set_bam_height(p, parts, out); }},
+                {"bam-fit", PARAMS { return set_bam_fit(p, parts, out); }},
                 {"track-labels", PARAMS { return set_track_labels(p, parts, out); }},
                 {"track-scroll", PARAMS { return set_track_scroll(p, parts, out); }},
                 {"sort",     PARAMS { return sort_command(p, command, parts, out); }},

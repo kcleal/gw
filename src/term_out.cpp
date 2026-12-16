@@ -78,6 +78,7 @@ namespace Term {
         out << termcolor::green << "settings                         " << termcolor::reset << "Open the settings menu'\n";
 		out << termcolor::green << "snapshot, s      path?           " << termcolor::reset << "Save current window as image e.g. 's', or 's view.png',\n                                 or vcf columns can be used 's {pos}_{info.SU}.png'\n";
         out << termcolor::green << "soft-clips, sc                   " << termcolor::reset << "Toggle soft-clips\n";
+        out << termcolor::green << "bam-fit          index? mode?    " << termcolor::reset << "Fit an alignment pane's rows to its height (autoscale), or\n                                 keep them readable and scroll e.g. 'bam-fit 0 fit'\n";
         out << termcolor::green << "bam-height       index? number?  " << termcolor::reset << "Resize alignment panes e.g. 'bam-height 0 0.7', '2,1',\n                                 or 'equal'. Use 'bam-height' alone to list heights\n";
         out << termcolor::green << "region-width     index? number?  " << termcolor::reset << "Resize region columns e.g. 'region-width 0 0.7', '2,1',\n                                 or 'equal'. Use 'region-width' alone to list widths\n";
         out << termcolor::green << "sort             strand/hap/pos  " << termcolor::reset << "Sort reads by strand, haplotype, and/or pos\n";
@@ -478,6 +479,18 @@ namespace Term {
                    "        tab-track-height 0.25\n\n";
         } else if (s == "tags") {
             out << "    Print selected sam tags.\n        This will print all the tags of the selected read\n\n";
+        } else if (s == "bam-fit") {
+            out << "    Choose how an alignment pane shows more reads than fit its height.\n"
+                   "        scroll  rows keep a readable height; deeper reads are scrolled to (the default)\n"
+                   "        fit     rows shrink so the whole pileup is shown, down to one device pixel\n"
+                   "                per row (two rows per point on a HiDPI screen); deeper reads still\n"
+                   "                scroll. A shallow pileup keeps the normal row height\n"
+                   "    Fit is not used for very large regions (low_memory) or with tlen-y.\n"
+                   "    Examples:\n"
+                   "        bam-fit                  # list files and their mode\n"
+                   "        bam-fit 0                # switch bam0 between fit and scroll\n"
+                   "        bam-fit 1 fit            # fit bam1\n"
+                   "        bam-fit all scroll       # every file back to scrolling\n\n";
         } else if (s == "bam-height") {
             out << "    Resize the alignment panes when several alignment files are shown.\n"
                    "        With one index, that file gets the fraction of the alignment area given and the\n"

@@ -224,6 +224,15 @@ namespace Manager {
         void dragPaneDivider(int s, float y);       // move that line to y, keeping both panes usable
         void setBamHeights(const std::vector<float> &weights);  // by file index; empty: equal heights
         int paneDividerDrag{-1};                    // the line being dragged, or -1
+        // Alignment panes whose reads are fitted to the pane (autoscale), by path like bam_labels.
+        // A fitted pane packs reads to their true depth and shrinks the row pitch to show them,
+        // down to one device pixel per row; deeper reads scroll as usual.
+        std::set<std::string> bam_fit;
+        bool bamFit(int bamIdx) const;
+        void setBamFit(int bamIdx, bool fit);
+        bool fitApplies(int bamIdx, int regionLen) const;  // fit is on and possible for this view
+        int fitCapacity(float readH) const;                // most rows a pane of this height can fit
+        void fitCollection(Segs::ReadCollection &cl, const PaneLayout &pane, bool &repack);
         double lastPaneDividerPress{-1};
         int lastPaneDividerIdx{-1};
         double lastDividerPress{-1};                   // seconds, for double-click to reset

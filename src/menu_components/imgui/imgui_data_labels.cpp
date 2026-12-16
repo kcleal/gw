@@ -96,7 +96,8 @@ static LabelButtons drawLabelButtons(Manager::GwPlot* plot, const char* kind, in
         std::snprintf(id, sizeof(id), "##datalabel_fit_%s%d", kind, index);
         hit.fit = drawLabelButton(plot, id, ImVec2(pos.x + 2 * (side + 2.0f), pos.y), side,
                                   fitRows == 1 ? "Rows scroll at a readable height. Click to fit every row instead"
-                                               : "Rows fit the track. Click to keep them readable and scroll instead",
+                                  : isBam ? "Rows fit the pane (autoscale). Click to keep them readable and scroll instead"
+                                          : "Rows fit the track. Click to keep them readable and scroll instead",
                                   fitRows == 1 ? LabelGlyph::Scroll : LabelGlyph::Fit);
     }
     return hit;
@@ -192,13 +193,19 @@ void drawImGuiDataLabels(Manager::GwPlot* plot,
         float sw = lw / ms;
         float sh = lh / ms;
 
+        // Fit (autoscale) or scroll the reads; not offered for the insert-size layout
+        const int fitRows = plot->opts.alignments && !plot->opts.tlen_yscale ? (plot->bamFit(cl.bamIdx) ? 0 : 1) : -1;
+        const int pills = fitRows >= 0 ? 3 : 2;
+        auto bamButtons = [&](ImVec2 pos) {
+            const LabelButtons hit = drawLabelButtons(plot, "bam", cl.bamIdx, pos, sh, fitRows);
+            if (hit.close) askClose(true, cl.bamIdx, plot->bamLabel(cl.bamIdx));
+            if (hit.hide) pending = "hide bam" + std::to_string(cl.bamIdx);
+            if (hit.fit) pending = "bam-fit " + std::to_string(cl.bamIdx) + (fitRows == 1 ? " fit" : " scroll");
+        };
+
         char winLabel[64];
         if (!labels) {
-            if (overLabelOrButtons(sx, sy, std::max(0.0f, sw - 2 * (2.0f + sh)), sh)) {
-                const LabelButtons hit = drawLabelButtons(plot, "bam", cl.bamIdx, ImVec2(sx, sy), sh);
-                if (hit.close) askClose(true, cl.bamIdx, plot->bamLabel(cl.bamIdx));
-                if (hit.hide) pending = "hide bam" + std::to_string(cl.bamIdx);
-            }
+            if (overLabelOrButtons(sx, sy, std::max(0.0f, sw - pills * (2.0f + sh)), sh, pills)) bamButtons(ImVec2(sx, sy));
             labelIdx++;
             continue;
         }
@@ -279,11 +286,7 @@ void drawImGuiDataLabels(Manager::GwPlot* plot,
             ImGui::End();
             ImGui::PopStyleVar();
 
-            if (overLabelOrButtons(sx, sy, sw, sh)) {
-                const LabelButtons hit = drawLabelButtons(plot, "bam", cl.bamIdx, ImVec2(sx + sw + 2.0f, sy), sh);
-                if (hit.close) askClose(true, cl.bamIdx, plot->bamLabel(cl.bamIdx));
-                if (hit.hide) pending = "hide bam" + std::to_string(cl.bamIdx);
-            }
+            if (overLabelOrButtons(sx, sy, sw, sh, pills)) bamButtons(ImVec2(sx + sw + 2.0f, sy));
         }
 
         labelIdx++;
