@@ -1177,10 +1177,13 @@ static void testCircosPlot() {
     io.AddMousePosEvent(mid.x, mid.y); frame();
     io.AddMouseWheelEvent(0, 3); frame(); frame();
     assert(circos.zoom > 1.5f);
+    // The zoom keeps the point under the pointer, so it pans too when the pointer is not over the
+    // ring's centre (which is above the legend, not at the middle of the canvas)
+    const ImVec2 zoomedPan = circos.pan;
     io.AddMouseButtonEvent(0, true); frame();
     io.AddMousePosEvent(mid.x + 30, mid.y + 20); frame(); frame();
     io.AddMouseButtonEvent(0, false); frame();
-    assert(std::fabs(circos.pan.x - 30) < 1.0f && std::fabs(circos.pan.y - 20) < 1.0f);
+    assert(std::fabs(circos.pan.x - zoomedPan.x - 30) < 1.0f && std::fabs(circos.pan.y - zoomedPan.y - 20) < 1.0f);
     // Hidden chromosomes drop their variants: only the deletion is on chr1 alone
     circos.zoom = 1; circos.pan = ImVec2(0, 0);
     for (auto& c : circos.chroms) c.shown = c.name == "chr1";
@@ -1262,13 +1265,36 @@ static void testCircosPlot() {
     auto* guard = ImGui::FindWindowByName("Draw all variants?##circos_guard");
     assert(guard && guard->Active);
 
+    // Chromosomes in the alignment file's order, then the reference's others: a reference with
+    // chrX before chr2, and an alignment header with chr2 before chrX and "1" spelt without chr
+    {
+        const std::string faPath = (std::filesystem::temp_directory_path() / ("gw-circos-order-" + stamp + ".fa")).string();
+        std::ofstream(faPath) << ">chr1\nACGTACGTAC\n>chrX\nACGTACGTAC\n>chr2\nACGTACGTAC\n>chrM\nACGTACGTAC\n";
+        assert(fai_build(faPath.c_str()) == 0);
+        plot.fai = fai_load(faPath.c_str());
+        assert(plot.fai);
+        const std::string samHeader = "@SQ\tSN:1\tLN:1000000\n@SQ\tSN:chr2\tLN:800000\n@SQ\tSN:chrX\tLN:500000\n";
+        plot.headers.push_back(sam_hdr_parse(samHeader.size(), samHeader.c_str()));
+        plot.variantFileSelection = 0;
+        Menu::Circos::reset();
+        readAll();
+        std::vector<std::string> order;
+        for (const auto& c : circos.chroms) order.push_back(c.name);
+        assert((order == std::vector<std::string>{"1", "chr2", "chrX", "chrM"}));
+        assert(circos.chroms[0].length == 10 && circos.chroms[1].length == 10);  // the reference's lengths
+        fai_destroy(plot.fai);
+        plot.fai = nullptr;
+        std::filesystem::remove(faPath);
+        std::filesystem::remove(faPath + ".fai");
+    }
+
     plot.circosOpen = false;
     frame();
     Menu::Circos::reset();
     ImGui::DestroyContext();
     std::filesystem::remove(path);
     std::filesystem::remove(bigPath);
-    std::cout << "Circos plot: button, docking, chords, marks, zoom, chromosome choice, clusters and the 100,000 guard passed\n";
+    std::cout << "Circos plot: button, docking, chords, marks, zoom, chromosome choice and order, clusters and the 100,000 guard passed\n";
 }
 
 // A translocation chord (TRA with CHR2/CHR2_POS) visited from the Circos plot asks for the scene
@@ -2509,8 +2535,6 @@ int main() {
         bigPlot.setScaling();
         bigPlot.addVariantTrack(bigPath, 0, false, true);
         auto& bigTrack = bigPlot.variantTracks[0];
-        bigTrack.iterateToIndex(total + 10);
-        assert((int)bigTrack.multiLabels.size() == total);
         bigPlot.labelTableDialogOpen = true;
         auto bigFrame = [&](ImGuiID activate = 0) {
             ImGui::NewFrame(); bool redraw = false;
@@ -2528,7 +2552,12 @@ int main() {
         assert(window);
         auto* bigTable = table(3);
         assert(bigTable);
-        const float fullHeight = bigTable->InnerWindow->ContentSize.y;
+        // Only the first variants are read until a filter is set: the filter covers the whole file
+        const size_t firstRead = bigTrack.multiLabels.size();
+        assert(firstRead > 0 && (int)firstRead < total && !bigTrack.vcf.done);
+        // The rows that pass, as the table publishes them for the Circos plot
+        const std::string bigKey = bigTrack.fileName.empty() ? bigTrack.path : bigTrack.fileName;
+        auto passing = [&]() { return (int)Menu::variantTableFilter(bigKey).rows.size(); };
         bigFrame(window->GetID("##vcf_expr"));
         io.AddInputCharactersUTF8("filter == PASS"  /* any case */);
         bigFrame();
@@ -2536,16 +2565,14 @@ int main() {
         io.AddKeyEvent(ImGuiKey_Enter, false);
         int frames = 0;
         double slowest = 0;
-        float height = fullHeight;
-        while (frames < 400) {
+        while (frames < 2000 && !Menu::variantTableFilter(bigKey).complete) {
             const auto t0 = std::chrono::steady_clock::now();
             bigFrame();
             slowest = std::max(slowest, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
             ++frames;
-            height = table(3)->InnerWindow->ContentSize.y;
-            if (std::abs(height / fullHeight - 0.5f) < 0.01f) break;
         }
-        assert(std::abs(height / fullHeight - 0.5f) < 0.01f);  // half the variants pass
+        assert((int)bigTrack.multiLabels.size() == total);  // the whole file was read
+        assert(passing() == total / 2);                      // half the variants pass
         assert(slowest < 0.5);  // no frame waits on the whole file
         // Label clauses, in any case, follow the current labels without reading the file again
         auto& labelsList = bigTrack.multiLabels;
@@ -2565,11 +2592,42 @@ int main() {
         io.AddKeyEvent(ImGuiKey_Enter, true); bigFrame();
         io.AddKeyEvent(ImGuiKey_Enter, false);
         bigFrame(); bigFrame();
-        const float rowStep = fullHeight / (float)total;
-        assert(std::abs(table(3)->InnerWindow->ContentSize.y / rowStep - 50) < 1.5f);
+        assert(passing() == 50);
         for (int n = 0; n < 10; ++n) relabel(labelsList[(size_t)n], original);  // 5 PASS ones relabelled
         bigFrame(); bigFrame();
-        assert(std::abs(table(3)->InnerWindow->ContentSize.y / rowStep - 45) < 1.5f);
+        assert(passing() == 45);
+        // AND, OR, &&, ||, | and brackets, in any case, with AND binding tighter than OR
+        auto applyExpr = [&](const std::string& expr) {
+            bigFrame(window->GetID("##vcf_expr"));
+            io.AddKeyEvent(ImGuiMod_Ctrl, true); io.AddKeyEvent(ImGuiKey_A, true); bigFrame();
+            io.AddKeyEvent(ImGuiKey_A, false); io.AddKeyEvent(ImGuiMod_Ctrl, false);
+            io.AddKeyEvent(ImGuiKey_Backspace, true); bigFrame();
+            io.AddKeyEvent(ImGuiKey_Backspace, false);
+            io.AddInputCharactersUTF8(expr.c_str());
+            bigFrame();
+            io.AddKeyEvent(ImGuiKey_Enter, true); bigFrame();
+            io.AddKeyEvent(ImGuiKey_Enter, false);
+        };
+        auto rowsAfterReading = [&]() {
+            bigFrame();
+            for (int f = 0; f < 2000 && !Menu::variantTableFilter(bigKey).complete; ++f) bigFrame();
+            assert(Menu::variantTableFilter(bigKey).complete);
+            return passing();
+        };
+        // 45 PASS and Checked, then b2 and b4 (LowQual, not Checked)
+        applyExpr("(FILTER == PASS AND Label == Checked) OR ID == b2 || id == \"b4\"");
+        assert(rowsAfterReading() == 47);
+        // b1 is PASS and not Checked
+        applyExpr("filter == PASS && (label == Checked | ID == b1)");
+        assert(rowsAfterReading() == 46);
+        // Without the brackets AND comes first: PASS and Checked, or b1
+        applyExpr("ID == b1 or FILTER == PASS and Label == Checked");
+        assert(rowsAfterReading() == 46);
+        applyExpr("ID == b2 or (FILTER == PASS and Label == Checked) and ID == b3");
+        assert(rowsAfterReading() == 1);
+        // An expression that cannot be read filters nothing
+        applyExpr("(FILTER == PASS");
+        assert(rowsAfterReading() == total);
         std::filesystem::remove(bigPath);
     }
     std::filesystem::remove(indexedPath + ".tbi");

@@ -13,13 +13,39 @@ Set fso = CreateObject("Scripting.FileSystemObject")
 strLPath = objShell.SpecialFolders("Desktop")
 strAPath = objShell.SpecialFolders("AppData")
 
+Const msysBash = "C:\msys64\usr\bin\bash.exe"
+Const gwExe = "C:\msys64\ucrt64\bin\gw.exe"
+
+' ==============================================================================
+' 1b. Check MSYS2 is installed: GW is installed through it
+' ==============================================================================
+If Not fso.FileExists(msysBash) Then
+  Dim answer
+  answer = MsgBox("GW runs inside MSYS2, which was not found in C:\msys64." & vbCrLf & vbCrLf & _
+    "Install MSYS2 first: download its installer from www.msys2.org, run it, and keep the " & _
+    "suggested folder, C:\msys64. Then run this GW installer again." & vbCrLf & vbCrLf & _
+    "Open www.msys2.org now?", vbYesNo + vbExclamation, "GW installer")
+  If answer = vbYes Then objShell.Run "https://www.msys2.org"
+  WScript.Quit 1
+End If
+
 ' ==============================================================================
 ' 2. Download and Install 'gw' via MSYS2 UCRT64
 ' ==============================================================================
 ' We set MSYSTEM=UCRT64 and call bash directly to safely execute the pacman command.
 Dim msysCommand
+' The window stays open while it runs, so the download and install can be followed
+Dim installResult
 msysCommand = "cmd.exe /c set MSYSTEM=UCRT64 && C:\msys64\usr\bin\bash.exe --login -c ""pacman -Sy --noconfirm mingw-w64-ucrt-x86_64-gw"""
-objShell.Run msysCommand, 0, True
+installResult = objShell.Run(msysCommand, 1, True)
+If installResult <> 0 Or Not fso.FileExists(gwExe) Then
+  MsgBox "GW could not be installed through MSYS2 (pacman exit code " & installResult & ")." & vbCrLf & vbCrLf & _
+    "Open MSYS2 UCRT64 from the Start menu and run:" & vbCrLf & _
+    "    pacman -Syu" & vbCrLf & _
+    "    pacman -S mingw-w64-ucrt-x86_64-gw" & vbCrLf & vbCrLf & _
+    "to see what went wrong, then run this installer again.", vbCritical, "GW installer"
+  WScript.Quit 1
+End If
 
 ' ==============================================================================
 ' 3. Add UCRT64 Binary Directory to PATH
@@ -130,5 +156,8 @@ objShortcut.WorkingDirectory = strWorkDir
 objShortcut.Description = strProgramTitle
 objShortcut.IconLocation = iconPath
 objShortcut.Save
+
+MsgBox "GW is installed." & vbCrLf & vbCrLf & _
+  "Open it with the gw shortcut on your Desktop or in the Start menu.", vbInformation, "GW installer"
 
 WScript.Quit

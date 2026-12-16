@@ -101,6 +101,9 @@ the whole genome as a circle, with every variant in its place. It opens docked b
 Variants panel; press `D` in its title bar to float it as a window of its own, which you can move
 and make as large as you like.
 
+Chromosomes go round the circle in the order of the first alignment file's header, then any
+others in the reference; without an alignment file, in the reference's order.
+
 From the outside in, the plot shows:
 
 - **Chromosome names and ticks.** Tick labels appear once the plot is large or zoomed in
@@ -109,15 +112,18 @@ From the outside in, the plot shows:
   chromosome
 - **Coverage** (off by default). Tick **Coverage** to sample read depth from the open alignment
   files. GW reads a short window at the middle of each of about 720 bins through the index, so it
-  is quick even for whole genomes, and fills in the ring while you carry on
+  is quick even for whole genomes, and fills in the ring while you carry on. Zoom in and the
+  profile sharpens, down to 16 bp bins: once the view settles, GW reads finer bins for what is on
+  screen in the background and swaps them in when they are all read, so zooming stays smooth
 - **Variant rings.** One ring each for structural variants, small indels and SNVs. Each
   variant is a short mark at its position, as wide as the variant when there is room
 - **Chords.** A structural variant with two breakpoints is a curve between them: translocations
   and breakends (`BND`, or an SV whose `CHR2` names another chromosome) join two chromosomes, and
   deletions, duplications and inversions large enough to show join their start and `END`
 
-Colours follow the theme's colours for read pairs: deletions, duplications, inversions,
-insertions and translocations as in the alignment view, with small indels and SNVs in two quieter
+Colours follow the theme's colours for read pairs: deletions, duplications, inversions and
+insertions as in the alignment view. Translocations and breakends are grey on light themes and
+gold on dark ones, so they stand out against the plot's background, with small indels and SNVs in two quieter
 colours. A legend in the corner gives the number of each kind.
 
 | To... | Do this |
@@ -136,9 +142,9 @@ small dot (a mark) or circles at both ends (a chord).
 
 The plot follows the Variants panel's filters: with a **Filter** or **Expr** filter applied, only
 the variants that pass it are drawn, and the count at the top right reads, for example,
-"1,204 of 5,000 variants, filtered". While the plot is open, GW reads the rest of the file for
-the filter a slice at a time, and the plot fills in as matches are found. Clusters are formed
-from the variants that pass.
+"1,204 of 5,000 variants, filtered". A filter covers the whole file, so GW reads the rest of it a
+slice at a time, and the plot fills in as matches are found. Clusters are formed from the
+variants that pass.
 
 The plot reads the variant file again by itself, a slice at a time, so GW stays responsive while
 a large file is drawn; the count at the top right shows progress. Before drawing more than 100,000
@@ -278,21 +284,31 @@ shown:
 
 ### Filtering the variant list
 
-For VCF and BCF files, the **Expr** box under the list filters it by an expression. Join clauses
-with `&`; each is `FIELD OP VALUE` with `==`, `!=`, `<`, `<=`, `>` or `>=`. Fields are the VCF
-columns (`FILTER`, `QUAL`, ...), INFO and FORMAT tags (optionally as `INFO.SU` or `FORMAT.PE`) and
-`Label`, the variant's current label. Field names are matched in any case (`filter` finds
-`FILTER`), though an exact match comes first:
+For VCF and BCF files, the **Expr** box under the list filters it by an expression. Each clause
+is `FIELD OP VALUE` with `==`, `!=`, `<`, `<=`, `>` or `>=`. Fields are the VCF columns (`FILTER`,
+`QUAL`, ...), INFO and FORMAT tags (optionally as `INFO.SU` or `FORMAT.PE`) and `Label`, the
+variant's current label. Field names are matched in any case (`filter` finds `FILTER`), though an
+exact match comes first. Put a value in quotes if it has spaces, or the words `and` or `or`.
+
+Join clauses with `AND` (or `&`, `&&`) and `OR` (or `|`, `||`), in any case, and group them with
+brackets. `AND` binds tighter than `OR`, so `A OR B AND C` is `A OR (B AND C)`:
 
 ```
 FILTER == PASS
 INFO.SU > 3 & FORMAT.PE >= 2
 FILTER == PASS & Label == FAIL
+(SVTYPE == DEL OR SVTYPE == DUP) AND QUAL >= 30
+Label == FAIL || (FILTER != PASS && INFO.SU < 3)
 ```
 
-A `Label` clause follows your labelling as you go. The other clauses are worked out once by
-reading the file, a little each frame, so even a large file never stops the window: the list
-fills in as matching variants are found, with "Filtering..." shown until it is done.
+If the expression can't be read, for example a bracket is missing, the list is not filtered and a
+line under the box says why.
+
+Both the **Filter** box and **Expr** cover the whole file, not only the variants read so far.
+While one is set, GW reads the rest of the file a little each frame, so even a large file never
+stops the window: the list fills in as matching variants are found, with "Filtering..." and the
+number of variants read shown until it is done. A `Label` clause follows your labelling as you
+go. The other clauses are worked out once per variant, from that same pass through the file.
 
 ## Label file format
 

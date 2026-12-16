@@ -7,6 +7,7 @@
 #include <cctype>
 #include <cfloat>
 #include <cstring>
+#include <functional>
 #include <filesystem>
 #include <string>
 #include <unordered_map>
@@ -256,131 +257,234 @@ static bool isLabelField(const std::string& field) {
     return lower == "label";
 }
 
-// Splits an expression into its Label clauses (Label, LABEL, label == / != a value), checked
-// against each row's current label, and the rest, checked against the VCF record
-static void splitLabelClauses(const std::string& expr, std::string& vcfExpr,
-                              std::vector<std::pair<bool, std::string>>& labelClauses) {
-    vcfExpr.clear();
-    labelClauses.clear();
-    for (const auto& raw : Utils::split(expr, '&')) {
-        std::string clause = raw;
-        while (!clause.empty() && clause.front() == ' ') clause.erase(0, 1);
-        while (!clause.empty() && clause.back() == ' ') clause.pop_back();
-        if (clause.empty()) continue;
-        bool handled = false;
-        for (const char* op : {"==", "!="}) {
-            const auto at = clause.find(op);
-            if (at == std::string::npos) continue;
-            std::string field = clause.substr(0, at), value = clause.substr(at + 2);
-            while (!field.empty() && field.back() == ' ') field.pop_back();
-            while (!value.empty() && value.front() == ' ') value.erase(0, 1);
-            if (isLabelField(field)) {
-                labelClauses.push_back({op[0] == '=', value});
-                handled = true;
-            }
-            break;
+// An Expr filter: clauses such as INFO.SU > 3 or FILTER == PASS, joined by AND (also &, &&) and
+// OR (also |, ||), with AND binding tighter, and grouped with brackets. Label clauses are checked
+// against each row's current label, so they follow relabelling at once; the rest are checked
+// against the VCF record, and their results kept, one bit per clause
+struct ExprClause {
+    std::string field, op, value;
+    bool label{false};   // a Label clause
+    bool valid{true};    // not understood: passes, as an empty filter does
+    int bit{-1};         // the bit of a record clause
+};
+
+struct ExprNode {
+    enum Kind { Clause, And, Or } kind{Clause};
+    int clause{-1};      // Clause
+    int a{-1}, b{-1};    // And, Or
+};
+
+struct ParsedExpr {
+    std::vector<ExprClause> clauses;
+    std::vector<ExprNode> nodes;
+    int root{-1};
+    std::string error;   // why it could not be read; empty when it could
+    std::string recordKey;  // the record clauses, to tell whether results kept still apply
+    int recordClauses{0};
+};
+
+static constexpr int maxRecordClauses = 64;
+
+static std::string trimmed(std::string v) {
+    while (!v.empty() && std::isspace((unsigned char)v.front())) v.erase(0, 1);
+    while (!v.empty() && std::isspace((unsigned char)v.back())) v.pop_back();
+    return v;
+}
+
+// FIELD OP VALUE, the value may be in quotes
+static ExprClause parseClause(const std::string& text) {
+    ExprClause c;
+    static const char* ops[] = {">=", "<=", "!=", "==", ">", "<", "=", nullptr};
+    size_t at = std::string::npos;
+    const char* op = nullptr;
+    for (int oi = 0; ops[oi]; ++oi) {
+        const size_t pos = text.find(ops[oi]);
+        // The operator that starts first; at a tie the longer one, listed first
+        if (pos != std::string::npos && (at == std::string::npos || pos < at)) { at = pos; op = ops[oi]; }
+    }
+    if (!op) { c.valid = false; return c; }
+    c.field = trimmed(text.substr(0, at));
+    c.op = std::strcmp(op, "=") == 0 ? "==" : op;
+    c.value = trimmed(text.substr(at + std::strlen(op)));
+    if (c.value.size() >= 2 && (c.value.front() == '"' || c.value.front() == '\'') && c.value.back() == c.value.front())
+        c.value = c.value.substr(1, c.value.size() - 2);
+    c.valid = !c.field.empty() && !c.value.empty();
+    c.label = c.valid && isLabelField(c.field) && (c.op == "==" || c.op == "!=");
+    return c;
+}
+
+static ParsedExpr parseExpr(const std::string& expr) {
+    ParsedExpr px;
+    // Tokens: ( ) AND OR and clause text. Quoted text is kept whole
+    enum Tok { LParen, RParen, AndOp, OrOp, Text };
+    std::vector<std::pair<Tok, std::string>> toks;
+    std::string text;
+    auto flush = [&]() {
+        std::string t = trimmed(text);
+        if (!t.empty()) toks.push_back({Text, t});
+        text.clear();
+    };
+    auto wordAt = [&](size_t i, const char* w) {
+        const size_t n = std::strlen(w);
+        if (i + n > expr.size()) return false;
+        for (size_t k = 0; k < n; ++k)
+            if (std::toupper((unsigned char)expr[i + k]) != w[k]) return false;
+        auto sep = [](char ch) { return std::isspace((unsigned char)ch) || ch == '(' || ch == ')'; };
+        return (i == 0 || sep(expr[i - 1])) && (i + n == expr.size() || sep(expr[i + n]));
+    };
+    char quote = 0;
+    for (size_t i = 0; i < expr.size(); ++i) {
+        const char ch = expr[i];
+        if (quote) { text += ch; if (ch == quote) quote = 0; continue; }
+        if (ch == '"' || ch == '\'') { quote = ch; text += ch; continue; }
+        if (ch == '(' || ch == ')') { flush(); toks.push_back({ch == '(' ? LParen : RParen, ""}); continue; }
+        if (ch == '&' || ch == '|') {
+            flush();
+            toks.push_back({ch == '&' ? AndOp : OrOp, ""});
+            if (i + 1 < expr.size() && expr[i + 1] == ch) ++i;
+            continue;
         }
-        if (!handled) vcfExpr += (vcfExpr.empty() ? "" : " & ") + clause;
+        if (wordAt(i, "AND") || wordAt(i, "OR")) {
+            const bool isAnd = wordAt(i, "AND");
+            flush();
+            toks.push_back({isAnd ? AndOp : OrOp, ""});
+            i += isAnd ? 2 : 1;
+            continue;
+        }
+        text += ch;
+    }
+    flush();
+    if (toks.empty()) return px;
+
+    // expr := term (OR term)*   term := factor (AND factor)*   factor := ( expr ) | clause
+    size_t pos = 0;
+    auto addNode = [&](ExprNode n) { px.nodes.push_back(n); return (int)px.nodes.size() - 1; };
+    std::function<int()> parseOr, parseAnd, parseFactor;
+    parseFactor = [&]() -> int {
+        if (pos >= toks.size()) { px.error = "the expression ends early"; return -1; }
+        const auto& t = toks[pos];
+        if (t.first == LParen) {
+            ++pos;
+            const int inner = parseOr();
+            if (inner < 0) return -1;
+            if (pos >= toks.size() || toks[pos].first != RParen) { px.error = "a closing bracket is missing"; return -1; }
+            ++pos;
+            return inner;
+        }
+        if (t.first != Text) {
+            px.error = t.first == RParen ? "a ')' has no matching '('" : "AND or OR needs a clause on each side";
+            return -1;
+        }
+        ++pos;
+        ExprClause c = parseClause(t.second);
+        if (!c.valid) { px.error = "'" + t.second + "' is not FIELD OP VALUE"; return -1; }
+        if (!c.label) {
+            if (px.recordClauses >= maxRecordClauses) { px.error = "too many clauses"; return -1; }
+            c.bit = px.recordClauses++;
+            px.recordKey += c.field + '\x1f' + c.op + '\x1f' + c.value + '\x1e';
+        }
+        px.clauses.push_back(c);
+        ExprNode n;
+        n.clause = (int)px.clauses.size() - 1;
+        return addNode(n);
+    };
+    parseAnd = [&]() -> int {
+        int left = parseFactor();
+        while (left >= 0 && pos < toks.size() && toks[pos].first == AndOp) {
+            ++pos;
+            const int right = parseFactor();
+            if (right < 0) return -1;
+            ExprNode n; n.kind = ExprNode::And; n.a = left; n.b = right;
+            left = addNode(n);
+        }
+        return left;
+    };
+    parseOr = [&]() -> int {
+        int left = parseAnd();
+        while (left >= 0 && pos < toks.size() && toks[pos].first == OrOp) {
+            ++pos;
+            const int right = parseAnd();
+            if (right < 0) return -1;
+            ExprNode n; n.kind = ExprNode::Or; n.a = left; n.b = right;
+            left = addNode(n);
+        }
+        return left;
+    };
+    px.root = parseOr();
+    if (px.root >= 0 && pos < toks.size())
+        px.error = toks[pos].first == RParen ? "a ')' has no matching '('" : "AND or OR is missing between clauses";
+    if (!px.error.empty()) px.root = -1;
+    return px;
+}
+
+// One record clause against the record's fields. A field the record does not have fails
+static bool clausePasses(const std::vector<RowData>& rows, const ExprClause& c) {
+    std::string key = isLabelField(c.field) ? std::string("Label") : c.field;
+    if (key.size() > 5 && key.substr(0, 5) == "INFO.") key = key.substr(5);
+    else if (key.size() > 7 && key.substr(0, 7) == "FORMAT.") key = key.substr(7);
+    std::string rowVal;
+    bool found = false;
+    for (const auto& rd : rows) {
+        if (rd.isSection) continue;
+        if (rd.label == key) { rowVal = rd.plainValue; found = true; break; }
+    }
+    // Then in any case, so 'filter == PASS' works as 'FILTER == PASS' does
+    auto sameIgnoringCase = [](const std::string& a, const std::string& b) {
+        return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
+            return std::tolower((unsigned char)x) == std::tolower((unsigned char)y);
+        });
+    };
+    for (size_t r = 0; !found && r < rows.size(); ++r)
+        if (!rows[r].isSection && sameIgnoringCase(rows[r].label, key)) { rowVal = rows[r].plainValue; found = true; }
+    if (!found) return false;
+    // Numbers compare as numbers, anything else as text
+    try {
+        size_t used = 0;
+        const double rv = std::stod(rowVal, &used);
+        if (used != rowVal.size()) throw std::invalid_argument(rowVal);
+        const double ev = std::stod(c.value, &used);
+        if (used != c.value.size()) throw std::invalid_argument(c.value);
+        if (c.op == ">") return rv > ev;
+        if (c.op == "<") return rv < ev;
+        if (c.op == ">=") return rv >= ev;
+        if (c.op == "<=") return rv <= ev;
+        if (c.op == "==") return rv == ev;
+        return rv != ev;
+    } catch (...) {
+        if (c.op == "==") return rowVal == c.value;
+        if (c.op == "!=") return rowVal != c.value;
+        return false;  // no < or > on text
     }
 }
 
-static bool labelClausesPass(const std::vector<std::pair<bool, std::string>>& clauses, const std::string& label) {
-    for (const auto& [equal, value] : clauses)
-        if ((label == value) != equal) return false;
-    return true;
+// The results of an expression's record clauses for one record, a bit each
+static uint64_t recordClauseBits(const std::vector<RowData>& rows, const ParsedExpr& px) {
+    uint64_t bits = 0;
+    for (const auto& c : px.clauses)
+        if (c.bit >= 0 && clausePasses(rows, c)) bits |= (uint64_t)1 << c.bit;
+    return bits;
 }
 
-// Evaluate a simple VCF expression filter: "INFO.SU > 3 & FORMAT.PE >= 2"
-// Returns true if the record passes (or if expr is empty / not parseable).
-static bool evalVcfExpr(const std::vector<RowData>& rows, const std::string& expr) {
-    if (expr.empty()) return true;
-
-    // Split on '&' (we only support AND for now)
-    auto clauses = Utils::split(expr, '&');
-    for (const auto& raw : clauses) {
-        std::string clause = raw;
-        // trim
-        while (!clause.empty() && clause.front() == ' ') clause = clause.substr(1);
-        while (!clause.empty() && clause.back()  == ' ') clause.pop_back();
-        if (clause.empty()) continue;
-
-        // Parse: FIELD OP VALUE  where FIELD = "INFO.KEY" or "FORMAT.KEY" or plain key
-        // Operators: >= <= > < == !=
-        static const char* ops[] = {">=", "<=", "!=", ">", "<", "==", nullptr};
-        std::string field, opStr, valStr;
-        bool parsed = false;
-        for (int oi = 0; ops[oi]; ++oi) {
-            auto pos = clause.find(ops[oi]);
-            if (pos != std::string::npos) {
-                field  = clause.substr(0, pos);
-                opStr  = ops[oi];
-                valStr = clause.substr(pos + std::strlen(ops[oi]));
-                while (!field.empty()  && field.back()  == ' ') field.pop_back();
-                while (!valStr.empty() && valStr.front() == ' ') valStr = valStr.substr(1);
-                while (!valStr.empty() && valStr.back()  == ' ') valStr.pop_back();
-                parsed = true;
-                break;
-            }
-        }
-        if (!parsed || field.empty() || valStr.empty()) continue;
-
-        // Resolve field: strip "INFO." or "FORMAT." prefix to get the bare key
-        std::string key = isLabelField(field) ? std::string("Label") : field;
-        if (key.size() > 5 && key.substr(0, 5) == "INFO.") {
-            key = key.substr(5);
-        } else if (key.size() > 7 && key.substr(0, 7) == "FORMAT.") {
-            key = key.substr(7);
-        }
-
-        // Find value in rows (skip section headers)
-        std::string rowVal;
-        bool found = false;
-        for (const auto& rd : rows) {
-            if (rd.isSection) continue;
-            if (rd.label == key) { rowVal = rd.plainValue; found = true; break; }
-        }
-        // Then in any case, so 'filter == PASS' works as 'FILTER == PASS' does
-        auto sameIgnoringCase = [](const std::string& a, const std::string& b) {
-            return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
-                return std::tolower((unsigned char)x) == std::tolower((unsigned char)y);
-            });
-        };
-        for (size_t r = 0; !found && r < rows.size(); ++r) {
-            if (!rows[r].isSection && sameIgnoringCase(rows[r].label, key)) { rowVal = rows[r].plainValue; found = true; }
-        }
-        if (!found) return false; // field not present → filter out
-
-        // Compare: try numeric first, fall back to string
-        try {
-            double rv = std::stod(rowVal);
-            double ev = std::stod(valStr);
-            bool ok = false;
-            if (opStr == ">")  ok = rv >  ev;
-            else if (opStr == "<")  ok = rv <  ev;
-            else if (opStr == ">=") ok = rv >= ev;
-            else if (opStr == "<=") ok = rv <= ev;
-            else if (opStr == "==") ok = rv == ev;
-            else if (opStr == "!=") ok = rv != ev;
-            if (!ok) return false;
-        } catch (...) {
-            // string compare
-            bool ok = false;
-            if (opStr == "==") ok = rowVal == valStr;
-            else if (opStr == "!=") ok = rowVal != valStr;
-            else return false; // can't do < > on strings
-            if (!ok) return false;
-        }
-    }
-    return true;
+// The whole expression, from a record's clause results and the row's label
+static bool exprPasses(const ParsedExpr& px, int node, uint64_t bits, const std::string& label) {
+    if (node < 0) return true;
+    const ExprNode& n = px.nodes[(size_t)node];
+    if (n.kind == ExprNode::And) return exprPasses(px, n.a, bits, label) && exprPasses(px, n.b, bits, label);
+    if (n.kind == ExprNode::Or) return exprPasses(px, n.a, bits, label) || exprPasses(px, n.b, bits, label);
+    const ExprClause& c = px.clauses[(size_t)n.clause];
+    if (c.label) return (label == c.value) == (c.op == "==");
+    return (bits >> c.bit) & 1;
 }
 
 // The expression filter's result for each variant. Looking variants up one at a time re-reads an
 // unindexed VCF from the start for each one, so the unknown results are filled from one pass
 // through the file instead, a time slice per frame, with the matches shown as they are found.
 struct ExprFilterState {
-    std::string expr;
+    std::string expr;               // the record clauses the results are for (ParsedExpr::recordKey)
     int sample{-2};
-    std::vector<signed char> pass;  // per label: -1 not known yet, 0 or 1
+    std::vector<signed char> known; // per label: 1 once its record has been read
+    std::vector<uint64_t> bits;     // per label: its record clause results
+    std::vector<signed char> queued; // per label: waiting in the pass through the file
     // The pass through the file
     htsFile* fp{nullptr};
     bcf_hdr_t* hdr{nullptr};
@@ -393,6 +497,7 @@ struct ExprFilterState {
         if (fp) hts_close(fp);
         rec = nullptr; hdr = nullptr; fp = nullptr;
         wanted.clear(); remaining = 0;
+        queued.clear();
     }
     bool scanning() const { return fp != nullptr; }
     ~ExprFilterState() { close(); }
@@ -400,37 +505,41 @@ struct ExprFilterState {
 
 // Fills unknown results for visibleRows within a time budget. Returns how many are still unknown.
 static size_t updateExprFilter(ExprFilterState& st, HGW::GwVariantTrack& vt, std::vector<Utils::Label>& labels,
-                               const std::vector<int>& visibleRows, const std::string& expr, int sample) {
-    if (st.expr != expr || st.sample != sample) {
+                               const std::vector<int>& visibleRows, const ParsedExpr& px, int sample, bool moreToLoad) {
+    if (st.expr != px.recordKey || st.sample != sample) {
         st.close();
-        st.pass.assign(labels.size(), -1);
-        st.expr = expr;
+        st.known.assign(labels.size(), 0);
+        st.bits.assign(labels.size(), 0);
+        st.expr = px.recordKey;
         st.sample = sample;
     }
-    if (st.pass.size() != labels.size()) {  // more variants were read from the file
-        st.close();
-        st.pass.resize(labels.size(), -1);
+    if (st.known.size() != labels.size()) {  // more variants were read from the file
+        st.known.resize(labels.size(), 0);
+        st.bits.resize(labels.size(), 0);
     }
     std::vector<int> unknown;
-    for (int i : visibleRows) if (st.pass[(size_t)i] < 0) unknown.push_back(i);
+    for (int i : visibleRows) if (!st.known[(size_t)i]) unknown.push_back(i);
     if (unknown.empty()) {
-        st.close();
+        if (!moreToLoad) st.close();  // else the pass waits, where it is, for the next variants
         return 0;
     }
     const double deadline = ImGui::GetTime() + 0.03;
     auto decide = [&](int i, const std::string* line) {
-        st.pass[(size_t)i] = evalVcfExpr(parseVariantDetailRows(vt, labels[(size_t)i], sample, line), expr) ? 1 : 0;
+        st.bits[(size_t)i] = recordClauseBits(parseVariantDetailRows(vt, labels[(size_t)i], sample, line), px);
+        st.known[(size_t)i] = 1;
     };
     const bool fromFile = vt.type == HGW::TrackType::VCF && !vt.vcf.cacheStdin &&
                           vt.vcf.kind != HGW::STDIN && !vt.vcf.path.empty();
-    // A few variants, or variants only in memory: look each one up
-    if (!fromFile || (!st.scanning() && unknown.size() <= 32)) {
+    // A few variants, or variants only in memory: look each one up. Not in an unindexed file,
+    // where each lookup reads from the start, nor while the file is still being loaded
+    const bool indexed = vt.vcf.idx_v || vt.vcf.idx_t;
+    if (!fromFile || (!st.scanning() && unknown.size() <= 32 && indexed && !moreToLoad)) {
         for (int i : unknown) {
             decide(i, nullptr);
             if (ImGui::GetTime() > deadline) break;
         }
         size_t left = 0;
-        for (int i : unknown) left += st.pass[(size_t)i] < 0;
+        for (int i : unknown) left += !st.known[(size_t)i];
         return left;
     }
     if (!st.scanning()) {
@@ -438,12 +547,18 @@ static size_t updateExprFilter(ExprFilterState& st, HGW::GwVariantTrack& vt, std
         st.hdr = st.fp ? bcf_hdr_read(st.fp) : nullptr;
         if (!st.hdr) {  // unreadable: treat as not matching rather than retrying every frame
             st.close();
-            for (int i : unknown) st.pass[(size_t)i] = 0;
+            for (int i : unknown) { st.bits[(size_t)i] = 0; st.known[(size_t)i] = 1; }
             return 0;
         }
         st.rec = bcf_init1();
-        for (int i : unknown) st.wanted[labels[(size_t)i].chrom + '\t' + labels[(size_t)i].variantId].push_back(i);
-        st.remaining = unknown.size();
+    }
+    // Rows loaded since the pass started join it: they are further on in the file
+    if (st.queued.size() < st.known.size()) st.queued.resize(st.known.size(), 0);
+    for (int i : unknown) {
+        if (st.queued[(size_t)i]) continue;
+        st.queued[(size_t)i] = 1;
+        st.wanted[labels[(size_t)i].chrom + '\t' + labels[(size_t)i].variantId].push_back(i);
+        ++st.remaining;
     }
     kstring_t ks{0, 0, nullptr};
     int n = 0;
@@ -457,7 +572,7 @@ static size_t updateExprFilter(ExprFilterState& st, HGW::GwVariantTrack& vt, std
             auto& idx = it->second;
             for (size_t k = 0; k < idx.size(); ++k) {
                 // As the indexed lookup does: the same ID within 10 bp
-                if (std::llabs((long long)labels[(size_t)idx[k]].pos - pos) > 10 || st.pass[(size_t)idx[k]] >= 0) continue;
+                if (std::llabs((long long)labels[(size_t)idx[k]].pos - pos) > 10 || st.known[(size_t)idx[k]]) continue;
                 ks.l = 0;
                 vcf_format1(st.hdr, st.rec, &ks);
                 std::string line(ks.s, ks.l);
@@ -471,10 +586,10 @@ static size_t updateExprFilter(ExprFilterState& st, HGW::GwVariantTrack& vt, std
         if ((++n & 255) == 0 && ImGui::GetTime() > deadline) break;
     }
     free(ks.s);
-    if (eof || st.remaining == 0) {
+    if (eof || (st.remaining == 0 && !moreToLoad)) {
         // Variants not found in the file are judged on their table fields alone
         const std::string none;
-        for (auto& kv : st.wanted) for (int i : kv.second) if (st.pass[(size_t)i] < 0) decide(i, &none);
+        for (auto& kv : st.wanted) for (int i : kv.second) if (!st.known[(size_t)i]) decide(i, &none);
         st.close();
         return 0;
     }
@@ -1102,6 +1217,8 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
         std::string& filterText     = filterCommittedByTrack[trackKey];
         std::string& exprFilter     = exprFilterByTrack[trackKey];
         std::string& exprPending    = exprFilterPendingByTrack[trackKey];
+        static std::string exprParsedText;   // the expression exprParsed was read from
+        static ParsedExpr exprParsed;
         bool& labelDetailsOpen      = labelDetailsOpenByTrack[trackKey];
         std::string& commentEdit    = commentEditByTrack[trackKey];
         int& labelDetailsRow        = labelDetailsRowByTrack[trackKey];
@@ -1281,11 +1398,7 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
                     filterText = filterPending;
                     trimmedFilter = filterText;
                     Utils::trim(trimmedFilter);
-                    // Trigger VCF scan to append any matching records not yet loaded
-                    if (!trimmedFilter.empty()) {
-                        vt.appendSearchMatches(trimmedFilter);
-                        labelCount = (int)vt.multiLabels.size();
-                    }
+                    // The rest of the file is read below, a slice per frame, while a filter is set
                 }
             }
 
@@ -1306,14 +1419,26 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
                 if (ImGui::Button("Apply##expr") || exprEnter) {
                     exprFilter = exprPending;
                 }
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
+                    ImGui::SetTooltip("Clauses such as INFO.SU > 3, FILTER == PASS or Label == Checked,\n"
+                                      "joined by AND (&, &&) or OR (|, ||), grouped with ( )");
+                // An expression that cannot be read filters nothing: say why
+                if (!exprFilter.empty()) {
+                    if (exprParsedText != exprFilter) {
+                        exprParsed = parseExpr(exprFilter);
+                        exprParsedText = exprFilter;
+                    }
+                    if (!exprParsed.error.empty())
+                        ImGui::TextDisabled("Expr not applied: %s", exprParsed.error.c_str());
+                }
             }
 
             ImGui::Separator();
 
-            // The Circos plot draws the rows that pass the filters: while it is open, the rest of
-            // the file is read for it, a time slice per frame
+            // A filter covers the whole file: the rest of it is read, a time slice per frame, and
+            // the matches are listed as they are found
             const bool filterActive = !trimmedFilter.empty() || (!exprFilter.empty() && isVcfTrack);
-            if (plot->circosOpen && filterActive && hasMoreVariants()) {
+            if (filterActive && hasMoreVariants()) {
                 const auto t0 = std::chrono::steady_clock::now();
                 while (hasMoreVariants() &&
                        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() < 8.0)
@@ -1354,19 +1479,25 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
             size_t exprUnknown = 0;
             if (!exprFilter.empty() && isVcfTrack) {
                 // Label clauses follow labelling at once; the rest is read from the file once
-                std::string vcfExpr;
-                std::vector<std::pair<bool, std::string>> labelClauses;
-                splitLabelClauses(exprFilter, vcfExpr, labelClauses);
-                ExprFilterState& st = exprStateByTrack[trackKey];
-                if (!vcfExpr.empty()) {
-                    exprUnknown = updateExprFilter(st, vt, labels, visibleRows, vcfExpr, selectedSampleIdx);
-                    if (exprUnknown > 0) plot->requestUiWake(ImGui::GetTime());  // carry on next frame
+                if (exprParsedText != exprFilter) {
+                    exprParsed = parseExpr(exprFilter);
+                    exprParsedText = exprFilter;
                 }
-                size_t kept = 0;
-                for (int i : visibleRows)
-                    if ((vcfExpr.empty() || st.pass[(size_t)i] == 1) && labelClausesPass(labelClauses, labels[(size_t)i].current()))
-                        visibleRows[kept++] = i;
-                visibleRows.resize(kept);
+                if (exprParsed.root >= 0) {
+                    ExprFilterState& st = exprStateByTrack[trackKey];
+                    const bool needRecords = exprParsed.recordClauses > 0;
+                    if (needRecords) {
+                        exprUnknown = updateExprFilter(st, vt, labels, visibleRows, exprParsed, selectedSampleIdx, hasMoreVariants());
+                        if (exprUnknown > 0) plot->requestUiWake(ImGui::GetTime());  // carry on next frame
+                    }
+                    size_t kept = 0;
+                    for (int i : visibleRows) {
+                        if (needRecords && !st.known[(size_t)i]) continue;
+                        if (exprPasses(exprParsed, exprParsed.root, needRecords ? st.bits[(size_t)i] : 0, labels[(size_t)i].current()))
+                            visibleRows[kept++] = i;
+                    }
+                    visibleRows.resize(kept);
+                }
             } else if (exprStateByTrack.count(trackKey)) {
                 exprStateByTrack.erase(trackKey);
             }
@@ -1734,10 +1865,13 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
 
                         ImGui::PopID();
                     }
-                    if (exprUnknown > 0) {  // the filter is still reading the file
+                    if (filterActive && (hasMoreVariants() || exprUnknown > 0)) {  // still reading the file
                         ImGui::TableNextRow();
                         ImGui::TableSetColumnIndex(gtSamples ? 1 : 0);
-                        ImGui::TextDisabled("Filtering... %zu to check", exprUnknown);
+                        if (hasMoreVariants())
+                            ImGui::TextDisabled("Filtering... %s variants read", Utils::formatNum((int)labels.size()).c_str());
+                        else
+                            ImGui::TextDisabled("Filtering... %zu to check", exprUnknown);
                     }
                     if (hasMoreVariants() &&
                         ((ImGui::IsWindowHovered() && ImGui::GetScrollMaxY() > 0 &&

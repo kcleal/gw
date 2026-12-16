@@ -16,7 +16,7 @@ Pre-built GW v2 packages are on the [Releases page](https://github.com/kcleal/gw
 | -------- | ---- | ------- |
 | macOS, Apple silicon | `gw_macos_m1.dmg` | Drag GW into Applications, then see [Opening the macOS app](#opening-the-macos-app) |
 | Linux, Debian/Ubuntu x86-64 | `gw_*.deb` | `sudo apt install ./gw_*.deb` |
-| Windows | `.exe` | Built with MSYS2 UCRT64 |
+| Windows 10 or 11, x86-64 | `gw.exe` | Needs MSYS2 first: follow [Installing on Windows](#installing-on-windows) |
 
 GW v2 is also packaged for conda and Homebrew:
 
@@ -26,6 +26,113 @@ brew install kcleal/homebrew-gw/gw
 ```
 
 Other platforms can [build from source](#build).
+
+To try GW without installing anything, use the [web version](https://kcleal.github.io/gw/app/), or
+the same [with a demo BAM file loaded](https://kcleal.github.io/gw/app/demo.html).
+
+## Installing on Windows
+
+On Windows, GW runs inside **MSYS2**, a free collection of open-source tools and libraries for
+Windows. `gw.exe` on its own will **not** start: it needs libraries (`.dll` files) that MSYS2
+provides. Double-clicking it straight from your Downloads folder gives an error that a `.dll` file
+was not found. Installing takes about ten minutes and is done once.
+
+### 1. Install MSYS2
+
+1. Go to [www.msys2.org](https://www.msys2.org) and download the installer, under
+   **Installation** (a file named like `msys2-x86_64-20250221.exe`).
+2. Run it and keep the suggested install folder, `C:\msys64`. The steps below assume it.
+3. At the end, untick **Run MSYS2 now** and click **Finish**.
+
+### 2. Open the MSYS2 UCRT64 window
+
+Open the Start menu, type **UCRT64**, and click **MSYS2 UCRT64**. A black terminal window opens.
+Use this one for GW: the Start menu also has **MSYS2 MSYS**, **MSYS2 MINGW64** and others, which
+won't work. The window's title and the prompt both say `UCRT64`.
+
+To paste a command into this window, press **Shift+Insert** or right-click and choose **Paste**
+(Ctrl+V does not paste here). Press **Enter** to run it, and type `Y` then Enter when it asks
+`Proceed with installation? [Y/n]`.
+
+### 3. Install the libraries GW uses
+
+First bring MSYS2 up to date:
+
+```shell
+pacman -Syu
+```
+
+If it says the window must be closed, close it, open **MSYS2 UCRT64** again from the Start menu,
+and run `pacman -Syu` once more. Then install GW's libraries:
+
+```shell
+pacman -S --needed mingw-w64-ucrt-x86_64-skia mingw-w64-ucrt-x86_64-glfw mingw-w64-ucrt-x86_64-htslib mingw-w64-ucrt-x86_64-curl mingw-w64-ucrt-x86_64-ncurses
+```
+
+### 4. Put gw.exe next to those libraries
+
+Download `gw.exe` from the [Releases page](https://github.com/kcleal/gw/releases/latest) into your
+**Downloads** folder. Then, in the MSYS2 UCRT64 window, move it into MSYS2's program folder,
+`C:\msys64\ucrt64\bin`, where the libraries are:
+
+```shell
+mv "/c/Users/$USERNAME/Downloads/gw.exe" /ucrt64/bin/
+```
+
+You can instead drag `gw.exe` into `C:\msys64\ucrt64\bin` with File Explorer. Either way, check it
+is in place:
+
+```shell
+gw --version
+```
+
+which prints the version, for example `2.0.2`.
+
+### 5. Start GW
+
+In the MSYS2 UCRT64 window, type
+
+```shell
+gw
+```
+
+GW asks which genome to open: pick one with the arrow keys and Enter, or type `gw hg38` to go
+straight to the hg38 human genome (it is read over the internet, so nothing large is downloaded).
+GW's window then opens. To look at your own data, use **Open** in the menu at the top left, or drag
+BAM, CRAM, VCF or BED files from File Explorer onto GW's window.
+
+You can also name files when starting GW. In the MSYS2 window, a Windows path such as
+`C:\Users\Sam\Desktop\sample.bam` is written `/c/Users/Sam/Desktop/sample.bam`, or type the start of
+the command and drag the file from File Explorer into the MSYS2 window to fill in its path:
+
+```shell
+gw hg38 -b /c/Users/Sam/Desktop/sample.bam
+```
+
+Each time you want GW, open **MSYS2 UCRT64** from the Start menu and type `gw`. Your settings are kept
+in `C:\Users\<your name>\.config\.gw.ini`.
+
+### Updating GW on Windows
+
+Run `pacman -Syu` in the MSYS2 UCRT64 window, download the new `gw.exe`, and move it into
+`C:\msys64\ucrt64\bin` as in step 4, replacing the old one. If GW stops starting after an MSYS2
+update, with an error about a missing `.dll` file, update both: the newest `gw.exe` is built
+against the newest MSYS2 libraries.
+
+### If something goes wrong
+
+| What you see | What to do |
+| ------------ | ---------- |
+| `gw: command not found` | Check you are in the **MSYS2 UCRT64** window, not another MSYS2 window, and that `gw.exe` is in `C:\msys64\ucrt64\bin` (step 4) |
+| An error that a `.dll` file was not found | Run the `pacman -S` command in step 3 again, then `pacman -Syu`. If it still happens, download the newest `gw.exe` |
+| `gw --version` prints 1.2.6 | That is the older GW v1, from MSYS2's own `gw` package or the `gw-windows-installer.vbs` script on the Releases page. Remove it with `pacman -R mingw-w64-ucrt-x86_64-gw`, then repeat step 4 |
+| Windows says it protected your PC, or blocks `gw.exe` | `gw.exe` is not signed. Right-click it in File Explorer, choose **Properties**, tick **Unblock** if shown, and click OK |
+
+### Windows Subsystem for Linux
+
+If you already use the Windows Subsystem for Linux (WSL) with Ubuntu, you can instead install the
+Linux `.deb` package inside it (`sudo apt install ./gw_amd64.deb`). Windows 11 shows GW's window
+directly; Windows 10 needs an X server.
 
 ## Requirements
 
@@ -95,12 +202,17 @@ make prep && make -j4
 
 ### Windows
 
-Build under MSYS2 (UCRT64):
+Build in the **MSYS2 UCRT64** window (see [Installing on Windows](#installing-on-windows) for setting
+up MSYS2). On Windows, GW uses MSYS2's own Skia, so `make prep` is not needed:
 
 ```shell
-pacman -S mingw-w64-ucrt-x86_64-glfw mingw-w64-ucrt-x86_64-ncurses mingw-w64-ucrt-x86_64-htslib pkg-config
-make prep && make -j4
+pacman -S --needed git make mingw-w64-ucrt-x86_64-toolchain mingw-w64-ucrt-x86_64-pkg-config mingw-w64-ucrt-x86_64-skia mingw-w64-ucrt-x86_64-glfw mingw-w64-ucrt-x86_64-htslib mingw-w64-ucrt-x86_64-curl mingw-w64-ucrt-x86_64-ncurses
+git clone https://github.com/kcleal/gw.git
+cd gw
+make -j4
 ```
+
+This makes `gw.exe` in the `gw` folder; run it from the same window with `./gw.exe`.
 
 ## Make targets
 

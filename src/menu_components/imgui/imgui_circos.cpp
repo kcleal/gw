@@ -10,9 +10,13 @@
 // responsive and the Variants table keeps its own lazy loading. Coverage is sampled the same way.
 
 #include <algorithm>
+#include <thread>
+#include <memory>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <unordered_map>
 #include <unordered_set>
 
 #include "imgui_circos.h"
@@ -273,16 +277,34 @@ static void startScan(Manager::GwPlot* plot, HGW::GwVariantTrack& vt) {
     State& s = state();
     s.source = sourceKey(plot, vt);
     scanOrdinal = 0;
-    // Chromosomes in reference order, then those the variant file adds
+    // Chromosomes in the order of the first alignment file, then the reference's others, then
+    // those the variant file adds. "1" and "chr1" are the same chromosome
+    auto known = [&](const std::string& n) {
+        if (s.chromIndex.count(n)) return true;
+        return n.size() > 3 && n.compare(0, 3, "chr") == 0 ? s.chromIndex.count(n.substr(3)) > 0
+                                                           : s.chromIndex.count("chr" + n) > 0;
+    };
+    // The length is the reference's where it has the chromosome: that is what GW draws
+    auto referenceLength = [&](const std::string& n) -> int64_t {
+        if (!plot->fai) return -1;
+        for (const std::string& alt : {n, n.size() > 3 && n.compare(0, 3, "chr") == 0 ? n.substr(3) : "chr" + n})
+            if (faidx_has_seq(plot->fai, alt.c_str())) return faidx_seq_len(plot->fai, alt.c_str());
+        return -1;
+    };
+    if (!plot->headers.empty() && plot->headers[0]) {
+        sam_hdr_t* hdr = plot->headers[0];
+        for (int tid = 0; tid < sam_hdr_nref(hdr); ++tid) {
+            const std::string name = sam_hdr_tid2name(hdr, tid);
+            if (known(name)) continue;
+            const int64_t refLen = referenceLength(name);
+            addChrom(name, refLen > 0 ? refLen : (int64_t)sam_hdr_tid2len(hdr, tid), false);
+        }
+    }
     if (plot->fai) {
         for (int i = 0; i < faidx_nseq(plot->fai); ++i) {
             const char* name = faidx_iseq(plot->fai, i);
-            addChrom(name, faidx_seq_len(plot->fai, name), false);
+            if (!known(name)) addChrom(name, faidx_seq_len(plot->fai, name), false);
         }
-    } else if (!plot->headers.empty() && plot->headers[0]) {
-        sam_hdr_t* hdr = plot->headers[0];
-        for (int tid = 0; tid < sam_hdr_nref(hdr); ++tid)
-            addChrom(sam_hdr_tid2name(hdr, tid), sam_hdr_tid2len(hdr, tid), false);
     }
     const bool fromStdin = vt.path == "-" || vt.path.empty();
     try {
@@ -499,6 +521,19 @@ struct Coverage {
     bool done{false};
     int sampled{0}, sampledAtScale{-1};
     float scaleMax{1};
+    // Zoomed in: finer bins for what is on screen (FineLayer below), read away from the frames
+    // and drawn only once complete
+    std::shared_ptr<struct FineLayer> shown;   // the layer drawn
+    std::shared_ptr<struct FineLayer> job;     // the layer being read, if any
+    std::string viewSpec;                      // what was on screen last frame, to see it settle
+    double viewChangedAt{0};
+    // A change of what is drawn (a layer read, or dropped when zoomed out) fades the bars from
+    // the old depths to the new over kCoverageFade, rather than all changing in one frame
+    std::shared_ptr<struct FineLayer> drawn;   // drawn last frame; null: the coarse bins
+    bool drawnSet{false};
+    std::shared_ptr<struct FineLayer> fadeFrom;
+    double fadeStart{-1};                      // < 0: not fading
+    float scaleShown{0};                       // eased toward coverageScale(); 0: not yet set
 
     void close() {
         for (auto& f : files) {
@@ -512,6 +547,8 @@ struct Coverage {
 };
 
 static Coverage coverage;
+
+static void dropFineLayers();  // after FineLayer
 
 static void prepareCoverage(Manager::GwPlot* plot) {
     State& s = state();
@@ -540,6 +577,8 @@ static void prepareCoverage(Manager::GwPlot* plot) {
     coverage.done = false;
     coverage.sampled = 0;
     coverage.sampledAtScale = -1;
+    coverage.scaleShown = 0;
+    dropFineLayers();
     for (const auto& path : plot->bam_paths) {
         CoverageFile f;
         f.fp = sam_open(path.c_str(), "r");
@@ -557,10 +596,10 @@ static void prepareCoverage(Manager::GwPlot* plot) {
     if (coverage.files.empty()) coverage.done = true;
 }
 
-static float sampleDepth(const std::string& chrom, int64_t start, int64_t end) {
+static float sampleDepthIn(std::vector<CoverageFile>& files, const std::string& chrom, int64_t start, int64_t end) {
     float total = 0;
     bam1_t* b = bam_init1();
-    for (auto& f : coverage.files) {
+    for (auto& f : files) {
         int tid = sam_hdr_name2tid(f.hdr, chrom.c_str());
         if (tid < 0) {
             const std::string alt = chrom.size() > 3 && chrom.compare(0, 3, "chr") == 0 ? chrom.substr(3) : "chr" + chrom;
@@ -585,6 +624,10 @@ static float sampleDepth(const std::string& chrom, int64_t start, int64_t end) {
     return total;
 }
 
+static float sampleDepth(const std::string& chrom, int64_t start, int64_t end) {
+    return sampleDepthIn(coverage.files, chrom, start, end);
+}
+
 static void coverageSlice(double budgetMs) {
     State& s = state();
     if (coverage.done) return;
@@ -603,6 +646,127 @@ static void coverageSlice(double budgetMs) {
         if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() > budgetMs) return;
     }
     coverage.done = true;
+}
+
+// A layer of finer coverage bins: depth for each bin of `binSize` in `ranges`. It is read with
+// its own file handles, on a worker thread (in slices per frame in the WASM build, which has no
+// threads), and only drawn once `done`, so the ring never shows a half-read mix while zooming
+struct FineLayer {
+    struct Range { int chrom; int64_t first, last; };  // bins, inclusive
+    int64_t binSize{0};
+    std::vector<Range> ranges;
+    std::vector<std::string> names;    // per chromosome index
+    std::vector<int64_t> lengths;
+    std::vector<std::string> paths;
+    std::string reference;
+    std::unordered_map<uint64_t, float> depth;  // binKey(chrom, bin) -> depth
+    std::vector<CoverageFile> files;
+    bool opened{false};
+    size_t r{0};
+    int64_t k{-1};
+    std::atomic<bool> cancel{false}, done{false};
+
+    static uint64_t binKey(int chrom, int64_t bin) { return ((uint64_t)chrom << 44) ^ (uint64_t)bin; }
+    // Whether the layer has every bin of `want` at this bin size
+    bool covers(int64_t size, const std::vector<Range>& want) const {
+        if (size != binSize) return false;
+        for (const auto& w : want) {
+            bool in = false;
+            for (const auto& h : ranges) in |= h.chrom == w.chrom && h.first <= w.first && h.last >= w.last;
+            if (!in) return false;
+        }
+        return true;
+    }
+    void closeFiles() {
+        for (auto& f : files) {
+            if (f.idx) hts_idx_destroy(f.idx);
+            if (f.hdr) sam_hdr_destroy(f.hdr);
+            if (f.fp) hts_close(f.fp);
+        }
+        files.clear();
+    }
+    ~FineLayer() { closeFiles(); }
+
+    // Reads bins for up to budgetMs (forever when negative). Returns true when the layer is complete
+    bool run(double budgetMs) {
+        const auto t0 = std::chrono::steady_clock::now();
+        if (!opened) {
+            opened = true;
+            for (const auto& path : paths) {
+                CoverageFile f;
+                f.fp = sam_open(path.c_str(), "r");
+                if (!f.fp) continue;
+                if (!reference.empty()) hts_set_fai_filename(f.fp, reference.c_str());
+                f.hdr = sam_hdr_read(f.fp);
+                f.idx = f.hdr ? sam_index_load(f.fp, path.c_str()) : nullptr;
+                if (!f.hdr || !f.idx) {
+                    if (f.hdr) sam_hdr_destroy(f.hdr);
+                    hts_close(f.fp);
+                    continue;
+                }
+                files.push_back(f);
+            }
+        }
+        for (; r < ranges.size(); ++r, k = -1) {
+            const Range& w = ranges[r];
+            if (k < 0) k = w.first;
+            for (; k <= w.last; ++k) {
+                if (cancel) return false;
+                // The whole bin, or 1 kb at its middle, as for the coarse bins
+                const int64_t mid = k * binSize + binSize / 2;
+                const int64_t half = std::min<int64_t>(binSize, 1000) / 2;
+                const int64_t start = std::max<int64_t>(0, mid - half);
+                const int64_t end = std::min<int64_t>(lengths[(size_t)w.chrom], mid + half);
+                depth[binKey(w.chrom, k)] = end > start ? sampleDepthIn(files, names[(size_t)w.chrom], start, end) : 0.0f;
+                if (budgetMs >= 0 &&
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() > budgetMs) {
+                    ++k;
+                    return false;
+                }
+            }
+        }
+        closeFiles();
+        return true;
+    }
+};
+
+static void dropFineLayers() {
+    if (coverage.job) coverage.job->cancel = true;
+    coverage.job.reset();
+    coverage.shown.reset();
+    coverage.viewSpec.clear();
+    coverage.drawn.reset();
+    coverage.drawnSet = false;
+    coverage.fadeFrom.reset();
+    coverage.fadeStart = -1;
+}
+
+// Starts reading a layer: on a worker thread where there are threads
+static void startFineLayer(std::shared_ptr<FineLayer> layer) {
+    if (coverage.job) coverage.job->cancel = true;  // a worker still reading it stops soon
+    coverage.job = layer;
+#ifndef __EMSCRIPTEN__
+    std::thread([layer]() {
+        if (layer->run(-1)) layer->done = true;
+    }).detach();
+#endif
+}
+
+static constexpr double kCoverageFade = 0.3;  // seconds
+
+// Once a layer is read, it is the one drawn: after any fade still running, so one fade never
+// cuts into another. Returns true while one is still being read or waits to be swapped in
+static bool updateFineLayer() {
+    if (!coverage.job) return false;
+#ifdef __EMSCRIPTEN__
+    if (!coverage.job->done && coverage.job->run(6.0)) coverage.job->done = true;
+#endif
+    if (coverage.job->done && coverage.fadeStart < 0) {
+        coverage.shown = coverage.job;
+        coverage.job.reset();
+        return false;
+    }
+    return true;
 }
 
 static float coverageScale() {
@@ -637,6 +801,7 @@ struct Layout {
     float R{0};          // outer edge of the ideogram, zoomed
     float R0{0};         // unzoomed
     float ideoIn{0}, ideoOut{0}, covIn{0}, covOut{0}, chordR{0};
+    float band{1};       // how much thicker than unzoomed the rings are drawn
     float laneIn[LaneCount]{}, laneOut[LaneCount]{};
     bool lane[LaneCount]{};
     std::vector<double> a0;  // start angle of each chromosome; NAN when not drawn
@@ -685,26 +850,35 @@ static Layout makeLayout(ImVec2 canvasMin, ImVec2 canvasMax, bool showCoverage) 
     L.R0 = std::max(24.0f, std::min(size.x, size.y) * 0.5f - outer);
     L.R = L.R0 * s.zoom;
     L.c = ImVec2(canvasMin.x + size.x * 0.5f + s.pan.x, canvasMin.y + size.y * 0.5f + s.pan.y);
-    const float ideoT = std::clamp(L.R0 * 0.055f, 5.0f, 14.0f);
-    const float covT = std::clamp(L.R0 * 0.11f, 8.0f, 30.0f);
-    const float laneT = std::clamp(L.R0 * 0.05f, 5.0f, 13.0f);
-    L.ideoOut = L.R;
-    L.ideoIn = L.R - ideoT;
-    float r = L.ideoIn - 3.0f;
-    if (showCoverage) {
-        L.covOut = r;
-        L.covIn = r - covT;
-        r = L.covIn - 3.0f;
-    }
     L.lane[LaneSv] = s.kindCounts[Del] + s.kindCounts[Dup] + s.kindCounts[Inv] + s.kindCounts[Ins] +
                      s.kindCounts[Bnd] + s.kindCounts[Other] > 0;
     L.lane[LaneIndel] = s.kindCounts[Indel] > 0;
     L.lane[LaneSnv] = s.kindCounts[Snv] > 0;
+    float ideoT = std::clamp(L.R0 * 0.055f, 5.0f, 14.0f);
+    float covT = std::clamp(L.R0 * 0.11f, 8.0f, 30.0f);
+    float laneT = std::clamp(L.R0 * 0.05f, 5.0f, 13.0f);
+    // Zoomed in, only a strip of the ring is on screen: the rings thicken with the square root of
+    // the zoom, until together they take half the plot, so the strip is not squashed into a thin
+    // band with the rest of the plot empty
+    float rings = ideoT + 3.0f + (showCoverage ? covT + 3.0f : 0.0f);
+    for (int l = 0; l < LaneCount; ++l) if (L.lane[l]) rings += laneT + 2.0f;
+    L.band = std::clamp(std::sqrt(s.zoom), 1.0f, std::max(1.0f, 0.5f * std::min(size.x, size.y) / rings));
+    ideoT *= L.band;
+    covT *= L.band;
+    laneT *= L.band;
+    L.ideoOut = L.R;
+    L.ideoIn = L.R - ideoT;
+    float r = L.ideoIn - 3.0f * L.band;
+    if (showCoverage) {
+        L.covOut = r;
+        L.covIn = r - covT;
+        r = L.covIn - 3.0f * L.band;
+    }
     for (int l = 0; l < LaneCount; ++l) {
         if (!L.lane[l]) continue;
         L.laneOut[l] = r;
         L.laneIn[l] = r - laneT;
-        r = L.laneIn[l] - 2.0f;
+        r = L.laneIn[l] - 2.0f * L.band;
     }
     L.chordR = std::max(4.0f, r - 2.0f);
 
@@ -800,7 +974,10 @@ static ImU32 kindColor(const Themes::BaseTheme& t, int kind, float alpha = 1.0f)
         case Dup: return skColor(t.fcDup, alpha);
         case Inv: return skColor(t.fcInvF, alpha);
         case Ins: return skColor(t.fcIns, alpha);
-        case Bnd: return skColor(t.fcTra, alpha);
+        // Breakends in grey on white and gold on black, rather than the themes' pale
+        // translocation pink, which is lost against the plot's background
+        case Bnd: return Themes::UI::palette().light ? IM_COL32(120, 120, 120, (int)(255 * alpha))
+                                                     : IM_COL32(232, 178, 40, (int)(255 * alpha));
         case Indel: return skColor(t.fcSoftClip, alpha);
         case Snv: return Themes::UI::u32(Themes::UI::palette().text, 0.75f * alpha);
         default: return Themes::UI::u32(Themes::UI::palette().textMuted, alpha);
@@ -1127,15 +1304,30 @@ static void drawCanvas(Manager::GwPlot* plot) {
     }
     ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
 
-    // Zoom about the pointer with the wheel; drag to pan
+    // Zoom about the pointer with the wheel; drag to pan. What is under the pointer stays there:
+    // the same angle, and the same place across the rings, which thicken as the zoom grows
+    const Legend legend = planLegend(mn, mx);
     if (hoveredCanvas && io.MouseWheel != 0.0f) {
-        const float old = s.zoom;
+        const ImVec2 plotMax(mx.x, mx.y - legend.band);
+        const Layout before = makeLayout(mn, plotMax, s.showCoverage);
         s.zoom = std::clamp(s.zoom * std::pow(1.18f, io.MouseWheel), 1.0f, 20000.0f);
-        const ImVec2 centre(mn.x + size.x * 0.5f, mn.y + size.y * 0.5f);
-        const ImVec2 m(io.MousePos.x - centre.x, io.MousePos.y - centre.y);
-        const float f = s.zoom / old;
-        s.pan = ImVec2(m.x - (m.x - s.pan.x) * f, m.y - (m.y - s.pan.y) * f);
-        if (s.zoom == 1.0f) s.pan = ImVec2(0, 0);
+        if (s.zoom == 1.0f) {
+            s.pan = ImVec2(0, 0);
+        } else {
+            const Layout after = makeLayout(mn, plotMax, s.showCoverage);  // same pan, same centre
+            const ImVec2 v(io.MousePos.x - before.c.x, io.MousePos.y - before.c.y);
+            const float r = std::sqrt(v.x * v.x + v.y * v.y);
+            if (r > 1e-3f) {
+                // Outside the ring: the same distance outside (names and ticks keep their size);
+                // in the rings: the same place across them; inside: in proportion to the space
+                float to;
+                if (r >= before.R) to = after.R + (r - before.R);
+                else if (r >= before.chordR) to = after.R - (before.R - r) * after.band / before.band;
+                else to = r * after.chordR / std::max(1.0f, before.chordR);
+                const ImVec2 c(io.MousePos.x - v.x / r * to, io.MousePos.y - v.y / r * to);
+                s.pan = ImVec2(s.pan.x + c.x - before.c.x, s.pan.y + c.y - before.c.y);
+            }
+        }
     }
     // Measured from where the button was pressed, not summed per frame, so the plot stays under
     // the pointer; also on the release frame, for a move that arrives with the release
@@ -1148,8 +1340,15 @@ static void drawCanvas(Manager::GwPlot* plot) {
     }
     if (dragged && active) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
 
-    const Legend legend = planLegend(mn, mx);
-    const Layout L = makeLayout(mn, ImVec2(mx.x, mx.y - legend.band), s.showCoverage);
+    Layout L = makeLayout(mn, ImVec2(mx.x, mx.y - legend.band), s.showCoverage);
+    // The ring's unzoomed radius changed (the window resized, docked or undocked): scale the pan
+    // with it, so a zoomed view keeps what is at the middle of the plot instead of flying off
+    static float panR0 = 0;
+    if (panR0 > 0 && L.R0 != panR0 && (s.pan.x != 0 || s.pan.y != 0)) {
+        s.pan = ImVec2(s.pan.x * L.R0 / panR0, s.pan.y * L.R0 / panR0);
+        L = makeLayout(mn, ImVec2(mx.x, mx.y - legend.band), s.showCoverage);
+    }
+    panR0 = L.R0;
     lastLayout = L;
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->PushClipRect(mn, mx, true);
@@ -1242,20 +1441,140 @@ static void drawCanvas(Manager::GwPlot* plot) {
 
     // Coverage bars, outward from the inner edge of their ring
     if (s.showCoverage) {
-        const float scale = coverageScale();
+        // The height scale eases to the one the bins sampled so far give, so the ring does not
+        // change height in steps while the coarse bins are read
+        const float target = coverageScale();
+        if (coverage.scaleShown <= 0) coverage.scaleShown = target;
+        else if (coverage.scaleShown != target) {
+            coverage.scaleShown += (target - coverage.scaleShown) * (1.0f - std::exp(-io.DeltaTime / 0.15f));
+            if (std::fabs(target - coverage.scaleShown) < target * 0.002f) coverage.scaleShown = target;
+            else plot->requestUiWake(ImGui::GetTime() + 0.016);
+        }
+        const float scale = coverage.scaleShown;
         const ImU32 col = skColor(theme.fcCoverage);
         const int64_t bs = std::max<int64_t>(1, coverage.binSize);
+        // Zoomed in far enough that the coarse bins are wider than a few pixels: finer bins, about
+        // 2 px wide, read in the background once the view has settled. Until a layer of them is
+        // read the last one is drawn (the coarse bins where it has none), so zooming stays smooth
+        int64_t fine = 16;
+        const double bpPerPx = 1.0 / std::max(1e-12, L.radPerBp * (double)std::max(1.0f, L.covOut));
+        while ((double)fine < 2.0 * bpPerPx) fine *= 2;
+        std::vector<FineLayer::Range> onScreen;
+        double onScreenBp = 0;
         for (const Layout::Seg& g : L.segs) {
-            if (g.chrom >= (int)coverage.depth.size()) continue;
-            const auto& bins = coverage.depth[g.chrom];
-            for (int64_t k = g.start / bs; k < (int64_t)bins.size() && k * bs < g.end; ++k) {
-                if (std::isnan(bins[k]) || bins[k] <= 0) continue;
-                const double b0 = g.a0 + (double)(std::max(g.start, k * bs) - g.start) * L.radPerBp;
-                const double b1 = g.a0 + (double)(std::min(g.end, (k + 1) * bs) - g.start) * L.radPerBp;
-                const float h = (L.covOut - L.covIn) * std::min(1.0f, bins[k] / scale);
-                forVisible(vis, b0, b1, [&](double lo, double hi) {
-                    ringSector(dl, L.c, L.covIn, L.covIn + h, lo, hi, col, arcSegments(lo, hi, L.covOut));
+            forVisible(vis, g.a0, segEnd(L, g), [&](double lo, double hi) {
+                const int64_t from = std::max(g.start, g.start + (int64_t)std::floor((lo - g.a0) / L.radPerBp));
+                const int64_t to = std::min(g.end, g.start + (int64_t)std::ceil((hi - g.a0) / L.radPerBp));
+                if (to > from) { onScreen.push_back({g.chrom, from, to}); onScreenBp += (double)(to - from); }
+            });
+        }
+        while (fine < bs && onScreenBp / (double)fine > 8000) fine *= 2;  // at most about 8,000 bins
+        const bool wantFine = fine < bs && !coverage.files.empty();
+        if (wantFine && coverage.done) {
+            std::vector<FineLayer::Range> want;
+            for (const auto& o : onScreen) want.push_back({o.chrom, o.first / fine, (o.last - 1) / fine});
+            std::string spec = std::to_string(fine);
+            for (const auto& w : want) spec += "," + std::to_string(w.chrom) + ":" + std::to_string(w.first) + "-" + std::to_string(w.last);
+            const double now = ImGui::GetTime();
+            if (spec != coverage.viewSpec) { coverage.viewSpec = spec; coverage.viewChangedAt = now; }
+            const bool have = (coverage.shown && coverage.shown->covers(fine, want)) ||
+                              (coverage.job && coverage.job->covers(fine, want));
+            if (!have) {
+                if (now - coverage.viewChangedAt >= 0.15) {
+                    // Half as much again each side, so small pans need nothing new
+                    auto layer = std::make_shared<FineLayer>();
+                    layer->binSize = fine;
+                    for (const auto& w : want) {
+                        const int64_t pad = (w.last - w.first + 1) / 2;
+                        const int64_t lastBin = (s.chroms[w.chrom].length - 1) / fine;
+                        layer->ranges.push_back({w.chrom, std::max<int64_t>(0, w.first - pad), std::min(lastBin, w.last + pad)});
+                    }
+                    for (const auto& c : s.chroms) { layer->names.push_back(c.name); layer->lengths.push_back(c.length); }
+                    layer->paths = plot->bam_paths;
+                    layer->reference = plot->reference;
+                    startFineLayer(layer);
+                } else {
+                    plot->requestUiWake(coverage.viewChangedAt + 0.16);
+                }
+            }
+        }
+        // The layer drawn, unless it would be far more bins than the screen has room for
+        std::shared_ptr<FineLayer> layer = coverage.shown;
+        if (layer && (layer->binSize >= bs || onScreenBp / (double)layer->binSize > 20000)) layer.reset();
+        const double now = ImGui::GetTime();
+        if (coverage.drawnSet && layer != coverage.drawn) {
+            coverage.fadeFrom = coverage.drawn;
+            coverage.fadeStart = now;
+        }
+        coverage.drawn = layer;
+        coverage.drawnSet = true;
+        float fadeT = 1.0f;
+        if (coverage.fadeStart >= 0) {
+            const double t = (now - coverage.fadeStart) / kCoverageFade;
+            if (t >= 1.0) {
+                coverage.fadeStart = -1;
+                coverage.fadeFrom.reset();
+            } else {
+                fadeT = (float)(t * t * (3.0 - 2.0 * t));
+                plot->requestUiWake(now + 0.016);
+            }
+        }
+        const FineLayer* fadeLayer = coverage.fadeStart >= 0 ? coverage.fadeFrom.get() : nullptr;
+        const bool fading = coverage.fadeStart >= 0;
+        // Depth at a position: from a layer's bin there, else the coarse bin there
+        auto depthAt = [&](const FineLayer* ly, int chrom, int64_t pos) -> float {
+            if (ly) {
+                auto it = ly->depth.find(FineLayer::binKey(chrom, pos / ly->binSize));
+                if (it != ly->depth.end()) return it->second;
+            }
+            const auto& bins = coverage.depth[chrom];
+            const int64_t cb = pos / bs;
+            return cb < (int64_t)bins.size() ? bins[cb] : NAN;
+        };
+        // A bar from binStart; its depth looked up there in each source, as it was drawn before
+        auto bar = [&](int chrom, int64_t binStart, float d, double b0, double b1) {
+            if (fading) {
+                const float d0 = depthAt(fadeLayer, chrom, binStart);
+                d = (std::isnan(d0) ? 0.0f : d0) + ((std::isnan(d) ? 0.0f : d) - (std::isnan(d0) ? 0.0f : d0)) * fadeT;
+            }
+            if (std::isnan(d) || d <= 0) return;
+            const float h = (L.covOut - L.covIn) * std::min(1.0f, d / scale);
+            ringSector(dl, L.c, L.covIn, L.covIn + h, b0, b1, col, arcSegments(b0, b1, L.covOut));
+        };
+        // Bins of the layer drawn, or of the one faded from when that is finer, so the fade starts
+        // from the picture last drawn; the coarse bins when neither is a layer
+        int64_t grid = layer ? layer->binSize : bs;
+        if (fadeLayer && fadeLayer->binSize < grid && onScreenBp / (double)fadeLayer->binSize <= 30000)
+            grid = fadeLayer->binSize;
+        if (grid < bs) {
+            for (const Layout::Seg& g : L.segs) {
+                if (g.chrom >= (int)coverage.depth.size()) continue;
+                forVisible(vis, g.a0, segEnd(L, g), [&](double lo, double hi) {
+                    const int64_t from = std::max(g.start, g.start + (int64_t)std::floor((lo - g.a0) / L.radPerBp));
+                    const int64_t to = std::min(g.end, g.start + (int64_t)std::ceil((hi - g.a0) / L.radPerBp));
+                    // Each bin is split where a coarse bin ends, so the coarse depths drawn where
+                    // a layer has none end where the coarse bins do, whatever the grid
+                    for (int64_t k = from / grid; k * grid < to; ++k) {
+                        for (int64_t p0 = k * grid, p1; p0 < (k + 1) * grid; p0 = p1) {
+                            p1 = std::min((k + 1) * grid, (p0 / bs + 1) * bs);
+                            const double b0 = std::max(lo, g.a0 + (double)(std::max(g.start, p0) - g.start) * L.radPerBp);
+                            const double b1 = std::min(hi, g.a0 + (double)(std::min(g.end, p1) - g.start) * L.radPerBp);
+                            if (b1 > b0) bar(g.chrom, p0, depthAt(layer.get(), g.chrom, p0), b0, b1);
+                        }
+                    }
                 });
+            }
+        } else {
+            for (const Layout::Seg& g : L.segs) {
+                if (g.chrom >= (int)coverage.depth.size()) continue;
+                const auto& bins = coverage.depth[g.chrom];
+                for (int64_t k = g.start / bs; k < (int64_t)bins.size() && k * bs < g.end; ++k) {
+                    const double b0 = g.a0 + (double)(std::max(g.start, k * bs) - g.start) * L.radPerBp;
+                    const double b1 = g.a0 + (double)(std::min(g.end, (k + 1) * bs) - g.start) * L.radPerBp;
+                    forVisible(vis, b0, b1, [&](double lo, double hi) {
+                        bar(g.chrom, k * bs, bins[k], lo, hi);
+                    });
+                }
             }
         }
     }
@@ -1297,7 +1616,7 @@ static void drawCanvas(Manager::GwPlot* plot) {
                 if (!chordBins.insert(key).second) { ++s.drawnVariants; continue; }
                 if (dl->VtxBuffer.Size > vtxLimit - reserve) { ++s.hiddenVariants; continue; }
                 dl->Flags = savedFlags;
-                dl->AddBezierQuadratic(c.p1, c.ctrl, c.p2, kindColor(theme, v.kind, 0.45f), 1.4f, 14);
+                dl->AddBezierQuadratic(c.p1, c.ctrl, c.p2, kindColor(theme, v.kind, 0.8f), 1.7f, 14);
                 dl->Flags &= ~ImDrawListFlags_AntiAliasedFill;
                 ++s.drawnVariants;
             } else {
@@ -1543,11 +1862,16 @@ void drawImGuiCircos(Manager::GwPlot* plot, bool& redraw) {
     if (s.showCoverage) {
         prepareCoverage(plot);
         coverageSlice(6.0);
+        if (updateFineLayer()) plot->requestUiWake(ImGui::GetTime() + 0.05);  // to swap it in when read
         s.coverageSampled = coverage.sampled;
         s.coverageDone = coverage.done;
         s.coverageMax = 0;
         for (const auto& bins : coverage.depth)
             for (float d : bins) if (!std::isnan(d)) s.coverageMax = std::max(s.coverageMax, d);
+    }
+    if (!s.showCoverage && coverage.job) {  // coverage switched off: stop reading for it
+        coverage.job->cancel = true;
+        coverage.job.reset();
     }
     if ((s.scanning && !s.guardPending) || (s.showCoverage && !coverage.done))
         plot->requestUiWake(ImGui::GetTime() + 0.01);
@@ -1632,9 +1956,15 @@ void drawImGuiCircos(Manager::GwPlot* plot, bool& redraw) {
             status = Utils::formatNum(s.passCount) + " of " + Utils::formatNum((int)s.variants.size()) + " variants" +
                      (s.filterComplete ? ", filtered" : ", filtering");
         else status = Utils::formatNum((int)s.variants.size()) + (s.truncated ? " (first)" : "") + " variants";
-        if (s.showCoverage && !coverage.done && !coverage.files.empty()) status += ", sampling coverage";
+        // Room for ", sampling coverage" is kept whenever coverage is on, so the toolbar wraps the
+        // same whether or not it is sampling: a wrap that came and went with each layer read
+        // changed the plot's height, and with it the ring's radius, so a zoomed view jumped
+        const char* sampling = ", sampling coverage";
+        const bool maySample = s.showCoverage && !coverage.files.empty();
+        const bool suffixShown = maySample && (!coverage.done || coverage.job);
+        if (suffixShown) status += sampling;
         const float tw = ImGui::CalcTextSize(status.c_str()).x;
-        nextFits(tw);
+        nextFits(tw + (maySample && !suffixShown ? ImGui::CalcTextSize(sampling).x : 0.0f));
         const float x = ImGui::GetWindowContentRegionMax().x - tw;
         if (x > ImGui::GetCursorPosX()) ImGui::SetCursorPosX(x);
         ImGui::AlignTextToFramePadding();

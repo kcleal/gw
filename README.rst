@@ -61,7 +61,8 @@ Or download GW from the `Releases page <https://github.com/kcleal/gw/releases/la
   Open Anyway**, or run ``xattr -dr com.apple.quarantine /Applications/gw.app``.
 - **Linux (Debian/Ubuntu, x86-64):** the ``.deb`` package, installed with
   ``sudo apt install ./gw_*.deb``.
-- **Windows:** the ``.exe`` (built with MSYS2 UCRT64).
+- **Windows:** ``gw.exe``, which runs inside MSYS2. Install MSYS2 and GW's libraries first:
+  see the step-by-step `Windows install guide <https://kcleal.github.io/gw/install.html#installing-on-windows>`_.
 
 To build from source:
 

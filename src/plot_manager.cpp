@@ -122,6 +122,28 @@ namespace Manager {
     }
 #endif
 
+    // Whether an ImGui window is under the pointer at window coordinates (x, y), judged from last
+    // frame's windows. WantCaptureMouse is last frame's too, so a pointer that moved onto a window
+    // and scrolled before ImGui's next frame (one batch of events, or a page's next animation
+    // frame in the browser) scrolled the view behind the window as well
+    static bool imguiWindowUnderPointer(GwPlot* plot, double x, double y) {
+        if (!ImGui::GetCurrentContext()) return false;
+#ifndef __EMSCRIPTEN__
+        // ImGui works in framebuffer / monitorScale units (see prepareImGui)
+        int winW = 0, winH = 0;
+        plot->windowSize(winW, winH);
+        if (winW > 0 && plot->fb_width > 0 && plot->monitorScale > 0) {
+            const double div = plot->monitorScale * (double)winW / (double)plot->fb_width;
+            if (std::fabs(div - 1.0) > 1e-3) { x /= div; y /= div; }
+        }
+#else
+        (void)plot;
+#endif
+        ImGuiWindow *hovered = nullptr, *underMoving = nullptr;
+        ImGui::FindHoveredWindowEx(ImVec2((float)x, (float)y), false, &hovered, &underMoving);
+        return hovered != nullptr;
+    }
+
     std::mutex g_mutex;
 
     // A .2bit genome is replaced by an indexed FASTA converted from it once into the GW downloads
@@ -680,8 +702,11 @@ namespace Manager {
         glfwSetCursorPosCallback(window, func_pos);
 
         auto func_scroll = [](GLFWwindow *w, double x, double y) {
-            if (ImGui::GetIO().WantCaptureMouse) return;
             auto* plot=static_cast<GwPlot *>(glfwGetWindowUserPointer(w));
+            if (ImGui::GetIO().WantCaptureMouse) return;
+            double cx, cy;
+            glfwGetCursorPos(w, &cx, &cy);
+            if (plot->showUIOverlay && imguiWindowUnderPointer(plot, cx, cy)) return;
 #ifdef __EMSCRIPTEN__
             queueWasmInput({plot,4,0,0,0,0,x,y});
 #else
