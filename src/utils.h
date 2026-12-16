@@ -72,6 +72,11 @@ namespace Utils {
         std::vector<int> s;  // block starts and block ends for bed12/GFF
         std::vector<int> e;
         std::vector<uint8_t> drawThickness;  // 0 no line, 1 is thin line, 2 fat line
+        // Coding segments in file order (sorted when drawn), for drawing amino acids: GFF3/GTF CDS rows, or BED12 blocks
+        // within thickStart-thickEnd. Phase is the bases before the first codon starts in that
+        // segment (GFF column 8), or -1 when unknown (BED12: counted from the CDS start)
+        std::vector<int> cdsS, cdsE;
+        std::vector<int8_t> cdsPhase;
         std::string genotypes;  // per-sample GT of a VCF record, "0/1,./.,1|1"; empty when not kept
         std::string label;  // text drawn beside the feature when the track has label fields set; empty = use name
         std::string &displayName() { return label.empty() ? name : label; }

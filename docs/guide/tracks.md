@@ -39,6 +39,16 @@ both.
 
 Tracks to load at every startup are set in **Settings → Tracks**.
 
+## Amino acids on genes
+
+Zoomed in, the coding exons of a gene are drawn as codons, read along the transcript, so codons
+split by an intron and minus-strand genes come out right. Alternate codons are shaded, start and
+stop codons take the translation track's colours, and the one-letter amino-acid code is drawn when
+there is room. The coding part comes from `CDS` rows in GFF3/GTF (using their phase, and adding a GTF
+`stop_codon` row), or from `thickStart`–`thickEnd` in BED12, bigBed and UCSC gene tables such as
+MANE Select. The genetic code is the one set for the translation track (`translate`). A codon whose
+bases are far away across a long intron is left blank.
+
 ## Signal, copy-number and link tracks
 
 - **bedGraph** (`.bedgraph`, `.bdg`) is drawn as a signal, like bigWig. Large files can be

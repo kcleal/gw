@@ -27,6 +27,7 @@
 #include "include/effects/SkDashPathEffect.h"
 #include "include/core/SkTypeface.h"
 #include "include/core/SkTextBlob.h"
+#include "include/core/SkFontMetrics.h"
 
 #include "BS_thread_pool.h"
 #include "ankerl_unordered_dense.h"
@@ -2184,7 +2185,7 @@ namespace Drawing {
                         const bool add_text, const bool add_rect, const bool shaded, float *const labelsEnd, std::string &vartype,
                         std::vector<TextItem> &text, bool addArc, const bool isRoi, SkPaint &faceColour, const float strand,
                         const float pointSlop,
-                        const drawContext& ctx, const bool haloPass = false) {
+                        const drawContext& ctx, const bool haloPass = false, const bool chevrons = true) {
         if (start > rgn.end || stop < rgn.start) {
             return;
         }
@@ -2299,7 +2300,7 @@ namespace Drawing {
                 } else if (faceColour2.getStyle() != SkPaint::kStroke_Style) {
                     canvas->drawRect(rect, faceColour2);
                 }
-                if (faceColour2.getStyle() != SkPaint::kStroke_Style) {
+                if (chevrons && faceColour2.getStyle() != SkPaint::kStroke_Style) {
                     SkPaint chevronPaint = opts.theme.bgPaint;
                     chevronPaint.setStyle(SkPaint::kStroke_Style);
                     chevronPaint.setStrokeWidth(1.2f * monitorScale);
@@ -2349,6 +2350,138 @@ namespace Drawing {
                             leftPoint,
                             rect.bottom() + fonts.overlayHeight + monitorScale * 2};
 
+    }
+
+    // Amino acids over a transcript's coding blocks, as IGV draws them: codons counted along the
+    // transcript (so split codons across introns and minus-strand genes read correctly), shaded
+    // alternately, start and stop codons in the theme's codon colours, and the one-letter code
+    // when it fits. Bases come from the region's reference window; a codon with bases outside it
+    // (a long intron) is left blank.
+    void drawCodingTranslation(const Themes::IniOptions &opts, SkCanvas *const canvas, const Themes::Fonts &fonts,
+                               const Utils::TrackBlock &trk, const Utils::Region &rgn, const SkPaint &faceColour,
+                               const float padX, const float top, const float h, const float xScaling,
+                               const drawContext &ctx) {
+        const size_t n = trk.cdsS.size();
+        if (n == 0 || (trk.strand != 1 && trk.strand != 2) || !rgn.refSeqBuffer || rgn.refBufferLen <= 0) return;
+        const float codonW = xScaling * 3.0f;
+        if (codonW < 3.0f * ctx.monitorScale) return;  // too far out to tell codons apart
+        if (trk.end <= rgn.start || trk.start >= rgn.end) return;
+        const bool forward = trk.strand == 1;
+        const char *ref = rgn.refSeqBuffer.get();
+        const int bufStart = rgn.refBufferStart, bufEnd = rgn.refBufferStart + rgn.refBufferLen;
+
+        // Letters contrast with the block colour; shading darkens or lightens every other codon
+        const SkColor fc = faceColour.getColor();
+        const float lum = 0.299f * SkColorGetR(fc) + 0.587f * SkColorGetG(fc) + 0.114f * SkColorGetB(fc);
+        const bool lightBlock = lum > 140;
+        SkPaint shade;
+        shade.setColor(lightBlock ? SK_ColorBLACK : SK_ColorWHITE);
+        shade.setAlphaf(0.16f);
+        SkPaint startPaint = opts.theme.fcCodonStart, stopPaint = opts.theme.fcCodonStop;
+        SkPaint letterPaint;
+        letterPaint.setAntiAlias(true);
+        letterPaint.setColor(lightBlock ? SkColorSetRGB(20, 24, 32) : SK_ColorWHITE);
+        SkPaint markedLetter = letterPaint;
+        markedLetter.setColor(SK_ColorWHITE);
+        // Letters are shrunk to fit the block's height, and centred on their cap height
+        SkFont font = fonts.overlay;
+        SkFontMetrics metrics;
+        font.getMetrics(&metrics);
+        float capH = metrics.fCapHeight > 0 ? metrics.fCapHeight : fonts.overlayHeight * 0.7f;
+        if (capH > h * 0.62f) {
+            const float scale = h * 0.62f / capH;
+            font.setSize(font.getSize() * scale);
+            capH *= scale;
+        }
+        const float charW = font.measureText("W", 1, SkTextEncoding::kUTF8);
+        const bool letters = codonW >= charW * 1.2f && capH >= 5.0f * ctx.monitorScale;
+        const float baseline = top + (h + capH) * 0.5f;
+
+        // Coding segments in genomic order, overlaps merged (a stop_codon row can repeat the end of
+        // a CDS row). The phase used is that of the first segment in transcript order
+        std::vector<std::pair<int, int>> segs;
+        segs.reserve(n);
+        size_t first = 0;
+        for (size_t i = 0; i < n; ++i) {
+            segs.emplace_back(trk.cdsS[i], trk.cdsE[i]);
+            if (forward ? trk.cdsS[i] < trk.cdsS[first] : trk.cdsE[i] > trk.cdsE[first]) first = i;
+        }
+        std::sort(segs.begin(), segs.end());
+        std::vector<std::pair<int, int>> merged;
+        for (auto &sg : segs) {
+            if (sg.second <= sg.first) continue;
+            if (!merged.empty() && sg.first <= merged.back().second) {
+                merged.back().second = std::max(merged.back().second, sg.second);
+            } else {
+                merged.push_back(sg);
+            }
+        }
+
+        // Walk the coding bases in transcript order, three at a time
+        int pos[3];
+        int have = 0;
+        int skip = trk.cdsPhase[first] > 0 ? trk.cdsPhase[first] : 0;
+        long codonIndex = 0;
+        auto emit = [&]() {
+            const long index = codonIndex++;
+            const int lo = std::min(pos[0], pos[2]), hi = std::max(pos[0], pos[2]);
+            if (hi < rgn.start || lo >= rgn.end) return;
+            char triplet[4];
+            for (int k = 0; k < 3; ++k) {
+                if (pos[k] < bufStart || pos[k] >= bufEnd) return;
+                const char b = (char)std::toupper((unsigned char)ref[pos[k] - bufStart]);
+                if (forward) triplet[k] = b;
+                else triplet[k] = b == 'A' ? 'T' : b == 'T' ? 'A' : b == 'C' ? 'G' : b == 'G' ? 'C' : 'N';
+            }
+            triplet[3] = '\0';
+            const bool isStart = Parse::isStartCodon(triplet) && index == 0;
+            const bool isStop = Parse::isStopCodon(triplet);
+            const SkPaint *fill = isStart ? &startPaint : isStop ? &stopPaint : (index % 2 ? &shade : nullptr);
+            // Each run of adjacent bases of the codon is drawn on its own, so a split codon shows on
+            // both sides of the intron; the letter goes on the longest run
+            float bestX = 0, bestW = -1;
+            int k = 0;
+            while (k < 3) {
+                int runLo = pos[k], runHi = pos[k], m = k + 1;
+                while (m < 3 && std::abs(pos[m] - pos[m - 1]) == 1) {
+                    runLo = std::min(runLo, pos[m]); runHi = std::max(runHi, pos[m]); ++m;
+                }
+                const float x = padX + (float)(runLo - rgn.start) * xScaling;
+                const float w = (float)(runHi - runLo + 1) * xScaling;
+                if (fill) canvas->drawRect(SkRect::MakeXYWH(x, top, w, h), *fill);
+                if (w > bestW) { bestW = w; bestX = x; }
+                k = m;
+            }
+            if (letters && bestW >= charW) {
+                const char *aa = Parse::translateCodon(triplet, opts.translation_code);
+                const float tw = font.measureText(aa, 1, SkTextEncoding::kUTF8);
+                canvas->drawTextBlob(SkTextBlob::MakeFromText(aa, 1, font, SkTextEncoding::kUTF8),
+                                     bestX + (bestW - tw) * 0.5f, baseline, (isStart || isStop) ? markedLetter : letterPaint);
+            }
+        };
+        // Segments away from the view are only counted; the bases that finish a codon begun
+        // earlier, and those that start the next one, are still placed
+        const size_t m = merged.size();
+        for (size_t i = 0; i < m; ++i) {
+            const int s = merged[forward ? i : m - 1 - i].first, e = merged[forward ? i : m - 1 - i].second;
+            int len = e - s, done = 0;
+            auto at = [&](int k) { return forward ? s + k : e - 1 - k; };  // k-th base in transcript order
+            const bool far = e + 3 < rgn.start || s - 3 > rgn.end;
+            while (done < len && skip > 0) { ++done; --skip; }
+            if (far) {
+                while (done < len && have > 0) {  // finish a codon begun in an earlier segment
+                    pos[have++] = at(done++);
+                    if (have == 3) { emit(); have = 0; }
+                }
+                const int rest = len - done;
+                codonIndex += rest / 3;
+                done += rest - rest % 3;
+            }
+            for (; done < len; ++done) {
+                pos[have++] = at(done);
+                if (have == 3) { emit(); have = 0; }
+            }
+        }
     }
 
     void drawGappedTrackBlock(Themes::IniOptions &opts, SkCanvas *const canvas,
@@ -2412,6 +2545,8 @@ namespace Drawing {
             SkPaint &fc = halo ? *override : faceColour;
             SkPaint &sfc = halo ? *override : shadedFaceColour;
             SkPaint &split = halo ? *override : opts.theme.ecSplit;
+            // Amino acids replace the strand chevrons on coding blocks (see drawCodingTranslation)
+            const bool chev = trk.cdsS.empty() || xScaling < ctx.monitorScale;
             int left_cds = std::min(trk.coding_start, trk.coding_end);
             int right_cds = std::max(trk.coding_start, trk.coding_end);
             for (int i = 0; i < target; ++i) {
@@ -2429,7 +2564,7 @@ namespace Drawing {
                         drawTrackBlock(s, cdsL, trk.name, rgn, rect, path, padX, padY, y + (h * 0.25), h * 0.5, stepX, stepY,
                                     xScaling, opts, canvas, fonts, false, true, true, labelsEnd, empty_str, text, false, false, sfc, strand, customPointSlop, ctx, halo);
                     drawTrackBlock(cdsL, cdsR, trk.name, rgn, rect, path, padX, padY, y, h, stepX, stepY,
-                                xScaling, opts, canvas, fonts, false, true, false, labelsEnd, empty_str, text, false, false, fc, strand, customPointSlop, ctx, halo);
+                                xScaling, opts, canvas, fonts, false, true, false, labelsEnd, empty_str, text, false, false, fc, strand, customPointSlop, ctx, halo, chev);
                     if (cdsR < e)
                         drawTrackBlock(cdsR, e, trk.name, rgn, rect, path, padX, padY, y + (h * 0.25), h * 0.5, stepX, stepY,
                                     xScaling, opts, canvas, fonts, false, true, true, labelsEnd, empty_str, text, false, false, sfc, strand, customPointSlop, ctx, halo);
@@ -2438,7 +2573,7 @@ namespace Drawing {
                                 opts, canvas, fonts, false, true, true, labelsEnd, empty_str, text, false, false, sfc, strand, customPointSlop, ctx, halo);
                 } else if (thickness == 2) {
                     drawTrackBlock(s, e, trk.name, rgn, rect, path, padX, padY, y, h, stepX, stepY, xScaling,
-                                opts, canvas, fonts, false, true, false, labelsEnd, empty_str, text, false, false, fc, strand, customPointSlop, ctx, halo);
+                                opts, canvas, fonts, false, true, false, labelsEnd, empty_str, text, false, false, fc, strand, customPointSlop, ctx, halo, chev);
                 } else if (thickness == 3) {
                     drawTrackBlock(s, e, trk.name, rgn, rect, path, padX, padY, y, h, stepX, stepY, xScaling,
                                 opts, canvas, fonts, false, true, false, labelsEnd, empty_str, text, false, false, split, strand, customPointSlop, ctx, halo);
@@ -2461,6 +2596,7 @@ namespace Drawing {
         }
         drawJoins(nullptr);
         drawBlocks(nullptr);
+        drawCodingTranslation(opts, canvas, fonts, trk, rgn, faceColour, padX, y + padY, h, xScaling, ctx);
     }
 
     inline SkColor getIntronColor(float support) {

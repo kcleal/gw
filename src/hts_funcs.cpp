@@ -3993,6 +3993,14 @@ namespace HGW {
                 } else if (g->end > track.end) {
                     track.end = g->end;
                 }
+                // GTF and GENCODE leave the stop codon out of the CDS rows; it is added so it is translated
+                if (g->vartype == "CDS" || g->vartype == "stop_codon") {
+                    // Phase is read before the child's columns are moved below
+                    const char ph = g->parts.size() > 7 && !g->parts[7].empty() ? g->parts[7][0] : '.';
+                    track.cdsS.push_back(g->start);
+                    track.cdsE.push_back(g->end);
+                    track.cdsPhase.push_back((int8_t)(ph >= '0' && ph <= '2' ? ph - '0' : -1));
+                }
                 // gffBlocks is local, so the child's fields can be moved rather than copied
                 track.parts.insert(track.parts.end(), std::make_move_iterator(g->parts.begin()),
                                    std::make_move_iterator(g->parts.end()));
@@ -4121,6 +4129,11 @@ namespace HGW {
                         b->drawThickness[i] = 2;
                     } else {
                         b->drawThickness[i] = 1;
+                    }
+                    if (b->coding_start >= 0 && std::max(s, b->coding_start) < std::min(e, b->coding_end)) {
+                        b->cdsS.push_back(std::max(s, b->coding_start));
+                        b->cdsE.push_back(std::min(e, b->coding_end));
+                        b->cdsPhase.push_back(-1);
                     }
                     b->s.push_back(s);
                     b->e.push_back(e);
