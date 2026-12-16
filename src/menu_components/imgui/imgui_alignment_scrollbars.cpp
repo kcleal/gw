@@ -75,8 +75,17 @@ void drawImGuiTrackSeparators(Manager::GwPlot* plot) {
 static void drawScrollBarShape(ImDrawList* dl, ImVec2 p0, float width, float height, float thumbY, float thumbH,
                                bool hovered, bool active) {
     const float rounding = width * 0.5f;
-    dl->AddRectFilled(p0, ImVec2(p0.x + width, p0.y + height), ImGui::GetColorU32(ImGuiCol_ScrollbarBg), rounding);
-    const ImGuiCol grab = active ? ImGuiCol_ScrollbarGrabActive : hovered ? ImGuiCol_ScrollbarGrabHovered : ImGuiCol_ScrollbarGrab;
+    // These bars sit over busy data, so unlike ImGui's own window scroll bars they need to stand
+    // out: a trough in the window colour with a border line, and a thumb in the text colour
+    // (lifted to full strength on hover, the accent while dragged)
+    ImVec4 trough = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
+    trough.w = 0.85f;
+    dl->AddRectFilled(p0, ImVec2(p0.x + width, p0.y + height), ImGui::GetColorU32(trough), rounding);
+    dl->AddRect(p0, ImVec2(p0.x + width, p0.y + height), ImGui::GetColorU32(ImGuiCol_Border), rounding);
+    ImVec4 text = ImGui::GetStyleColorVec4(ImGuiCol_Text);
+    ImVec4 idle = text;
+    idle.w *= 0.72f;
+    const ImVec4 grab = active ? ImGui::GetStyleColorVec4(ImGuiCol_ScrollbarGrabActive) : hovered ? text : idle;
     const float inset = hovered || active ? 1.0f : 2.0f;
     dl->AddRectFilled(ImVec2(p0.x + inset, thumbY + inset), ImVec2(p0.x + width - inset, thumbY + thumbH - inset),
                       ImGui::GetColorU32(grab), rounding);
@@ -140,7 +149,7 @@ void drawImGuiAlignmentScrollbars(Manager::GwPlot* plot) {
         const float barW = 10.0f;
         const ImVec2 p0(w0.x + 16.0f - barW, w0.y);
         const int maximum = std::max(drag.maximum, 1);
-        const float thumbH = std::clamp(height * (float)drag.rows / (float)(drag.rows + maximum), std::min(16.0f, height), height);
+        const float thumbH = std::clamp(height * (float)drag.rows / (float)(drag.rows + maximum), std::min(28.0f, height), height);
         const float travel = std::max(height - thumbH, 1.0f);
         const int before = drag.value;
         float thumbY = p0.y + travel * ((float)std::clamp(drag.value, 0, maximum) / (float)maximum);
@@ -221,7 +230,7 @@ void drawImGuiTrackScrollbars(Manager::GwPlot* plot) {
         const bool hovered = ImGui::IsItemHovered(), active = ImGui::IsItemActive();
         // Thumb: the visible share of the rows, at least a finger's height
         const float scroll = std::min(t.scrollPx, range * ms) / ms;
-        const float thumbH = std::clamp(height * height / std::max(content, height), std::min(16.0f, height), height);
+        const float thumbH = std::clamp(height * height / std::max(content, height), std::min(28.0f, height), height);
         const float travel = std::max(height - thumbH, 1.0f);
         const float thumbY = p0.y + travel * (scroll / (range / ms));
         auto& drag = drags[(size_t)i];
