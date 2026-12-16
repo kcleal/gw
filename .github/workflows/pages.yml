@@ -114,6 +114,13 @@ jobs:
           # http(s) genome URLs over HTTP range reads at startup.
           sed $COMMON -e "s|<script async src=|<script>window.GW_ARGS=[];</script><script async src=|" gw.html > "$GITHUB_WORKSPACE/app/index.html"
           sed $COMMON -e "s|<script async src=|<script>window.GW_ARGS=['/test.fa','-b','/test.bam','-r','chr1:19000-27000','--track','/demo_genes.gff3.gz','--track','/demo_rmsk.bed.gz','--ideogram','/hg19.cytoBand.bed','-c','load /demo_variants.vcf','-c','circos chroms chr1','-c','circos clusters 5kb','-c','goto chr1:19000-27000'];</script><script async src=|" gw.html > "$GITHUB_WORKSPACE/app/demo.html"
+          # Visit counts on the published app pages only (Cloudflare Web Analytics: no cookies).
+          # The token is public: it is in the pages' source
+          CF_BEACON="<script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{\"token\": \"98be2ea1432e4c5da8555a0e6bfc2be7\"}'></script>"
+          for page in index.html demo.html; do
+            CF_BEACON="$CF_BEACON" perl -0pi -e 's|</head>|<!-- Cloudflare Web Analytics -->$ENV{CF_BEACON}<!-- End Cloudflare Web Analytics --></head>|' "$GITHUB_WORKSPACE/app/$page"
+            grep -q cloudflareinsights "$GITHUB_WORKSPACE/app/$page"
+          done
 
       - name: Upload WASM app
         uses: actions/upload-artifact@v4
