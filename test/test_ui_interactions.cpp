@@ -2118,6 +2118,88 @@ int main() {
         assert(listTrack.blockStart == 0 && listTrack.vcf.done);
     }
     std::filesystem::remove(indexedPath);
+    {
+        // The expression filter on a large unindexed VCF reads the file once, a slice per frame,
+        // instead of once per variant (which hung)
+        std::string bigPath = variantPath + ".big.vcf";
+        std::string text = "##fileformat=VCFv4.2\n##contig=<ID=chr1,length=100000000>\n"
+                           "##FILTER=<ID=LowQual,Description=\"low\">\n"
+                           "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n";
+        const int total = 20000;
+        for (int n = 1; n <= total; ++n)
+            text += "chr1\t" + std::to_string(n * 50) + "\tb" + std::to_string(n) + "\tA\tC\t60\t"
+                  + (n % 2 ? "PASS" : "LowQual") + "\t.\n";
+        { std::ofstream out(bigPath); out << text; }
+        std::vector<std::string> emptyPaths;
+        Manager::GwPlot bigPlot("", emptyPaths, opts, regions, emptyPaths);
+        bigPlot.setImageSize(1000, 700);
+        bigPlot.showUIOverlay = true;
+        bigPlot.setScaling();
+        bigPlot.addVariantTrack(bigPath, 0, false, true);
+        auto& bigTrack = bigPlot.variantTracks[0];
+        bigTrack.iterateToIndex(total + 10);
+        assert((int)bigTrack.multiLabels.size() == total);
+        bigPlot.labelTableDialogOpen = true;
+        auto bigFrame = [&](ImGuiID activate = 0) {
+            ImGui::NewFrame(); bool redraw = false;
+            if (activate) {
+                auto& context = *ImGui::GetCurrentContext();
+                context.NavActivateId = context.NavActivateDownId = activate;
+                context.NavActivateFlags = ImGuiActivateFlags_PreferInput;
+                context.NavInputSource = ImGuiInputSource_Keyboard;
+            }
+            Menu::drawImGuiLabelTableDialog(&bigPlot, redraw);
+            ImGui::Render();
+        };
+        bigFrame(); bigFrame();
+        auto* window = ImGui::FindWindowByName("Variants");
+        assert(window);
+        auto* bigTable = table(3);
+        assert(bigTable);
+        const float fullHeight = bigTable->InnerWindow->ContentSize.y;
+        bigFrame(window->GetID("##vcf_expr"));
+        io.AddInputCharactersUTF8("filter == PASS"  /* any case */);
+        bigFrame();
+        io.AddKeyEvent(ImGuiKey_Enter, true); bigFrame();
+        io.AddKeyEvent(ImGuiKey_Enter, false);
+        int frames = 0;
+        double slowest = 0;
+        float height = fullHeight;
+        while (frames < 400) {
+            const auto t0 = std::chrono::steady_clock::now();
+            bigFrame();
+            slowest = std::max(slowest, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+            ++frames;
+            height = table(3)->InnerWindow->ContentSize.y;
+            if (std::abs(height / fullHeight - 0.5f) < 0.01f) break;
+        }
+        assert(std::abs(height / fullHeight - 0.5f) < 0.01f);  // half the variants pass
+        assert(slowest < 0.5);  // no frame waits on the whole file
+        // Label clauses, in any case, follow the current labels without reading the file again
+        auto& labelsList = bigTrack.multiLabels;
+        const std::string other = "Checked";
+        auto relabel = [&](Utils::Label& l, const std::string& to) {
+            auto at = std::find(l.labels.begin(), l.labels.end(), to);
+            if (at == l.labels.end()) { l.labels.push_back(to); at = l.labels.end() - 1; }
+            l.i = (int)(at - l.labels.begin());
+        };
+        const std::string original = labelsList[0].current();
+        for (int n = 0; n < 100; ++n) relabel(labelsList[(size_t)n], other);  // 50 of them PASS
+        bigFrame(window->GetID("##vcf_expr"));
+        io.AddKeyEvent(ImGuiMod_Ctrl, true); io.AddKeyEvent(ImGuiKey_A, true); bigFrame();
+        io.AddKeyEvent(ImGuiKey_A, false); io.AddKeyEvent(ImGuiMod_Ctrl, false);
+        io.AddInputCharactersUTF8(("FILTER == PASS & LABEL == " + other).c_str());
+        bigFrame();
+        io.AddKeyEvent(ImGuiKey_Enter, true); bigFrame();
+        io.AddKeyEvent(ImGuiKey_Enter, false);
+        bigFrame(); bigFrame();
+        const float rowStep = fullHeight / (float)total;
+        assert(std::abs(table(3)->InnerWindow->ContentSize.y / rowStep - 50) < 1.5f);
+        for (int n = 0; n < 10; ++n) relabel(labelsList[(size_t)n], original);  // 5 PASS ones relabelled
+        bigFrame(); bigFrame();
+        assert(std::abs(table(3)->InnerWindow->ContentSize.y / rowStep - 45) < 1.5f);
+        std::filesystem::remove(bigPath);
+    }
     std::filesystem::remove(indexedPath + ".tbi");
     std::filesystem::remove(bcfPath);
     std::filesystem::remove(bcfPath + ".csi");

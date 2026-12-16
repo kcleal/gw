@@ -205,6 +205,24 @@ shown:
   it to hide the labels, for example to review variants without seeing the existing calls
 - **Comment** — the comment text. Click a cell to add or edit the comment
 
+### Filtering the variant list
+
+For VCF and BCF files, the **Expr** box under the list filters it by an expression. Join clauses
+with `&`; each is `FIELD OP VALUE` with `==`, `!=`, `<`, `<=`, `>` or `>=`. Fields are the VCF
+columns (`FILTER`, `QUAL`, ...), INFO and FORMAT tags (optionally as `INFO.SU` or `FORMAT.PE`) and
+`Label`, the variant's current label. Field names are matched in any case (`filter` finds
+`FILTER`), though an exact match comes first:
+
+```
+FILTER == PASS
+INFO.SU > 3 & FORMAT.PE >= 2
+FILTER == PASS & Label == FAIL
+```
+
+A `Label` clause follows your labelling as you go. The other clauses are worked out once by
+reading the file, a little each frame, so even a large file never stops the window: the list
+fills in as matching variants are found, with "Filtering..." shown until it is done.
+
 ## Label file format
 
 Tab-separated columns:
