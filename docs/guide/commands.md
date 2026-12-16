@@ -117,8 +117,8 @@ bgMenu         - background of menu
 fcNormal       - face-colour normal reads
 fcDel          - face-colour deletion pattern reads
 fcDup          - face-colour duplication pattern reads
-fcInvF         - face-colour inversion-forward pattern reads
-fcInvR         - face-colour inversion-reverse pattern reads
+fcInvF         - face-colour inversion-forward pattern reads (++ pairs)
+fcInvR         - face-colour inversion-reverse pattern reads (-- pairs)
 fcTra          - face-colour translocation pattern reads
 fcIns          - face-colour insertion blocks
 fcSoftClips    - face-colour soft-clips when zoomed-out
@@ -133,8 +133,8 @@ fcBigWig       - face-colour bigWig files
 fcNormal0      - face-colour normal reads with mapq=0
 fcDel0         - face-colour deletion pattern reads with mapq=0
 fcDup0         - face-colour duplication pattern reads with mapq=0
-fcInvF0        - face-colour inversion-forward pattern reads with mapq=0
-fcInvR0        - face-colour inversion-reverse pattern reads with mapq=0
+fcInvF0        - face-colour inversion-forward pattern reads (++ pairs) with mapq=0
+fcInvR0        - face-colour inversion-reverse pattern reads (-- pairs) with mapq=0
 fcTra0         - face-colour translocation pattern reads with mapq=0
 fcIns0         - face-colour insertion blocks with mapq=0
 fcSoftClips0   - face-colour soft-clips when zoomed-out with mapq=0
@@ -329,8 +329,8 @@ If you want to filter using missing values, you can use `none` or `''`, e.g:
 Reads can be filtered on their mapping orientation/pattern:
 
     filter pattern == del    # deletion-like pattern
-    filter pattern == inv_f  # inversion-forward
-    filter pattern == inv_r  # inversion-reverse
+    filter pattern == inv_f  # inversion-forward, both reads +
+    filter pattern == inv_r  # inversion-reverse, both reads -
     filter pattern != tra    # translocation
 
 ### Bitwise Flag Names
@@ -952,8 +952,14 @@ bar. With only a track, switches between the two. See
 Translate reads into amino acids. `translate` toggles translation; the sub-commands set the reading
 frame, strand and genetic code.
 
+The track has a thin lane per reading frame, marking start and stop codons. Hover over a lane to
+see its amino acids in a row underneath. Click a lane to pick it: it grows to hold its amino acids,
+one cell per codon. Click it again to put it back. Several lanes can be picked at once.
+Shift-click a lane, or click the row of amino acids, to open that frame's amino-acid sequence.
+
     translate on
     translate frame 2        # reading frame 1-3
+    translate frame 1,3      # pick several frames, each showing its amino acids
     translate strand -       # + or -, the same as 'strand -'
     translate code 1         # NCBI genetic code table
     translate_frame 3        # alias form

@@ -943,6 +943,70 @@ namespace Manager {
         }
     }
 
+    void GwPlot::jumpToAlignment(int regionIdx, const std::string &chrom, long long pos, int refLen, const std::string &qname) {
+        if (regions.empty() || chrom.empty()) return;
+        if (regionIdx < 0 || regionIdx >= (int)regions.size()) regionIdx = 0;
+        Utils::Region &cur = regions[regionIdx];
+        const int aStart = (int)std::max(0LL, pos - 1), aEnd = aStart + std::max(1, refLen);
+
+        // A view left earlier that shows this alignment, other than the current one
+        const AlignmentJumpView *back = nullptr;
+        for (auto it = alignmentJumpViews.rbegin(); it != alignmentJumpViews.rend(); ++it) {
+            if (it->regionIdx == regionIdx && it->chrom == chrom && it->start < aEnd && aStart < it->end &&
+                !(it->chrom == cur.chrom && it->start == cur.start && it->end == cur.end)) {
+                back = &*it;
+                break;
+            }
+        }
+        Utils::Region rgn;
+        std::vector<std::pair<int, int>> scroll;
+        if (back) {
+            rgn = Utils::Region(back->chrom, back->start, back->end);
+            rgn.sortOption = back->sortOption;
+            rgn.sortPos = back->sortPos;
+            scroll = back->scroll;
+        } else {
+            const long long pad = std::max(50LL, (long long)refLen / 5);
+            rgn = Utils::Region(chrom, (int)std::max(0LL, aStart - pad), (int)(aEnd + pad));
+            // Grouping carries over; sorting by the base at a position belongs to that position
+            rgn.sortOption = Utils::sortGroup(cur.sortOption);
+        }
+
+        // Remember the view being left, in place of an earlier visit to the same place
+        AlignmentJumpView here{regionIdx, cur.chrom, cur.start, cur.end, cur.sortOption, cur.sortPos, {}};
+        for (const auto &cl : collections) {
+            if (cl.regionIdx == regionIdx) here.scroll.emplace_back(cl.bamIdx, cl.vScroll);
+        }
+        alignmentJumpViews.erase(std::remove_if(alignmentJumpViews.begin(), alignmentJumpViews.end(),
+                                                [&](const AlignmentJumpView &v) {
+                                                    return v.regionIdx == regionIdx && v.chrom == here.chrom &&
+                                                           v.start < here.end && here.start < v.end;
+                                                }), alignmentJumpViews.end());
+        alignmentJumpViews.push_back(std::move(here));
+        if (alignmentJumpViews.size() > 32) alignmentJumpViews.erase(alignmentJumpViews.begin());
+
+        if (cur.chrom == rgn.chrom) rgn.markers = cur.markers;
+        rgn.widthWeight = cur.widthWeight;
+        regions[regionIdx] = rgn;
+        fetchRefSeq(regions[regionIdx]);
+        if (regions[regionIdx].sortPos >= 0) regions[regionIdx].setRefBaseAtPos();
+        for (auto &cl : collections) {
+            if (cl.regionIdx != regionIdx) continue;
+            int v = 0;
+            for (const auto &s : scroll) if (s.first == cl.bamIdx) v = s.second;
+            cl.vScroll = v;
+            cl.resetDrawState();
+        }
+        mode = Show::SINGLE;
+        target_qname = qname;
+        pendingHighlightQname = qname;
+        imageCache.clear();
+        imageCacheQueue.clear();
+        clearZoomCache();
+        processed = false;
+        redraw = true;
+    }
+
     bool GwPlot::commandKey(int key, int scancode, int action, int mods) {
         if (!captureText && !(action == GLFW_PRESS && (key == GLFW_KEY_SLASH ||
             (key == GLFW_KEY_SEMICOLON && (mods & GLFW_MOD_SHIFT))))) return false;
@@ -1370,6 +1434,7 @@ namespace Manager {
                         opts.forward_strand = !opts.forward_strand;
                     } else {
                         opts.translation_frame = (opts.translation_frame + 1) % 3;
+                        if (translationFrames) translationFrames = 1 << opts.translation_frame;  // the picked frame moves on
                     }
                     setScaling();  // also refreshes the draw context
                     redraw = true;
@@ -1502,9 +1567,6 @@ namespace Manager {
                         processed = false;
                         redraw = true;
                     }
-                    if (opts.link_op != 0) {
-                        HGW::refreshLinked(collections, regions, opts, &samMaxY);
-                    }
                     printRegionInfo();
 
                 } else if (key == opts.zoom_in) {
@@ -1538,8 +1600,12 @@ namespace Manager {
                                 } else {
                                     if (visibleBams() > 0) {
                                         HGW::trimToRegion(cl, opts.max_coverage, opts.snp_threshold);
-                                        if (opts.link_op == 0 && !opts.tlen_yscale)
+                                        if (opts.tlen_yscale) {
+                                        } else if (opts.link_op == 0) {
                                             samMaxY = std::max(samMaxY, Segs::placeUnassignedReads(cl, opts, sort_option));
+                                        } else {  // reads trimmed away leave their rows; pairs keep theirs
+                                            samMaxY = std::max(samMaxY, Segs::placeUnassignedLinked(cl, opts, sort_option, opts.link_op));
+                                        }
                                     }
                                 }
                                 cl.resetDrawState();
@@ -1554,7 +1620,7 @@ namespace Manager {
                             redraw = true;
                         }
 
-                        if (opts.link_op != 0) {
+                        if (opts.tlen_yscale && opts.link_op != 0) {
                             HGW::refreshLinked(collections, regions, opts, &samMaxY);
                         }
                         printRegionInfo();
@@ -2053,7 +2119,7 @@ namespace Manager {
             int end = std::min(rgn.chromLen, start + regionL);
             // Slow mouse movement often maps to the same base. Do no work then.
             if (start == rgn.start && end == rgn.end) return;
-            bool reuse = processed && visibleBams() > 0 && opts.link_op == 0 &&
+            bool reuse = processed && visibleBams() > 0 &&
                          regionL < opts.low_memory && start < rgn.end && end > rgn.start;
             size_t buffered = 0;
             for (const auto& cl : collections) {
@@ -2212,27 +2278,37 @@ namespace Manager {
         const float translationTrackHeight = ctx.translationTrackHeight;
         if (opts.show_translation && mode == Manager::SINGLE &&
             yW >= refSpace - translationTrackHeight && yW < refSpace) {
-            const float transTop = refSpace - translationTrackHeight;
-            const float laneHeight = fonts.overlayHeight * 0.55f;
-            const float laneSpacing = gap * 0.35f;
-            const float laneAreaTop = transTop + gap * 1.5f;
-            const float laneAreaBottom = laneAreaTop + 3 * laneHeight + 2 * laneSpacing;
-            const bool inLaneArea = (yW >= laneAreaTop && yW < laneAreaBottom);
-            const auto [aaTextTop, aaTextBottom] = Drawing::aaTextRowBounds(refSpace, fonts, gap);
-            const bool inAATextRow = (yW >= aaTextTop && yW < aaTextBottom);
-            // Clicks anywhere below the mini-lanes (actual text row or the small
-            // padding beneath it) open the amino-acid popup, not the reference popup.
-            const bool inAASection = (yW >= laneAreaBottom && yW < refSpace);
-            // Lane click toggles row lock/unlock
-            if (inLaneArea && button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_RELEASE && !dragRelease) {
-                int lane = (int)((yW - laneAreaTop) / (laneHeight + laneSpacing));
-                lane = std::clamp(lane, 0, 2);
-                if (translation_row_locked && opts.translation_frame == lane) {
+            const Drawing::TranslationLayout L = translationLayout();
+            const bool inLaneArea = (yW >= L.lanesTop() && yW < L.lanesBottom());
+            const int lane = L.laneAt(yW);
+            // With no frame picked the letters are in a row under the lanes; clicks anywhere below
+            // the lanes open that frame's amino-acid sequence, not the reference popup
+            const bool inLetterRow = L.letterRow && yW >= L.lanesBottom() && yW < refSpace;
+            const bool click = button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_RELEASE && !dragRelease &&
+                               std::fabs(xDrag) < 5 && std::fabs(yDrag) < 5;
+            if (click && inLetterRow && !ctrlPress) {
+                printAminoAcidSequence(xW, yW, translation_hover_active && translation_hover_frame >= 0
+                                               ? translation_hover_frame : opts.translation_frame);
+                return;
+            }
+            // Shift-click on a lane opens its frame's amino-acid sequence
+            if (click && inLaneArea && shiftPress) {
+                printAminoAcidSequence(xW, yW, lane);
+                return;
+            }
+            // A lane click picks its frame, which then holds its amino acids, or unpicks it
+            if (click && inLaneArea) {
+                translationFrames ^= (1 << lane);
+                if (translationFrames == 0) {
                     translation_row_locked = false;
                     translation_hover_active = true;
                     translation_hover_frame = lane;
                 } else {
-                    opts.translation_frame = lane;
+                    if (translationFrames & (1 << lane)) {
+                        opts.translation_frame = lane;
+                    } else {
+                        for (int f = 0; f < 3; ++f) if (translationFrames & (1 << f)) { opts.translation_frame = f; break; }
+                    }
                     translation_row_locked = true;
                     translation_hover_active = false;
                 }
@@ -2242,17 +2318,8 @@ namespace Manager {
                 resetDragState();
                 return;
             }
-            // Clicking the AA text row (or the small padding beneath it) opens the
-            // amino-acid sequence popup instead of the reference sequence popup.
-            if ((inAATextRow || inAASection) && button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_RELEASE && !ctrlPress && !dragRelease &&
-                std::fabs(xDrag) < 5 && std::fabs(yDrag) < 5) {
-                printAminoAcidSequence(xW, yW);
-                return;
-            }
-            // Update hover frame from lane position (only when no row is locked)
-            if (inLaneArea && !translation_row_locked) {
-                int lane = (int)((yW - laneAreaTop) / (laneHeight + laneSpacing));
-                lane = std::clamp(lane, 0, 2);
+            // Update hover frame from lane position (only when no row is picked)
+            if (inLaneArea && translationFrames == 0) {
                 translation_hover_frame = lane;
                 translation_hover_active = true;
             }
@@ -2612,10 +2679,11 @@ namespace Manager {
         }
     }
 
-    void GwPlot::printAminoAcidSequence(float xW, float yW) {
+    void GwPlot::printAminoAcidSequence(float xW, float yW, int aaFrame) {
         if (!opts.show_translation) {
             return;
         }
+        if (aaFrame < 0 || aaFrame > 2) aaFrame = opts.translation_frame;
         Utils::Region* region = nullptr;
         if (collections.empty()) {
             region = &regions[regionSelection];
@@ -2642,14 +2710,14 @@ namespace Manager {
 
         std::ostringstream uiOut;
         uiOut << termcolor::colorize;
-        int displayFrame = opts.forward_strand ? (opts.translation_frame + 1) : -(opts.translation_frame + 1);
+        int displayFrame = opts.forward_strand ? (aaFrame + 1) : -(aaFrame + 1);
         uiOut << "\n\n>frame " << displayFrame << " (" << (opts.forward_strand ? "forward" : "reverse")
               << ") code " << opts.translation_code << "\n";
 
         for (int g = region->start; g + 2 < region->end && g - region->start + 2 < region->refSeqLen; ++g) {
             int frame = (g - 1) % 3;
             if (frame < 0) frame += 3;
-            if (frame != opts.translation_frame) continue;
+            if (frame != aaFrame) continue;
 
             int idx0 = g - region->start;
             char triplet[4];
@@ -2678,7 +2746,7 @@ namespace Manager {
         ap.y = yW / monitorScale;
         ap.uid = nextPopupUid++;
         ap.kind = SeqPopup::AminoAcid;
-        ap.aaFrame = opts.translation_frame;
+        ap.aaFrame = aaFrame;
         ap.aaStrand = opts.forward_strand;
         ap.aaCode = opts.translation_code;
         seqPopups.push_back(std::move(ap));
@@ -3305,7 +3373,7 @@ namespace Manager {
             region.start = start;
             region.end = end;
             fetchRefSeq(region);
-            if (opts.link_op != 0 || region.end - region.start >= opts.low_memory) {
+            if (region.end - region.start >= opts.low_memory) {
                 processed = false;
                 redraw = true;
             } else {
@@ -3650,15 +3718,11 @@ namespace Manager {
         if (opts.show_translation && mode == Manager::SINGLE &&
             xPos_fb >= 0 && xPos_fb < drawingWidth() &&
             yPos_fb >= refSpace - translationTrackHeight && yPos_fb < refSpace) {
-            const float transTop = refSpace - translationTrackHeight;
-            const float laneHeight = fonts.overlayHeight * 0.55f;
-            const float laneSpacing = gap * 0.35f;
-            const float laneAreaTop = transTop + gap * 1.5f;
-            const float laneAreaBottom = laneAreaTop + 3 * laneHeight + 2 * laneSpacing;
-            const bool inLaneArea = (yPos_fb >= laneAreaTop && yPos_fb < laneAreaBottom);
-            if (inLaneArea && !translation_row_locked) {
-                int lane = (int)((yPos_fb - laneAreaTop) / (laneHeight + laneSpacing));
-                lane = std::clamp(lane, 0, 2);
+            // Only with no frame picked: picked frames show their own letters
+            const Drawing::TranslationLayout L = translationLayout();
+            const bool inLaneArea = (yPos_fb >= L.lanesTop() && yPos_fb < L.lanesBottom());
+            if (inLaneArea && translationFrames == 0) {
+                const int lane = L.laneAt((float)yPos_fb);
                 if (translation_hover_frame != lane || !translation_hover_active) {
                     translation_hover_frame = lane;
                     translation_hover_active = true;

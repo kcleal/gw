@@ -3,6 +3,7 @@
 // Extracted from menu.cpp with no functional changes.
 
 #include <algorithm>
+#include <cctype>
 #include <cfloat>
 #include <cstring>
 #include <filesystem>
@@ -92,7 +93,9 @@ static const ImU32 genotypeColors[] = {GW_GT_COL(0), GW_GT_COL(1), GW_GT_COL(2),
 #undef GW_GT_COL
 static int genotypeKind(const char* gt, size_t length) { return Utils::genotypeKind(gt, length); }
 
-static std::vector<RowData> parseVariantDetailRows(HGW::GwVariantTrack& vt, Utils::Label& lbl, int selectedSampleIdx) {
+// prefetched: the variant's VCF line, when the caller has already read it from the file
+static std::vector<RowData> parseVariantDetailRows(HGW::GwVariantTrack& vt, Utils::Label& lbl, int selectedSampleIdx,
+                                                   const std::string* prefetched = nullptr) {
         auto makeRow = [](const std::string& label, const std::string& plain) -> RowData {
             RowData rd{label, plain, plain, false, {}};
             rd.inputBuf.assign(plain.begin(), plain.end());
@@ -119,7 +122,12 @@ static std::vector<RowData> parseVariantDetailRows(HGW::GwVariantTrack& vt, Util
         std::string variantString;
         std::vector<std::string> sampleNames;
         bool isVcf = (vt.type == HGW::TrackType::VCF);
-        if (isVcf) {
+        if (isVcf && prefetched) {
+            variantString = *prefetched;
+            vt.vcf.get_samples();
+            sampleNames = vt.vcf.sample_names;
+        } else if (isVcf) {
+            vt.vcf.variantString.clear();  // a failed lookup must not leave the last variant's line
             vt.vcf.printTargetRecord(lbl.variantId, lbl.chrom, lbl.pos);
             variantString = vt.vcf.variantString;
             vt.vcf.get_samples();
@@ -240,6 +248,47 @@ static std::vector<RowData> parseVariantDetailRows(HGW::GwVariantTrack& vt, Util
         return rows;
     }
 
+static bool isLabelField(const std::string& field) {
+    if (field.size() != 5) return false;
+    std::string lower = field;
+    for (auto& c : lower) c = (char)std::tolower((unsigned char)c);
+    return lower == "label";
+}
+
+// Splits an expression into its Label clauses (Label, LABEL, label == / != a value), checked
+// against each row's current label, and the rest, checked against the VCF record
+static void splitLabelClauses(const std::string& expr, std::string& vcfExpr,
+                              std::vector<std::pair<bool, std::string>>& labelClauses) {
+    vcfExpr.clear();
+    labelClauses.clear();
+    for (const auto& raw : Utils::split(expr, '&')) {
+        std::string clause = raw;
+        while (!clause.empty() && clause.front() == ' ') clause.erase(0, 1);
+        while (!clause.empty() && clause.back() == ' ') clause.pop_back();
+        if (clause.empty()) continue;
+        bool handled = false;
+        for (const char* op : {"==", "!="}) {
+            const auto at = clause.find(op);
+            if (at == std::string::npos) continue;
+            std::string field = clause.substr(0, at), value = clause.substr(at + 2);
+            while (!field.empty() && field.back() == ' ') field.pop_back();
+            while (!value.empty() && value.front() == ' ') value.erase(0, 1);
+            if (isLabelField(field)) {
+                labelClauses.push_back({op[0] == '=', value});
+                handled = true;
+            }
+            break;
+        }
+        if (!handled) vcfExpr += (vcfExpr.empty() ? "" : " & ") + clause;
+    }
+}
+
+static bool labelClausesPass(const std::vector<std::pair<bool, std::string>>& clauses, const std::string& label) {
+    for (const auto& [equal, value] : clauses)
+        if ((label == value) != equal) return false;
+    return true;
+}
+
 // Evaluate a simple VCF expression filter: "INFO.SU > 3 & FORMAT.PE >= 2"
 // Returns true if the record passes (or if expr is empty / not parseable).
 static bool evalVcfExpr(const std::vector<RowData>& rows, const std::string& expr) {
@@ -275,7 +324,7 @@ static bool evalVcfExpr(const std::vector<RowData>& rows, const std::string& exp
         if (!parsed || field.empty() || valStr.empty()) continue;
 
         // Resolve field: strip "INFO." or "FORMAT." prefix to get the bare key
-        std::string key = field;
+        std::string key = isLabelField(field) ? std::string("Label") : field;
         if (key.size() > 5 && key.substr(0, 5) == "INFO.") {
             key = key.substr(5);
         } else if (key.size() > 7 && key.substr(0, 7) == "FORMAT.") {
@@ -288,6 +337,15 @@ static bool evalVcfExpr(const std::vector<RowData>& rows, const std::string& exp
         for (const auto& rd : rows) {
             if (rd.isSection) continue;
             if (rd.label == key) { rowVal = rd.plainValue; found = true; break; }
+        }
+        // Then in any case, so 'filter == PASS' works as 'FILTER == PASS' does
+        auto sameIgnoringCase = [](const std::string& a, const std::string& b) {
+            return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
+                return std::tolower((unsigned char)x) == std::tolower((unsigned char)y);
+            });
+        };
+        for (size_t r = 0; !found && r < rows.size(); ++r) {
+            if (!rows[r].isSection && sameIgnoringCase(rows[r].label, key)) { rowVal = rows[r].plainValue; found = true; }
         }
         if (!found) return false; // field not present → filter out
 
@@ -314,6 +372,114 @@ static bool evalVcfExpr(const std::vector<RowData>& rows, const std::string& exp
     }
     return true;
 }
+
+// The expression filter's result for each variant. Looking variants up one at a time re-reads an
+// unindexed VCF from the start for each one, so the unknown results are filled from one pass
+// through the file instead, a time slice per frame, with the matches shown as they are found.
+struct ExprFilterState {
+    std::string expr;
+    int sample{-2};
+    std::vector<signed char> pass;  // per label: -1 not known yet, 0 or 1
+    // The pass through the file
+    htsFile* fp{nullptr};
+    bcf_hdr_t* hdr{nullptr};
+    bcf1_t* rec{nullptr};
+    std::unordered_map<std::string, std::vector<int>> wanted;  // chrom + '\t' + ID -> labels
+    size_t remaining{0};
+    void close() {
+        if (rec) bcf_destroy1(rec);
+        if (hdr) bcf_hdr_destroy(hdr);
+        if (fp) hts_close(fp);
+        rec = nullptr; hdr = nullptr; fp = nullptr;
+        wanted.clear(); remaining = 0;
+    }
+    bool scanning() const { return fp != nullptr; }
+    ~ExprFilterState() { close(); }
+};
+
+// Fills unknown results for visibleRows within a time budget. Returns how many are still unknown.
+static size_t updateExprFilter(ExprFilterState& st, HGW::GwVariantTrack& vt, std::vector<Utils::Label>& labels,
+                               const std::vector<int>& visibleRows, const std::string& expr, int sample) {
+    if (st.expr != expr || st.sample != sample) {
+        st.close();
+        st.pass.assign(labels.size(), -1);
+        st.expr = expr;
+        st.sample = sample;
+    }
+    if (st.pass.size() != labels.size()) {  // more variants were read from the file
+        st.close();
+        st.pass.resize(labels.size(), -1);
+    }
+    std::vector<int> unknown;
+    for (int i : visibleRows) if (st.pass[(size_t)i] < 0) unknown.push_back(i);
+    if (unknown.empty()) {
+        st.close();
+        return 0;
+    }
+    const double deadline = ImGui::GetTime() + 0.03;
+    auto decide = [&](int i, const std::string* line) {
+        st.pass[(size_t)i] = evalVcfExpr(parseVariantDetailRows(vt, labels[(size_t)i], sample, line), expr) ? 1 : 0;
+    };
+    const bool fromFile = vt.type == HGW::TrackType::VCF && !vt.vcf.cacheStdin &&
+                          vt.vcf.kind != HGW::STDIN && !vt.vcf.path.empty();
+    // A few variants, or variants only in memory: look each one up
+    if (!fromFile || (!st.scanning() && unknown.size() <= 32)) {
+        for (int i : unknown) {
+            decide(i, nullptr);
+            if (ImGui::GetTime() > deadline) break;
+        }
+        size_t left = 0;
+        for (int i : unknown) left += st.pass[(size_t)i] < 0;
+        return left;
+    }
+    if (!st.scanning()) {
+        st.fp = bcf_open(vt.vcf.path.c_str(), "r");
+        st.hdr = st.fp ? bcf_hdr_read(st.fp) : nullptr;
+        if (!st.hdr) {  // unreadable: treat as not matching rather than retrying every frame
+            st.close();
+            for (int i : unknown) st.pass[(size_t)i] = 0;
+            return 0;
+        }
+        st.rec = bcf_init1();
+        for (int i : unknown) st.wanted[labels[(size_t)i].chrom + '\t' + labels[(size_t)i].variantId].push_back(i);
+        st.remaining = unknown.size();
+    }
+    kstring_t ks{0, 0, nullptr};
+    int n = 0;
+    bool eof = false;
+    while (st.remaining > 0) {
+        if (bcf_read(st.fp, st.hdr, st.rec) != 0) { eof = true; break; }
+        bcf_unpack(st.rec, BCF_UN_STR);
+        auto it = st.wanted.find(std::string(bcf_seqname_safe(st.hdr, st.rec)) + '\t' + st.rec->d.id);
+        if (it != st.wanted.end()) {
+            const long long pos = st.rec->pos;
+            auto& idx = it->second;
+            for (size_t k = 0; k < idx.size(); ++k) {
+                // As the indexed lookup does: the same ID within 10 bp
+                if (std::llabs((long long)labels[(size_t)idx[k]].pos - pos) > 10 || st.pass[(size_t)idx[k]] >= 0) continue;
+                ks.l = 0;
+                vcf_format1(st.hdr, st.rec, &ks);
+                std::string line(ks.s, ks.l);
+                while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.pop_back();
+                decide(idx[k], &line);
+                idx.erase(idx.begin() + (long)k);
+                --st.remaining;
+                break;
+            }
+        }
+        if ((++n & 255) == 0 && ImGui::GetTime() > deadline) break;
+    }
+    free(ks.s);
+    if (eof || st.remaining == 0) {
+        // Variants not found in the file are judged on their table fields alone
+        const std::string none;
+        for (auto& kv : st.wanted) for (int i : kv.second) if (st.pass[(size_t)i] < 0) decide(i, &none);
+        st.close();
+        return 0;
+    }
+    return st.remaining;
+}
+
 
 // -------------------------------------------------------------------------    
 
@@ -865,6 +1031,7 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
         static std::unordered_map<std::string, std::string> filterPendingByTrack; // text box buffer
         static std::unordered_map<std::string, std::string> filterCommittedByTrack; // committed on Apply
         static std::unordered_map<std::string, std::string> exprFilterByTrack;
+        static std::unordered_map<std::string, ExprFilterState> exprStateByTrack;
         static std::unordered_map<std::string, std::string> exprFilterPendingByTrack;
         static std::unordered_map<std::string, std::vector<RowData>> detailCache;
         static std::unordered_map<std::string, bool> labelDetailsOpenByTrack;
@@ -1342,20 +1509,24 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
 
                     // Expression filter is applied up front so the list can be clipped to the visible rows
                     const size_t preExprCount = visibleRows.size();
+                    size_t exprUnknown = 0;
                     if (!exprFilter.empty() && isVcfTrack) {
-                        size_t kept = 0;
-                        for (int i : visibleRows) {
-                            Utils::Label& lbl2 = labels[i];
-                            std::string ck = trackKey + "#" + std::to_string(i) + "#"
-                                           + std::to_string(lbl2.i) + "#" + lbl2.savedDate
-                                           + "#" + lbl2.comment + "#" + std::to_string(selectedSampleIdx);
-                            auto cit = detailCache.find(ck);
-                            if (cit == detailCache.end()) {
-                                cit = detailCache.emplace(std::move(ck), parseVariantDetailRows(vt, lbl2, selectedSampleIdx)).first;
-                            }
-                            if (evalVcfExpr(cit->second, exprFilter)) visibleRows[kept++] = i;
+                        // Label clauses follow labelling at once; the rest is read from the file once
+                        std::string vcfExpr;
+                        std::vector<std::pair<bool, std::string>> labelClauses;
+                        splitLabelClauses(exprFilter, vcfExpr, labelClauses);
+                        ExprFilterState& st = exprStateByTrack[trackKey];
+                        if (!vcfExpr.empty()) {
+                            exprUnknown = updateExprFilter(st, vt, labels, visibleRows, vcfExpr, selectedSampleIdx);
+                            if (exprUnknown > 0) plot->requestUiWake(ImGui::GetTime());  // carry on next frame
                         }
+                        size_t kept = 0;
+                        for (int i : visibleRows)
+                            if ((vcfExpr.empty() || st.pass[(size_t)i] == 1) && labelClausesPass(labelClauses, labels[(size_t)i].current()))
+                                visibleRows[kept++] = i;
                         visibleRows.resize(kept);
+                    } else if (exprStateByTrack.count(trackKey)) {
+                        exprStateByTrack.erase(trackKey);
                     }
 
                     // Only rows in view are submitted; the selected row is always included so it can be scrolled to
@@ -1523,6 +1694,11 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
                         }
 
                         ImGui::PopID();
+                    }
+                    if (exprUnknown > 0) {  // the filter is still reading the file
+                        ImGui::TableNextRow();
+                        ImGui::TableSetColumnIndex(gtSamples ? 1 : 0);
+                        ImGui::TextDisabled("Filtering... %zu to check", exprUnknown);
                     }
                     if (hasMoreVariants() &&
                         ((ImGui::IsWindowHovered() && ImGui::GetScrollMaxY() > 0 &&
