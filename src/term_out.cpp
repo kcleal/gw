@@ -39,6 +39,7 @@ namespace Term {
         out << termcolor::green << "[locus]                          " << termcolor::reset << "e.g. 'chr1' or 'chr1:1-20000'\n";
         out << termcolor::green << "add              region(s)       " << termcolor::reset << "Add one or more regions e.g. 'add chr1:1-20000'\n";
         out << termcolor::green << "alignments                       " << termcolor::reset << "Turn display alignments on or off\n";
+        out << termcolor::green << "circos           on/off/chroms?  " << termcolor::reset << "Circos plot of the variant file e.g. 'circos', 'circos chroms chr1',\n                                 'circos clusters 500kb'\n";
         out << termcolor::green << "colour           name + ARGB     " << termcolor::reset << "Set a colour for a plot component\n";
         out << termcolor::green << "colour-by        tag             " << termcolor::reset << "Colour reads by a tag e.g. 'colour-by HP', 'colour-by off'\n";
         out << termcolor::green << "view-command                     " << termcolor::reset << "Print and copy the gw command line that opens this view\n";
@@ -511,6 +512,17 @@ namespace Term {
                    "    Examples:\n"
                    "        centre-line\n"
                    "        centre-line on\n\n";
+        } else if (s == "circos") {
+            out << "    Open or close the Circos plot of the current variant file.\n"
+                   "        It docks under the Variants table and follows the table's filters.\n"
+                   "        circos                      # toggle\n"
+                   "        circos on|off\n"
+                   "        circos chroms chr1,chr2     # chromosomes to draw, kept for files opened later\n"
+                   "        circos chroms all|main|autosomes|variants|default\n"
+                   "        circos clusters 500kb       # only regions with variants: those closer than\n"
+                   "                                    # the size are one cluster (a bare number is kb)\n"
+                   "        circos clusters on|off\n"
+                   "        circos coverage on|off      # ring of read depth from the alignment files\n\n";
         } else if (s == "max-view") {
             out << "    Regions longer than this show coverage only, estimated from the alignment index, so\n"
                    "        very large views stay quick. Reads are not loaded. The default is 10 Mb; 'off' or\n"

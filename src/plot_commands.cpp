@@ -31,6 +31,7 @@
 
 #include "parser.h"
 #include "plot_manager.h"
+#include "menu_components/imgui/imgui_circos.h"
 #include "term_out.h"
 #include "themes.h"
 
@@ -3010,6 +3011,89 @@ namespace Commands {
     }
 
     // max-view [size | off]: beyond this region length, show sampled coverage and no reads
+    // circos [on|off]; circos chroms chr1,chr2 | all | main | autosomes | variants | default;
+    // circos clusters on | off | size (kb unless given, e.g. 500kb, 2mb); circos coverage on|off
+    Err circos_command(Plot* p, const std::vector<std::string>& parts, std::ostream& out) {
+        auto& s = Menu::Circos::state();
+        auto lower = [](std::string v) {
+            std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) { return std::tolower(c); });
+            return v;
+        };
+        auto onOff = [&](const std::string& v, bool& flag) {
+            const std::string l = lower(v);
+            if (l == "on" || l == "true" || l == "1") { flag = true; return true; }
+            if (l == "off" || l == "false" || l == "0") { flag = false; return true; }
+            return false;
+        };
+        auto open = [&]() {
+            if (p->variantTracks.empty()) {
+                out << termcolor::red << "Error:" << termcolor::reset << " the Circos plot needs a variant file; open one with 'load'\n";
+                return false;
+            }
+            p->labelTableDialogOpen = true;  // the plot docks under the Variants table
+            p->circosOpen = true;
+            return true;
+        };
+        const std::string sub = parts.size() > 1 ? lower(parts[1]) : "";
+        if (sub.empty() || sub == "on" || sub == "off") {
+            const bool want = sub.empty() ? !p->circosOpen : sub == "on";
+            if (want) { if (!open()) return Err::SILENT; }
+            else p->circosOpen = false;
+        } else if (sub == "chroms" || sub == "chromosomes") {
+            if (parts.size() < 3) {
+                out << termcolor::red << "Error:" << termcolor::reset << " expected chromosomes e.g. 'circos chroms chr1,chr2' or 'circos chroms all'\n";
+                return Err::SILENT;
+            }
+            std::vector<std::string> choice;
+            for (size_t i = 2; i < parts.size(); ++i)
+                for (const auto& n : Utils::split(parts[i], ','))
+                    if (!n.empty()) choice.push_back(n);
+            if (choice.size() == 1) {
+                const std::string l = lower(choice[0]);
+                if (l == "default") choice.clear();
+                else if (l == "all" || l == "main" || l == "autosomes" || l == "variants") choice[0] = l;
+            }
+            Menu::Circos::chooseChromosomes(choice);
+            if (!p->circosOpen && !open()) return Err::SILENT;
+        } else if (sub == "clusters" || sub == "cluster") {
+            if (parts.size() < 3) {
+                s.clusters = !s.clusters;
+            } else if (!onOff(parts[2], s.clusters)) {
+                // A size: kb unless a unit is given
+                std::string v = lower(parts[2]);
+                v.erase(std::remove(v.begin(), v.end(), ','), v.end());
+                double mult = 1e3;
+                auto ends = [&](const std::string& u) { return v.size() > u.size() && v.compare(v.size() - u.size(), u.size(), u) == 0; };
+                if (ends("kb")) { v.resize(v.size() - 2); }
+                else if (ends("mb")) { mult = 1e6; v.resize(v.size() - 2); }
+                else if (ends("bp")) { mult = 1; v.resize(v.size() - 2); }
+                else if (ends("k")) { v.pop_back(); }
+                else if (ends("m")) { mult = 1e6; v.pop_back(); }
+                double d = -1;
+                try { size_t used = 0; d = std::stod(v, &used); if (used != v.size()) d = -1; } catch (...) {}
+                if (d <= 0) {
+                    out << termcolor::red << "Error:" << termcolor::reset << " expected on, off or a size such as 500kb or 2mb\n";
+                    return Err::SILENT;
+                }
+                s.clusterKb = (int)std::clamp(d * mult / 1e3 + 0.5, 1.0, 1000000.0);
+                s.clusters = true;
+            }
+            if (!p->circosOpen && !open()) return Err::SILENT;
+        } else if (sub == "coverage") {
+            if (parts.size() < 3) s.showCoverage = !s.showCoverage;
+            else if (!onOff(parts[2], s.showCoverage)) {
+                out << termcolor::red << "Error:" << termcolor::reset << " expected 'circos coverage on' or 'off'\n";
+                return Err::SILENT;
+            }
+            if (!p->circosOpen && !open()) return Err::SILENT;
+        } else {
+            out << termcolor::red << "Error:" << termcolor::reset << " expected on, off, chroms, clusters or coverage. See 'man circos'\n";
+            return Err::SILENT;
+        }
+        p->redraw = true;
+        return Err::NONE;
+    }
+
     Err set_max_view(Plot* p, const std::vector<std::string>& parts, std::ostream& out) {
         if (parts.size() < 2) {
             if (p->opts.max_view <= 0) out << "max-view is off\n";
@@ -3563,6 +3647,7 @@ namespace Commands {
                 {"centre-line", PARAMS { return set_centre_line(p, parts, out); }},
                 {"center-line", PARAMS { return set_centre_line(p, parts, out); }},
                 {"max-view", PARAMS { return set_max_view(p, parts, out); }},
+                {"circos",   PARAMS { return circos_command(p, parts, out); }},
                 {"track-labels", PARAMS { return set_track_labels(p, parts, out); }},
                 {"track-scroll", PARAMS { return set_track_scroll(p, parts, out); }},
                 {"sort",     PARAMS { return sort_command(p, command, parts, out); }},

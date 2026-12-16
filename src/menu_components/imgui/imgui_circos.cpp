@@ -96,6 +96,30 @@ static bool isMainChrom(const std::string& name, bool autosomeOnly = false) {
     return n == "X" || n == "Y" || n == "W" || n == "Z";
 }
 
+// Whether chromosome c is in the 'circos chroms' choice (which must not be empty)
+static bool inChoice(const Chrom& c) {
+    const auto& choice = state().chromChoice;
+    if (choice.size() == 1) {
+        const std::string& k = choice[0];
+        if (k == "all") return true;
+        if (k == "main") return isMainChrom(c.name);
+        if (k == "autosomes") return isMainChrom(c.name, true);
+        if (k == "variants") return c.variants > 0;
+    }
+    auto bare = [](const std::string& n) {
+        return n.size() > 3 && (n.compare(0, 3, "chr") == 0 || n.compare(0, 3, "Chr") == 0) ? n.substr(3) : n;
+    };
+    for (const auto& n : choice)
+        if (n == c.name || bare(n) == bare(c.name)) return true;
+    return false;
+}
+
+void chooseChromosomes(const std::vector<std::string>& choice) {
+    State& s = state();
+    s.chromChoice = choice;
+    for (auto& c : s.chroms) c.shown = choice.empty() ? isMainChrom(c.name) : inChoice(c);
+}
+
 static int addChrom(const std::string& name, int64_t length, bool fromData) {
     State& s = state();
     auto it = s.chromIndex.find(name);
@@ -108,7 +132,7 @@ static int addChrom(const std::string& name, int64_t length, bool fromData) {
     c.name = name;
     c.length = length;
     c.fromData = fromData;
-    c.shown = isMainChrom(name);
+    c.shown = s.chromChoice.empty() ? isMainChrom(name) : inChoice(c);
     s.chroms.push_back(c);
     s.chromIndex[name] = (int)s.chroms.size() - 1;
     return (int)s.chroms.size() - 1;
@@ -161,6 +185,7 @@ static void addVariant(const std::string& chromName, int64_t pos, std::string ch
         const int64_t p = c == v.chrom ? std::max(v.pos, v.chrom2 == v.chrom ? v.end : v.pos) : v.end;  // furthest locus
         if (ch.fromData && p + 1 > ch.length) ch.length = p + 1;
         ++ch.variants;
+        if (!s.chromChoice.empty() && !ch.shown) ch.shown = inChoice(ch);  // 'variants' chosen
         if (v.chrom == v.chrom2) break;
     }
     ++s.kindCounts[v.kind];
@@ -311,7 +336,7 @@ static void startScan(Manager::GwPlot* plot, HGW::GwVariantTrack& vt) {
         s.scanDone = !s.scanning;
     }
     // Nothing matches the main chromosomes (another organism, scaffolds): show the largest
-    if (!std::any_of(s.chroms.begin(), s.chroms.end(), [](const Chrom& c) { return c.shown; })) {
+    if (s.chromChoice.empty() && !std::any_of(s.chroms.begin(), s.chroms.end(), [](const Chrom& c) { return c.shown; })) {
         std::vector<int> order(s.chroms.size());
         for (size_t i = 0; i < order.size(); ++i) order[i] = (int)i;
         std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return s.chroms[a].length > s.chroms[b].length; });
@@ -1450,7 +1475,7 @@ static void drawCanvas(Manager::GwPlot* plot) {
 static void drawChromosomePopup() {
     State& s = state();
     static char filter[64] = {};
-    auto setAll = [&](auto pred) { for (auto& c : s.chroms) c.shown = pred(c); };
+    auto setAll = [&](auto pred) { s.chromChoice.clear(); for (auto& c : s.chroms) c.shown = pred(c); };
     if (ImGui::Button("All")) setAll([](const Chrom&) { return true; });
     ImGui::SameLine();
     if (ImGui::Button("Main")) setAll([](const Chrom& c) { return isMainChrom(c.name); });
@@ -1476,7 +1501,7 @@ static void drawChromosomePopup() {
                 if (n.find(f) == std::string::npos) continue;
             }
             ImGui::PushID((int)i);
-            ImGui::Checkbox(c.name.c_str(), &c.shown);
+            if (ImGui::Checkbox(c.name.c_str(), &c.shown)) s.chromChoice.clear();
             if (c.variants > 0) {
                 ImGui::SameLine();
                 ImGui::TextDisabled("%s", Utils::formatNum(c.variants).c_str());
@@ -1507,10 +1532,11 @@ void drawImGuiCircos(Manager::GwPlot* plot, bool& redraw) {
     scanSlice(8.0);
     if (s.scanDone && !autoSelectChecked) {
         autoSelectChecked = true;
-        // None of the variants is on a chromosome shown: show the ones that have them
+        // None of the variants is on a chromosome shown: show the ones that have them. Not when
+        // the 'circos' command chose the chromosomes
         bool any = false;
         for (const auto& c : s.chroms) any |= c.shown && c.variants > 0;
-        if (!any && !s.variants.empty())
+        if (!any && !s.variants.empty() && s.chromChoice.empty())
             for (auto& c : s.chroms) c.shown = c.variants > 0;
     }
     updateFilter(vt);
@@ -1620,9 +1646,13 @@ void drawImGuiCircos(Manager::GwPlot* plot, bool& redraw) {
         s.dockWant = ImGui::GetCursorPosY() + ImGui::GetContentRegionAvail().x + style.WindowPadding.y;
         if (vt.type == HGW::TrackType::IMAGES) {
             ImGui::TextDisabled("Circos needs a VCF or BED variant file");
-        } else if (ImGui::BeginChild("##circos_plot", ImVec2(0, 0), ImGuiChildFlags_None,
-                                     ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoMove)) {
-            drawCanvas(plot);
+        } else {
+            // The plot on white for light themes and on black for dark ones
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, Themes::UI::palette().light ? ImVec4(1, 1, 1, 1) : ImVec4(0, 0, 0, 1));
+            const bool open = ImGui::BeginChild("##circos_plot", ImVec2(0, 0), ImGuiChildFlags_None,
+                                                ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoMove);
+            ImGui::PopStyleColor();
+            if (open) drawCanvas(plot);
         }
         if (vt.type != HGW::TrackType::IMAGES) ImGui::EndChild();
     }

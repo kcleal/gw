@@ -99,6 +99,9 @@ namespace Circos {
         // clusterKb of each other on a chromosome are one cluster
         bool clusters{false};
         int clusterKb{1000};
+        // Chromosomes chosen by the 'circos chroms' command, kept for files read later: names
+        // ("chr1" or "1"), or one of all / main / autosomes / variants. Empty: the default
+        std::vector<std::string> chromChoice;
 
         // The Variants table's filters: only the variants whose rows pass them are drawn
         bool filtered{false};
@@ -124,6 +127,10 @@ namespace Circos {
 
     // Forgets the file drawn, so the next frame reads it again
     void reset();
+
+    // Shows the chromosomes named, or a preset (all, main, autosomes, variants), now and in
+    // files read later; an empty list goes back to the default (the main chromosomes)
+    void chooseChromosomes(const std::vector<std::string>& choice);
 
     // Segments drawn round the ring, in order, for the chromosomes shown
     const std::vector<Segment>& segments();

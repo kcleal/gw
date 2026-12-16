@@ -101,6 +101,27 @@ centre-line off
 ```
 <br>
 
+- ## circos
+
+Open or close the [Circos plot]({{ site.baseurl }}/guide/labelling.html#the-whole-file-at-once-the-circos-plot)
+of the current variant file, and set its options. Opening it also opens the Variants panel,
+which it docks below. Each option opens the plot too.
+
+```shell
+circos                    # open or close it
+circos on
+circos off
+circos chroms chr1,chr2   # the chromosomes to draw ("1" and "chr1" are the same)
+circos chroms main        # or all, autosomes, variants (those with variants), default
+circos clusters 500kb     # only regions with variants; a bare number is kb, e.g. 'circos clusters 500'
+circos clusters on        # or off; on keeps the last size
+circos coverage on        # or off: the ring of read depth from the alignment files
+```
+
+The chromosome choice is kept for variant files opened later, so it works in a start-up
+command: `gw hg38 -v svs.vcf -c "circos chroms chr1,chr2" -c "circos clusters 2mb"`.
+<br>
+
 - ## clear-markers
 
 Remove all user-added markers from the plot.

@@ -129,6 +129,7 @@ colours. A legend in the corner gives the number of each kind.
 | Return to the whole circle | **Reset view** |
 | Choose the chromosomes drawn | **Chromosomes**: tick them one by one, or pick **All**, **Main** (1-22, X and Y), **Autosomes**, **With variants** or **None** |
 | Draw only the regions with variants | Tick **Clusters**, and type the cluster size in kb in the box beside it |
+| Do any of these from the command bar | The [`circos` command]({{ site.baseurl }}/guide/commands.html#circos), e.g. `circos chroms chr1`, `circos clusters 500kb` |
 
 The variant shown in the alignment view, or selected in the Variant list, is highlighted with a
 small dot (a mark) or circles at both ends (a chord).
