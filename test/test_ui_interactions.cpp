@@ -3,6 +3,7 @@
 #include <cassert>
 #include <cstring>
 #include "htslib/bgzf.h"
+#include "htslib/faidx.h"
 #include <fstream>
 #include <filesystem>
 #include <chrono>
@@ -359,6 +360,7 @@ static void testLeftClipDrawingPastRightEdge() {
         Segs::ReadCollection collection; collection.region = &region;
         collection.xScaling = 1; collection.xOffset = 0; collection.yOffset = 5; collection.regionPixels = 200;
         collection.plotSoftClipAsBlock = true; collection.plotPointedPolygons = false; collection.drawEdges = false;
+        collection.yScaling = 10; collection.pH = 10;  // drawCollection reads the pane's pitch from the collection
         collection.readQueue.emplace_back(record);
         auto& read = collection.readQueue.back(); Segs::align_init(&read, 0, true); read.y = 0;
         Drawing::drawContext context{};
@@ -439,21 +441,24 @@ static void testReferenceWindowOwnership() {
 static void testPanBeyondShortReference() {
     Themes::IniOptions options;options.threads=1;options.show_translation=true;options.scroll_speed=0.25f;
     std::vector<std::string> paths{"test/test.bam"},tracks;
-    std::vector<Utils::Region> regions{Utils::Region("chr1",10980,11060)};
+    // The FASTA's chr1 ends well before the BAM header's chr1 does
+    faidx_t* fai=fai_load("test/test.fa");assert(fai);
+    const int refEnd=(int)faidx_seq_len(fai,"chr1");fai_destroy(fai);
+    std::vector<Utils::Region> regions{Utils::Region("chr1",refEnd-20,refEnd+60)};
     Manager::GwPlot plot("test/test.fa",paths,options,regions,tracks);
     plot.terminalOutput=false;plot.setImageSize(800,400);plot.makeRasterSurface();
     auto verify=[&]() {
         auto& region=plot.regions[0];plot.fetchRefSeq(region);
         assert(region.chromLen==sam_hdr_tid2len(plot.headers[0],sam_hdr_name2tid(plot.headers[0],"chr1")));
-        assert(region.refSeqLen==std::max(0,std::min(region.end,11000)-region.start));
-        if(region.start>=11000)assert(!region.refSeq);
+        assert(region.refSeqLen==std::max(0,std::min(region.end,refEnd)-region.start));
+        if(region.start>=refEnd)assert(!region.refSeq);
         plot.processed=false;plot.drawScreen();
     };
     verify();
     for(int i=0;i<8;++i){plot.keyPress(GLFW_KEY_RIGHT,0,GLFW_PRESS,0);verify();}
-    assert(plot.regions[0].start>=11000);
+    assert(plot.regions[0].start>=refEnd);
     for(int i=0;i<8;++i){plot.keyPress(GLFW_KEY_LEFT,0,GLFW_PRESS,0);verify();}
-    assert(plot.regions[0].start<11000 && plot.regions[0].refSeqLen>0);
+    assert(plot.regions[0].start<refEnd && plot.regions[0].refSeqLen>0);
 }
 
 static void testHiddenMismatchPrefix() {

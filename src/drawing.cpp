@@ -114,11 +114,14 @@ namespace Drawing {
             int cMaxi = (c[0] > 10) ? (int) c[0] : 10;
             float cMax;
             bool processThis = draw_mismatch_info && !cl.collection_processed;
-            for (size_t i = 1; i < c.size(); ++i) { // cum sum
-                c[i] = ((float) covArr_r[i]) + c[i - 1];
-                if (c[i] > cMaxi) {
-                    cMaxi = (int) c[i];
+            for (size_t i = 0; i < c.size(); ++i) { // cum sum
+                if (i > 0) {
+                    c[i] = ((float) covArr_r[i]) + c[i - 1];
+                    if (c[i] > cMaxi) {
+                        cMaxi = (int) c[i];
+                    }
                 }
+                // Includes the first base: un-normalised counts there would be drawn as >100% bars
                 if (c[i] > 0) {
                     // normalise mismatched bases to nearest whole percentage (avoids extra memory allocation)
                     if (processThis) {  //

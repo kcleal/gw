@@ -14,9 +14,10 @@ make -C deps/wasm serve
 
 Open <http://127.0.0.1:8765/gw.html>. Serve over HTTP rather than opening the HTML
 as a local file. Stop the server with Ctrl-C. GW starts with nothing loaded; to open the
-bundled test reference and BAM at `chr1:9900-10300`, set
-`window.GW_ARGS=['/test.fa','-b','/test.bam','-r','chr1:9900-10300']` before `gw.js` loads
-(the published `demo.html` does this).
+bundled demo reference, BAM, gene and RepeatMasker tracks, set
+`window.GW_ARGS=['/test.fa','-b','/test.bam','-r','chr1:19000-27000','--track','/demo_genes.gff3.gz','--track','/demo_rmsk.bed.gz','--ideogram','/hg19.cytoBand.bed']`
+before `gw.js` loads (the published `demo.html` does this). The demo data covers hg19
+chr1:1-120,000 and is made by `test/make_demo_data.py`.
 
 ## Rebuild GW using existing WASM dependencies
 

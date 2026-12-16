@@ -31,6 +31,11 @@ WASM_LDFLAGS_EXTRA := \
     --preload-file $(REPO_ROOT)/test/test.fa.fai@/test.fa.fai \
     --preload-file $(REPO_ROOT)/test/test.bam@/test.bam \
     --preload-file $(REPO_ROOT)/test/test.bam.bai@/test.bam.bai \
+    --preload-file $(REPO_ROOT)/test/demo_genes.gff3.gz@/demo_genes.gff3.gz \
+    --preload-file $(REPO_ROOT)/test/demo_genes.gff3.gz.tbi@/demo_genes.gff3.gz.tbi \
+    --preload-file $(REPO_ROOT)/test/demo_rmsk.bed.gz@/demo_rmsk.bed.gz \
+    --preload-file $(REPO_ROOT)/test/demo_rmsk.bed.gz.tbi@/demo_rmsk.bed.gz.tbi \
+    --preload-file $(REPO_ROOT)/test/hg19.cytoBand.bed@/hg19.cytoBand.bed \
     --pre-js $(THIS_DIR)/pre.js \
     --js-library $(THIS_DIR)/local-file-library.js \
     --shell-file $(THIS_DIR)/shell.html
@@ -47,7 +52,7 @@ all:
 	    WASM_HTS_PATH=$(WASM_HTS_PATH) \
 	    WASM_LZMA_PATH=$(WASM_LZMA_PATH) \
 	    "WASM_LDFLAGS_EXTRA=$(WASM_LDFLAGS_EXTRA)" \
-	    "WASM_DEMO_INPUTS=$(THIS_DIR)/shell.html $(THIS_DIR)/pre.js $(THIS_DIR)/local-file-library.js $(REPO_ROOT)/test/test.fa $(REPO_ROOT)/test/test.fa.fai $(REPO_ROOT)/test/test.bam $(REPO_ROOT)/test/test.bam.bai"
+	    "WASM_DEMO_INPUTS=$(THIS_DIR)/shell.html $(THIS_DIR)/pre.js $(THIS_DIR)/local-file-library.js $(REPO_ROOT)/test/test.fa $(REPO_ROOT)/test/test.fa.fai $(REPO_ROOT)/test/test.bam $(REPO_ROOT)/test/test.bam.bai $(REPO_ROOT)/test/demo_genes.gff3.gz $(REPO_ROOT)/test/demo_rmsk.bed.gz $(REPO_ROOT)/test/hg19.cytoBand.bed"
 
 serve:
 	python3 $(THIS_DIR)/serve.py
