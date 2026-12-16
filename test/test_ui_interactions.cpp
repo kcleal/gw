@@ -1047,11 +1047,62 @@ static void testCircosPlot() {
     frame(); frame();
     assert(circos.hiddenVariants == 4 && circos.drawnVariants == 1);
     for (auto& c : circos.chroms) c.shown = true;
-    // Coverage ring: depth sampled from the alignment file a slice per frame
+    frame();
+    const std::vector<Menu::Circos::Segment>& segs = Menu::Circos::segments();
+    assert(segs.size() == 3 && segs[0].start == 0 && segs[0].end == 1000000);  // whole chromosomes
+    // Clusters: only the parts of chromosomes with variants. At 1 Mb each chromosome has one
+    // cluster, padded by a quarter of the cluster size
+    circos.clusters = true;
+    circos.clusterKb = 1000;
+    frame(); frame();
+    assert(segs.size() == 3 && segs[0].chrom == 0 && segs[0].start == 0 && segs[0].end == 400000 + 250000);
+    assert(circos.drawnVariants == 5 && circos.hiddenVariants == 0);
+    // At 50 kb the chromosomes are cut between variants: 3 clusters on chr1, 3 on chr2, 2 on chrX.
+    // Typed into the toolbar's size field (a click selects its text)
+    click(ImVec2((circos.clusterFieldMin.x + circos.clusterFieldMax.x) * 0.5f, (circos.clusterFieldMin.y + circos.clusterFieldMax.y) * 0.5f));
+    io.AddInputCharactersUTF8("50"); frame();
+    io.AddKeyEvent(ImGuiKey_Enter, true); frame();
+    io.AddKeyEvent(ImGuiKey_Enter, false); frame(); frame();
+    assert(circos.clusterKb == 50);
+    assert(segs.size() == 8);
+    for (size_t k = 1; k < segs.size(); ++k)
+        assert(segs[k].chrom != segs[k - 1].chrom || segs[k].start >= segs[k - 1].end + 25000);
+    assert(segs[0].start == 0 && segs[0].end == 999 + 1 + 12500 && segs[1].start == 300000 - 12500);
+    assert(circos.drawnVariants == 5 && circos.hiddenVariants == 0);
+    // The chords join clusters, and clicking them still visits their variants
+    assert(Menu::Circos::variantPoint(bnd, p));
+    click(p);
+    frame();
+    assert(circos.selected == bnd && plot.variantTracks[0].blockStart + plot.mouseOverTileIndex == 1);
+    assert(Menu::Circos::variantPoint(del, p));
+    io.AddMousePosEvent(p.x, p.y); frame(); frame();
+    assert(circos.hovered == del);
+    click(p);
+    frame();
+    assert(circos.selected == del && plot.variantTracks[0].blockStart + plot.mouseOverTileIndex == 0);
+    // Coverage is sampled only inside the clusters
     plot.bam_paths = {"test/test.bam"};
     circos.showCoverage = true;
     for (int i = 0; i < 2000 && !circos.coverageDone; ++i) frame();
+    const int clusteredBins = circos.coverageSampled;
+    assert(circos.coverageDone && clusteredBins > 0);
+    circos.showCoverage = false;
+    plot.bam_paths.clear();
+    // Hiding a chromosome drops its clusters
+    for (auto& c : circos.chroms) c.shown = c.name != "chrX";
+    frame(); frame();
+    assert(segs.size() == 6 && circos.hiddenVariants == 1);
+    for (auto& c : circos.chroms) c.shown = true;
+    circos.clusters = false;
+    frame();
+    assert(segs.size() == 3);
+    // Coverage ring: depth sampled from the alignment file a slice per frame
+    plot.bam_paths = {"test/test.bam"};
+    circos.showCoverage = true;
+    frame();  // starts sampling again for the whole chromosomes
+    for (int i = 0; i < 2000 && !circos.coverageDone; ++i) frame();
     assert(circos.coverageDone && circos.coverageSampled > 100 && circos.coverageMax > 1.0f);
+    assert(circos.coverageSampled > clusteredBins);
     circos.showCoverage = false;
     plot.bam_paths.clear();
     // Undocked it floats, larger than the dock
@@ -1077,7 +1128,7 @@ static void testCircosPlot() {
     ImGui::DestroyContext();
     std::filesystem::remove(path);
     std::filesystem::remove(bigPath);
-    std::cout << "Circos plot: button, docking, chords, marks, zoom, chromosome choice and the 100,000 guard passed\n";
+    std::cout << "Circos plot: button, docking, chords, marks, zoom, chromosome choice, clusters and the 100,000 guard passed\n";
 }
 
 int main() {

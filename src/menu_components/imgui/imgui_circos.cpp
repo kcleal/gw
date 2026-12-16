@@ -342,6 +342,71 @@ static void truncateVariants(size_t count) {
 }
 
 // -----------------------------------------------------------------------------
+// Segments: the stretches of chromosomes drawn. Whole chromosomes, or with clusters on, the
+// variant clusters with padding, the rest of each chromosome left out (elided)
+// -----------------------------------------------------------------------------
+
+static std::vector<Segment> segmentList;
+static std::string segmentKey;
+static double segmentTime = -1;
+
+const std::vector<Segment>& segments() {
+    State& s = state();
+    std::string key = s.source + "|" + std::to_string(s.clusters) + "|" + std::to_string(s.clusterKb) + "|" +
+                      std::to_string(s.variants.size()) + "|" + std::to_string(s.scanDone) + "|";
+    for (const auto& c : s.chroms) {
+        key += c.shown ? '1' : '0';
+        if (c.fromData) key += std::to_string(c.length);
+    }
+    if (key == segmentKey) return segmentList;
+    // While the file is read, clusters are worked out again a few times a second, not every frame
+    const double now = ImGui::GetCurrentContext() ? ImGui::GetTime() : 0.0;
+    if (s.clusters && s.scanning && !segmentList.empty() && segmentTime >= 0 && now - segmentTime < 0.3)
+        return segmentList;
+    segmentKey = key;
+    segmentTime = now;
+    segmentList.clear();
+
+    const int64_t clusterBp = (int64_t)std::max(1, s.clusterKb) * 1000;
+    const int64_t pad = std::max<int64_t>(1, clusterBp / 4);  // clusters stay at least clusterBp / 2 apart
+    std::vector<std::vector<int64_t>> points;
+    if (s.clusters) {
+        points.resize(s.chroms.size());
+        auto add = [&](int chrom, int64_t p) {
+            if (chrom >= 0 && s.chroms[chrom].shown && p >= 0 && p <= s.chroms[chrom].length) points[chrom].push_back(p);
+        };
+        for (const auto& v : s.variants) {
+            add(v.chrom, v.pos);
+            add(v.chrom2, v.end);
+        }
+    }
+    for (size_t i = 0; i < s.chroms.size(); ++i) {
+        const Chrom& c = s.chroms[i];
+        if (!c.shown || c.length <= 0) continue;
+        if (!s.clusters) {
+            segmentList.push_back({(int)i, 0, c.length});
+            continue;
+        }
+        auto& pts = points[i];
+        if (pts.empty()) continue;
+        std::sort(pts.begin(), pts.end());
+        int64_t lo = pts[0], hi = pts[0];
+        auto flush = [&]() {
+            segmentList.push_back({(int)i, std::max<int64_t>(0, lo - pad), std::min(c.length, hi + 1 + pad)});
+        };
+        for (size_t k = 1; k < pts.size(); ++k) {
+            if (pts[k] - hi > clusterBp) {
+                flush();
+                lo = pts[k];
+            }
+            hi = pts[k];
+        }
+        flush();
+    }
+    return segmentList;
+}
+
+// -----------------------------------------------------------------------------
 // Coverage ring: depth sampled from the alignment files at the middle of each bin
 // -----------------------------------------------------------------------------
 
@@ -375,17 +440,24 @@ static void prepareCoverage(Manager::GwPlot* plot) {
     int64_t total = 0;
     std::string key;
     for (const auto& p : plot->bam_paths) key += p + "\n";
-    for (const auto& c : s.chroms) if (c.shown) { total += c.length; key += c.name + ","; }
+    const auto& segs = segments();
+    for (const auto& g : segs) {
+        total += g.end - g.start;
+        key += std::to_string(g.chrom) + ":" + std::to_string(g.start) + "-" + std::to_string(g.end) + ",";
+    }
     const int64_t binSize = std::max<int64_t>(1000, total / 720);
     key += "|" + std::to_string(binSize) + "|" + s.source;
     if (key == coverage.key) return;
     coverage.close();
     coverage.key = key;
     coverage.binSize = binSize;
+    // Bins to sample are NAN; bins outside the segments drawn stay 0 and are not read
     coverage.depth.assign(s.chroms.size(), {});
-    for (size_t i = 0; i < s.chroms.size(); ++i)
-        if (s.chroms[i].shown && s.chroms[i].length > 0)
-            coverage.depth[i].assign((size_t)((s.chroms[i].length + binSize - 1) / binSize), NAN);
+    for (const auto& g : segs) {
+        auto& bins = coverage.depth[g.chrom];
+        if (bins.empty()) bins.assign((size_t)((s.chroms[g.chrom].length + binSize - 1) / binSize), 0.0f);
+        for (int64_t k = g.start / binSize; k <= (g.end - 1) / binSize && k < (int64_t)bins.size(); ++k) bins[k] = NAN;
+    }
     coverage.chrom = coverage.bin = 0;
     coverage.done = false;
     coverage.sampled = 0;
@@ -442,6 +514,7 @@ static void coverageSlice(double budgetMs) {
     while (coverage.chrom < coverage.depth.size()) {
         auto& bins = coverage.depth[coverage.chrom];
         if (coverage.bin >= bins.size()) { ++coverage.chrom; coverage.bin = 0; continue; }
+        if (!std::isnan(bins[coverage.bin])) { ++coverage.bin; continue; }
         const int64_t mid = (int64_t)coverage.bin * coverage.binSize + coverage.binSize / 2;
         const int64_t half = std::min<int64_t>(coverage.binSize, 1000) / 2;
         const int64_t start = std::max<int64_t>(0, mid - half);
@@ -488,8 +561,12 @@ struct Layout {
     float ideoIn{0}, ideoOut{0}, covIn{0}, covOut{0}, chordR{0};
     float laneIn[LaneCount]{}, laneOut[LaneCount]{};
     bool lane[LaneCount]{};
-    std::vector<double> a0;  // start angle of each chromosome; NAN when hidden
+    std::vector<double> a0;  // start angle of each chromosome; NAN when not drawn
+    struct Seg { int chrom; int64_t start, end; double a0; };
+    std::vector<Seg> segs;   // in ring order, grouped by chromosome
+    std::vector<int> firstSeg, segCount;  // each chromosome's segments
     double radPerBp{0};
+    double elideGap{0};      // angle left between two segments of a chromosome
     bool valid{false};
 };
 
@@ -499,8 +576,27 @@ static ImVec2 polar(const Layout& L, double a, float r) {
     return ImVec2(L.c.x + (float)std::cos(a) * r, L.c.y + (float)std::sin(a) * r);
 }
 
+static double segEnd(const Layout& L, const Layout::Seg& g) {
+    return g.a0 + (double)(g.end - g.start) * L.radPerBp;
+}
+
+// Angle of a position: within its segment, or across the gap in proportion when it falls in a
+// stretch left out; clamped to the chromosome's first and last segments
 static double angleOf(const Layout& L, int chrom, int64_t pos) {
-    return L.a0[chrom] + (double)pos * L.radPerBp;
+    const int f = L.firstSeg[chrom], n = L.segCount[chrom];
+    if (n <= 0) return NAN;
+    int a = 0, b = n - 1;
+    while (a < b) {
+        const int m = (a + b + 1) / 2;
+        if (L.segs[f + m].start <= pos) a = m;
+        else b = m - 1;
+    }
+    const Layout::Seg& g = L.segs[f + a];
+    if (pos <= g.start) return g.a0;
+    if (pos <= g.end || a == n - 1) return g.a0 + (double)(std::min(pos, g.end) - g.start) * L.radPerBp;
+    const Layout::Seg& next = L.segs[f + a + 1];
+    const double e = segEnd(L, g);
+    return e + (next.a0 - e) * (double)(pos - g.end) / (double)std::max<int64_t>(1, next.start - g.end);
 }
 
 static Layout makeLayout(ImVec2 canvasMin, ImVec2 canvasMax, bool showCoverage) {
@@ -535,18 +631,39 @@ static Layout makeLayout(ImVec2 canvasMin, ImVec2 canvasMax, bool showCoverage) 
     L.chordR = std::max(4.0f, r - 2.0f);
 
     L.a0.assign(s.chroms.size(), NAN);
+    L.firstSeg.assign(s.chroms.size(), 0);
+    L.segCount.assign(s.chroms.size(), 0);
+    const auto& segs = segments();
     int64_t total = 0;
-    int shown = 0;
-    for (const auto& c : s.chroms) if (c.shown && c.length > 0) { total += c.length; ++shown; }
+    int shown = 0, elided = 0, prev = -1;
+    for (const auto& g : segs) {
+        total += g.end - g.start;
+        if (g.chrom != prev) ++shown;
+        else ++elided;
+        prev = g.chrom;
+    }
     if (shown == 0 || total <= 0) return L;
-    // Thin gaps between the segments, as in Circos and circlize, smaller when there are many
-    const double gap = shown > 1 ? std::min(0.6 * kPi / 180.0, 0.2 * kTau / shown) : 0.0;
-    L.radPerBp = (kTau - gap * shown) / (double)total;
+    // Thin gaps between chromosomes, as in Circos and circlize, smaller when there are many; wider
+    // gaps where a chromosome is cut, wide enough to show the break
+    L.elideGap = elided > 0 ? std::min(std::max(18.0 / L.R0, 1.5 * kPi / 180.0), 0.25 * kTau / elided) : 0.0;
+    double gap = 0.0;
+    if (shown > 1 || elided > 0)
+        gap = std::min(s.clusters ? std::max(3.0 * kPi / 180.0, L.elideGap * 1.3) : 0.6 * kPi / 180.0, 0.2 * kTau / shown);
+    L.radPerBp = (kTau - gap * shown - L.elideGap * elided) / (double)total;
     double a = -kPi / 2 + gap / 2;
-    for (size_t i = 0; i < s.chroms.size(); ++i) {
-        if (!s.chroms[i].shown || s.chroms[i].length <= 0) continue;
-        L.a0[i] = a;
-        a += s.chroms[i].length * L.radPerBp + gap;
+    prev = -1;
+    for (const auto& g : segs) {
+        if (g.chrom != prev) {
+            if (prev >= 0) a += gap;
+            L.a0[g.chrom] = a;
+            L.firstSeg[g.chrom] = (int)L.segs.size();
+        } else {
+            a += L.elideGap;
+        }
+        L.segs.push_back({g.chrom, g.start, g.end, a});
+        ++L.segCount[g.chrom];
+        a += (double)(g.end - g.start) * L.radPerBp;
+        prev = g.chrom;
     }
     L.valid = true;
     return L;
@@ -637,6 +754,26 @@ static void ringSector(ImDrawList* dl, ImVec2 c, float r0, float r1, double a0, 
     }
 }
 
+// A variant mark: a sector of its ring, drawn with anti-aliased edges (the plain sector has none,
+// so thin marks at an angle came out jagged). Marks under 4 px wide are a smooth line instead.
+static void markSector(ImDrawList* dl, ImVec2 c, float r0, float r1, double a0, double a1, ImU32 col, int segs) {
+    const ImDrawListFlags saved = dl->Flags;
+    dl->Flags |= ImDrawListFlags_AntiAliasedLines;
+    const float width = (float)(a1 - a0) * r1;
+    if (width < 4.0f) {
+        const double am = (a0 + a1) * 0.5;
+        const ImVec2 dir((float)std::cos(am), (float)std::sin(am));
+        dl->AddLine(ImVec2(c.x + dir.x * r0, c.y + dir.y * r0), ImVec2(c.x + dir.x * r1, c.y + dir.y * r1),
+                    col, std::max(1.0f, width));
+    } else {
+        ringSector(dl, c, r0, r1, a0, a1, col, segs);
+        dl->PathArcTo(c, r1, (float)a0, (float)a1, segs);
+        dl->PathArcTo(c, r0, (float)a1, (float)a0, segs);
+        dl->PathStroke(col, ImDrawFlags_Closed, 1.0f);
+    }
+    dl->Flags = saved;
+}
+
 static int arcSegments(double a0, double a1, float r) {
     return std::clamp((int)((a1 - a0) * r / 5.0) + 1, 1, 160);
 }
@@ -660,7 +797,7 @@ static void markAngles(const Layout& L, const Variant& v, double& a0, double& a1
 static bool drawnAsChord(const Layout& L, const Variant& v) {
     if (!v.twoLoci()) return false;
     if (v.chrom2 != v.chrom) return true;
-    return (double)std::llabs((long long)(v.end - v.pos)) * L.radPerBp * L.chordR >= 8.0;
+    return std::fabs(angleOf(L, v.chrom2, v.end) - angleOf(L, v.chrom, v.pos)) * L.chordR >= 8.0;
 }
 
 // On chromosomes shown, and within them: a reference shorter than the variant file's contigs
@@ -736,6 +873,15 @@ static std::string formatBp(int64_t v, double step) {
     char buf[32];
     if (step >= 1e6) std::snprintf(buf, sizeof(buf), std::fmod(step, 1e6) == 0 ? "%.0fM" : "%.1fM", v / 1e6);
     else if (step >= 1e3) std::snprintf(buf, sizeof(buf), std::fmod(step, 1e3) == 0 ? "%.0fk" : "%.1fk", v / 1e3);
+    else std::snprintf(buf, sizeof(buf), "%lld", (long long)v);
+    return buf;
+}
+
+// Start of a cut segment, to a precision that tells clusters of the size chosen apart
+static std::string formatStart(int64_t v, int64_t clusterBp) {
+    char buf[32];
+    if (v >= 1000000) std::snprintf(buf, sizeof(buf), "%.*fM", clusterBp >= 1000000 ? 1 : clusterBp >= 100000 ? 2 : 3, v / 1e6);
+    else if (v >= 1000) std::snprintf(buf, sizeof(buf), "%.*fk", clusterBp >= 10000 ? 0 : 1, v / 1e3);
     else std::snprintf(buf, sizeof(buf), "%lld", (long long)v);
     return buf;
 }
@@ -943,10 +1089,9 @@ static void drawCanvas(Manager::GwPlot* plot) {
 
     // Ideogram: cytobands when loaded, else a plain segment; faint rings behind the tracks
     const ImDrawListFlags savedFlags = dl->Flags;
-    for (size_t i = 0; i < s.chroms.size(); ++i) {
-        if (std::isnan(L.a0[i])) continue;
-        const Chrom& ch = s.chroms[i];
-        const double a0 = L.a0[i], a1 = a0 + ch.length * L.radPerBp;
+    for (const Layout::Seg& g : L.segs) {
+        const Chrom& ch = s.chroms[g.chrom];
+        const double a0 = g.a0, a1 = segEnd(L, g);
         forVisible(vis, a0, a1, [&](double lo, double hi) {
             for (int l = 0; l < LaneCount; ++l)
                 if (L.lane[l]) ringSector(dl, L.c, L.laneIn[l], L.laneOut[l], lo, hi, Themes::UI::u32(pal.hover, 0.45f), arcSegments(lo, hi, L.laneOut[l]));
@@ -963,8 +1108,9 @@ static void drawCanvas(Manager::GwPlot* plot) {
         });
         if (bands != plot->ideogram.end()) {
             for (const auto& b : bands->second) {
-                const double b0 = a0 + std::max<int64_t>(0, b.start) * L.radPerBp;
-                const double b1 = a0 + std::min<int64_t>(ch.length, b.end) * L.radPerBp;
+                if (b.end <= g.start || b.start >= g.end) continue;
+                const double b0 = a0 + (double)(std::max<int64_t>(g.start, b.start) - g.start) * L.radPerBp;
+                const double b1 = a0 + (double)(std::min<int64_t>(g.end, b.end) - g.start) * L.radPerBp;
                 if (b1 <= b0) continue;
                 const SkColor c = b.paint.getColor();
                 if (SkColorGetA(c) == 0) continue;
@@ -983,17 +1129,51 @@ static void drawCanvas(Manager::GwPlot* plot) {
         });
     }
 
+    // Where a chromosome is cut (clusters): a broken axis, a pair of slanted strokes across the
+    // ideogram in the middle of the gap, with dashes from the cut ends to the strokes
+    {
+        const ImU32 breakCol = Themes::UI::u32(pal.text, 0.7f);
+        const float rMid = (L.ideoIn + L.ideoOut) * 0.5f;
+        const double px = 1.0 / std::max(1.0f, rMid);
+        dl->Flags |= ImDrawListFlags_AntiAliasedLines;
+        for (size_t k = 1; k < L.segs.size(); ++k) {
+            const Layout::Seg& before = L.segs[k - 1];
+            const Layout::Seg& after = L.segs[k];
+            if (before.chrom != after.chrom) continue;
+            const double e = segEnd(L, before), b = after.a0, mid = (e + b) * 0.5;
+            const double gapPx = (b - e) / px;
+            const double off = std::min(2.0, gapPx * 0.2) * px, slant = std::min(3.0, gapPx * 0.25) * px;
+            for (double a : {mid - off, mid + off}) {
+                if (!angleVisible(vis, a)) continue;
+                dl->AddLine(polar(L, a - slant, L.ideoIn - 3.0f), polar(L, a + slant, L.ideoOut + 3.0f), breakCol, 1.4f);
+            }
+            auto dashes = [&](double from, double to) {
+                if (to - from < 3.0 * px) return;
+                forVisible(vis, from, to, [&](double lo, double hi) {
+                    const double dash = 2.0 * px, step = 4.0 * px;
+                    int n = 0;
+                    for (double a = from + step * std::ceil((lo - from) / step); a + dash <= hi + 1e-12 && n < 400; a += step, ++n)
+                        dl->AddLine(polar(L, a, rMid), polar(L, a + dash, rMid), breakCol, 1.4f);
+                });
+            };
+            dashes(e + 2.0 * px, mid - off - slant - 3.0 * px);
+            dashes(mid + off + slant + 3.0 * px, b - 2.0 * px);
+        }
+        dl->Flags = savedFlags;
+    }
+
     // Coverage bars, outward from the inner edge of their ring
     if (s.showCoverage) {
         const float scale = coverageScale();
         const ImU32 col = skColor(theme.fcCoverage);
-        for (size_t i = 0; i < coverage.depth.size() && i < s.chroms.size(); ++i) {
-            if (std::isnan(L.a0[i])) continue;
-            const auto& bins = coverage.depth[i];
-            for (size_t k = 0; k < bins.size(); ++k) {
+        const int64_t bs = std::max<int64_t>(1, coverage.binSize);
+        for (const Layout::Seg& g : L.segs) {
+            if (g.chrom >= (int)coverage.depth.size()) continue;
+            const auto& bins = coverage.depth[g.chrom];
+            for (int64_t k = g.start / bs; k < (int64_t)bins.size() && k * bs < g.end; ++k) {
                 if (std::isnan(bins[k]) || bins[k] <= 0) continue;
-                const double b0 = L.a0[i] + (double)k * coverage.binSize * L.radPerBp;
-                const double b1 = L.a0[i] + (double)std::min<int64_t>(s.chroms[i].length, (k + 1) * coverage.binSize) * L.radPerBp;
+                const double b0 = g.a0 + (double)(std::max(g.start, k * bs) - g.start) * L.radPerBp;
+                const double b1 = g.a0 + (double)(std::min(g.end, (k + 1) * bs) - g.start) * L.radPerBp;
                 const float h = (L.covOut - L.covIn) * std::min(1.0f, bins[k] / scale);
                 forVisible(vis, b0, b1, [&](double lo, double hi) {
                     ringSector(dl, L.c, L.covIn, L.covIn + h, lo, hi, col, arcSegments(lo, hi, L.covOut));
@@ -1072,7 +1252,7 @@ static void drawCanvas(Manager::GwPlot* plot) {
                     }
                 }
                 if (dl->VtxBuffer.Size > vtxLimit - reserve) { ++s.hiddenVariants; continue; }
-                ringSector(dl, L.c, L.laneIn[l], L.laneOut[l], a0, a1, kindColor(theme, v.kind, 0.9f), arcSegments(a0, a1, L.laneOut[l]));
+                markSector(dl, L.c, L.laneIn[l], L.laneOut[l], a0, a1, kindColor(theme, v.kind, 0.9f), arcSegments(a0, a1, L.laneOut[l]));
                 ++s.drawnVariants;
             }
         }
@@ -1094,30 +1274,57 @@ static void drawCanvas(Manager::GwPlot* plot) {
         int shownCount = 0;
         for (size_t i = 0; i < s.chroms.size(); ++i) shownCount += !std::isnan(L.a0[i]);
         const bool shortNames = L.R * kTau / std::max(1, shownCount) < ImGui::CalcTextSize("chr22").x * 1.3f;
-        struct Name { std::string text; ImVec2 pos, size; int64_t length; };
+        struct Name { std::string text; ImVec2 pos, size; double weight; };
         std::vector<Name> names;
+        // Tick labels, placed after so that they do not overlap: a cut segment's start first, so
+        // each segment shows where it is on the chromosome
+        struct TickLabel { std::string text; ImVec2 pos, size; bool first; };
+        std::vector<TickLabel> tickLabelList;
         int ticks = 0;
-        for (size_t i = 0; i < s.chroms.size(); ++i) {
-            if (std::isnan(L.a0[i])) continue;
-            const Chrom& ch = s.chroms[i];
-            const double a0 = L.a0[i], a1 = a0 + ch.length * L.radPerBp;
+        for (const Layout::Seg& g : L.segs) {
+            const double a0 = g.a0, a1 = segEnd(L, g);
+            const bool cut = L.segCount[g.chrom] > 1 || g.start > 0 || g.end < s.chroms[g.chrom].length;
             forVisible(vis, a0, a1, [&](double lo, double hi) {
                 const double step = minorTicks ? minor : major;
-                int64_t from = (int64_t)std::ceil((lo - a0) / L.radPerBp / step);
-                const int64_t to = (int64_t)std::floor((hi - a0) / L.radPerBp / step);
+                const int64_t from = (int64_t)std::ceil((g.start + (lo - a0) / L.radPerBp) / step);
+                const int64_t to = (int64_t)std::floor((g.start + (hi - a0) / L.radPerBp) / step);
                 for (int64_t k = std::max<int64_t>(0, from); k <= to && ticks < 600; ++k, ++ticks) {
                     const int64_t bp = (int64_t)(k * step);
                     const bool isMajor = std::fmod((double)bp, major) == 0;
-                    const double a = a0 + bp * L.radPerBp;
+                    const double a = a0 + (double)(bp - g.start) * L.radPerBp;
                     const float len = isMajor ? 6.0f : 3.0f;
                     dl->AddLine(polar(L, a, L.R + 1.0f), polar(L, a, L.R + 1.0f + len), tickCol, 1.0f);
                     if (isMajor && tickLabels && bp > 0) {
-                        const std::string t = formatBp(bp, major);
+                        std::string t = formatBp(bp, major);
                         const ImVec2 ts = font->CalcTextSizeA(fsSmall, FLT_MAX, 0, t.c_str());
                         if (major / bpPerPx < ts.x + 10) continue;
-                        dl->AddText(font, fsSmall, outsideText(L, a, L.R + 8.0f, ts), tickCol, t.c_str());
+                        tickLabelList.push_back({std::move(t), outsideText(L, a, L.R + 8.0f, ts), ts, false});
                     }
                 }
+            });
+            if (cut && tickLabels && angleVisible(vis, a0)) {
+                dl->AddLine(polar(L, a0, L.R + 1.0f), polar(L, a0, L.R + 7.0f), tickCol, 1.0f);
+                std::string t = formatStart(g.start, (int64_t)s.clusterKb * 1000);
+                const ImVec2 ts = font->CalcTextSizeA(fsSmall, FLT_MAX, 0, t.c_str());
+                // Small segments get theirs when zoomed in enough to have room
+                if ((a1 - a0) * L.R >= ts.x * 0.6)
+                    tickLabelList.push_back({std::move(t), outsideText(L, a0, L.R + 8.0f, ts), ts, true});
+            }
+        }
+        std::stable_sort(tickLabelList.begin(), tickLabelList.end(), [](const TickLabel& a, const TickLabel& b) { return a.first > b.first; });
+        std::vector<ImRect> placedTicks;
+        for (const auto& t : tickLabelList) {
+            const ImRect r(ImVec2(t.pos.x - 3, t.pos.y), ImVec2(t.pos.x + t.size.x + 3, t.pos.y + t.size.y));
+            if (placedTicks.size() > 400 || std::any_of(placedTicks.begin(), placedTicks.end(), [&](const ImRect& p) { return p.Overlaps(r); }))
+                continue;
+            placedTicks.push_back(r);
+            dl->AddText(font, fsSmall, t.pos, tickCol, t.text.c_str());
+        }
+        for (size_t i = 0; i < s.chroms.size(); ++i) {
+            if (L.segCount[i] <= 0) continue;
+            const Chrom& ch = s.chroms[i];
+            const double a0 = L.a0[i], a1 = segEnd(L, L.segs[L.firstSeg[i] + L.segCount[i] - 1]);
+            forVisible(vis, a0, a1, [&](double lo, double hi) {
                 // Name at the middle of the part on screen
                 const double mid = (lo + hi) * 0.5;
                 const float arcPx = (float)((hi - lo) * L.R);
@@ -1127,13 +1334,13 @@ static void drawCanvas(Manager::GwPlot* plot) {
                     name = name.substr(3);
                     ts = ImGui::CalcTextSize(name.c_str());
                 }
-                if (ts.x > arcPx * 3.0f && ts.x > 14.0f) return;
+                if (ts.x > arcPx * 3.0f && ts.x > 14.0f && !s.clusters) return;
                 const float rName = L.R + 9.0f + (tickLabels ? fsSmall + 2.0f : 0.0f);
-                names.push_back({name, outsideText(L, mid, rName, ts), ts, ch.length});
+                names.push_back({name, outsideText(L, mid, rName, ts), ts, a1 - a0});
             });
         }
-        // Larger chromosomes keep their names when names would overlap
-        std::stable_sort(names.begin(), names.end(), [](const Name& a, const Name& b) { return a.length > b.length; });
+        // Chromosomes drawn larger keep their names when names would overlap
+        std::stable_sort(names.begin(), names.end(), [](const Name& a, const Name& b) { return a.weight > b.weight; });
         std::vector<ImRect> placed;
         for (const auto& n : names) {
             const ImRect r(ImVec2(n.pos.x - 2, n.pos.y - 1), ImVec2(n.pos.x + n.size.x + 2, n.pos.y + n.size.y + 1));
@@ -1162,7 +1369,7 @@ static void drawCanvas(Manager::GwPlot* plot) {
             markAngles(L, v, a0, a1);
             const int l = laneOf(v.kind);
             const double pad = 2.0 / std::max(1.0f, L.laneOut[l]);
-            ringSector(dl, L.c, L.laneIn[l] - 1, L.laneOut[l] + 1, a0 - pad, a1 + pad, kindColor(theme, v.kind), arcSegments(a0, a1, L.laneOut[l]));
+            markSector(dl, L.c, L.laneIn[l] - 1, L.laneOut[l] + 1, a0 - pad, a1 + pad, kindColor(theme, v.kind), arcSegments(a0, a1, L.laneOut[l]));
             if (!hover) {
                 const ImVec2 p = polar(L, (a0 + a1) * 0.5, L.laneOut[l] + 6.0f);
                 dl->AddCircleFilled(p, 3.0f, accent);
@@ -1315,6 +1522,24 @@ void drawImGuiCircos(Manager::GwPlot* plot, bool& redraw) {
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort | ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip(plot->bam_paths.empty() ? "Open an alignment file to show coverage"
                                                       : "Read depth sampled from the alignment files");
+        // Clusters, with their size: variants closer than it are one cluster
+        const float kbW = ImGui::CalcTextSize("100000 kb").x + style.FramePadding.x * 2;
+        nextFits(ImGui::GetFrameHeight() + style.ItemInnerSpacing.x * 2 + ImGui::CalcTextSize("Clusters").x + kbW);
+        ImGui::Checkbox("Clusters", &s.clusters);
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
+            ImGui::SetTooltip("Draw only the parts of chromosomes with variants: variants closer\n"
+                              "than the cluster size are one cluster, and the rest is left out");
+        ImGui::SameLine(0, style.ItemInnerSpacing.x);
+        ImGui::BeginDisabled(!s.clusters);
+        ImGui::SetNextItemWidth(kbW);
+        int kb = s.clusterKb;
+        if (ImGui::InputScalar("##circos_cluster_kb", ImGuiDataType_S32, &kb, nullptr, nullptr, "%d kb"))
+            s.clusterKb = std::clamp(kb, 1, 1000000);
+        s.clusterFieldMin = ImGui::GetItemRectMin();
+        s.clusterFieldMax = ImGui::GetItemRectMax();
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort | ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("Cluster size in kb");
         nextFits(buttonW("Reset view"));
         if (ImGui::Button("Reset view")) {
             s.zoom = 1;

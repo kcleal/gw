@@ -57,6 +57,13 @@ namespace Circos {
     // Past this many variants the plot asks before drawing them
     constexpr int guardLimit = 100000;
 
+    // A stretch of a chromosome drawn on the ring, [start, end) 0-based: the whole chromosome, or
+    // with clusters on, one cluster of variants with a little padding
+    struct Segment {
+        int chrom{-1};
+        int64_t start{0}, end{0};
+    };
+
     struct State {
         std::string source;                       // file drawn
         std::vector<Chrom> chroms;
@@ -77,9 +84,15 @@ namespace Circos {
         bool showCoverage{false};
         int hovered{-1}, selected{-1};
 
+        // Clusters: only the parts of chromosomes with variants are drawn; variants within
+        // clusterKb of each other on a chromosome are one cluster
+        bool clusters{false};
+        int clusterKb{1000};
+
         // Last frame, for hit tests and the UI tests
         ImVec2 canvasMin{0, 0}, canvasMax{0, 0};
         ImVec2 buttonMin{0, 0}, buttonMax{0, 0};  // Circos button in the Variants table
+        ImVec2 clusterFieldMin{0, 0}, clusterFieldMax{0, 0};  // cluster size field in the toolbar
         int drawnVariants{0}, hiddenVariants{0};
         float dockWant{0};          // height the docked window asks for: a square plot under the toolbar
         int coverageSampled{0};     // coverage bins read so far
@@ -90,6 +103,9 @@ namespace Circos {
 
     // Forgets the file drawn, so the next frame reads it again
     void reset();
+
+    // Segments drawn round the ring, in order, for the chromosomes shown
+    const std::vector<Segment>& segments();
 
     // Screen point to click to visit variant i, as laid out in the last frame; false when it is
     // not drawn (a hidden chromosome, off screen)

@@ -128,6 +128,7 @@ colours. A legend in the corner gives the number of each kind.
 | Pan | Drag the plot |
 | Return to the whole circle | **Reset view** |
 | Choose the chromosomes drawn | **Chromosomes**: tick them one by one, or pick **All**, **Main** (1-22, X and Y), **Autosomes**, **With variants** or **None** |
+| Draw only the regions with variants | Tick **Clusters**, and type the cluster size in kb in the box beside it |
 
 The variant shown in the alignment view, or selected in the Variant list, is highlighted with a
 small dot (a mark) or circles at both ends (a chord).
@@ -136,6 +137,24 @@ The plot reads the variant file again by itself, a slice at a time, so GW stays 
 a large file is drawn; the count at the top right shows progress. Before drawing more than 100,000
 variants GW asks whether to go on: **Draw all**, **First 100,000** or **Cancel**. Use
 `--vcf-filter` to draw a subset.
+
+#### Clusters: hotspots only
+
+![Chromosomes 1 and 2 cut down to their clusters of variants]({{ site.baseurl }}/assets/images/v2/circos_clusters.png){: width="420" }
+
+Tick **Clusters** to draw only the parts of chromosomes that have variants. Variants on a
+chromosome less than the cluster size apart (1000 kb by default) are grouped into a cluster. Each
+cluster is drawn with a little padding (a quarter of the cluster size each side), and the rest of
+the chromosome is left out, so hotspots fill the ring. A chromosome with no variants is left out
+too.
+
+Where a chromosome has been cut, a broken-axis mark `//` sits in the gap, with a dashed line when
+you zoom in far enough for there to be room. Gaps between chromosomes are wider and have no mark.
+Tick labels still give real positions on the chromosome, and each cluster is labelled with where
+it starts once there is room for the label. Chords join their two breakpoints even when they are
+in different clusters. Hover, click, zoom, coverage and the chromosome choice work as before, and
+coverage is sampled only inside the clusters. A smaller cluster size cuts the chromosomes into
+more, tighter clusters.
 
 ### Choosing which variants to review
 
