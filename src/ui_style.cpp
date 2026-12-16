@@ -303,7 +303,8 @@ namespace Themes {
             const float gap = size * 0.7f;
             if (rule && avail > textW + gap * 2) {
                 const float ry = IM_ROUND(pos.y + lineH * 0.5f) + 0.5f;
-                dl->AddLine(ImVec2(pos.x + textW + gap, ry), ImVec2(pos.x + avail, ry), u32(g_palette.border));
+                // Brighter than other borders (about a third of the way to the text colour), so it reads as a divider
+                dl->AddLine(ImVec2(pos.x + textW + gap, ry), ImVec2(pos.x + avail, ry), u32(mix(g_palette.border, g_palette.text, 0.22f)));
             }
             ImGui::Dummy(ImVec2(rule ? std::max(textW, avail) : textW, lineH));
         }
