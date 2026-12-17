@@ -65,7 +65,7 @@ static std::string execCommand(Manager::GwPlot* plot,
 static bool pointerOverOtherWindow() {
     const ImGuiWindow* w = GImGui->HoveredWindow;
     if (!w) return false;
-    static const char* overlays[] = {"##alignment_scroll_", "##ylim_box", "##datalabel"};
+    static const char* overlays[] = {"##alignment_scroll_", "##ylim_box", "##datalabel", "##page_foot_tab"};
     for (const char* prefix : overlays) {
         if (std::strncmp(w->RootWindow->Name, prefix, std::strlen(prefix)) == 0) return false;
     }

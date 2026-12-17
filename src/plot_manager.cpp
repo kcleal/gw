@@ -3049,12 +3049,23 @@ namespace Manager {
         // tracks keep the height they were given, the rest scrolls (see pageScroll)
         const bool hadPageBar = pageExtra > 0 && pageScrollEnabled();
         pageExtra = 0;
+        if (pagePinned) {
+            // A page the user sized belongs to the files and tracks it was sized for
+            int nTracks = 0;
+            for (const auto &t : tracks) if (t.px_height > 0) ++nTracks;
+            if ((int)nbams != pagePinBams || nTracks != pagePinTracks || !pageScrollEnabled()) {
+                pagePinned = false;
+                pageGrow = 0;
+            }
+        }
         if (pageScrollEnabled() && nbams > 0 && pageGrow > 0) {
-            pageExtra = std::round(pageGrow);  // the height dragged on below the window
+            pageExtra = std::round(pageGrow);  // the height the user gave the page below the window
             availableHeight += pageExtra;
         }
         if (pageScrollEnabled()) {
-            const float need = (nbams > 0) ? nbams * MIN_PANE_PX * std::max(1.0f, monitorScale) : 0.0f;
+            // Each pane keeps MIN_PANE_PX, or once the user has sized the page, room for its coverage
+            const float perPane = pagePinned ? MIN_ALIGN_PX * monitorScale : MIN_PANE_PX * std::max(1.0f, monitorScale);
+            const float need = (nbams > 0) ? nbams * perPane : 0.0f;
             if (availableHeight < need) {
                 const float more = std::ceil(need - availableHeight);  // whole pixels, as the page raster is copied by rows
                 pageExtra += more;
@@ -4099,6 +4110,7 @@ namespace Manager {
 
         Menu::drawImGuiCursorLine(this);
         Menu::drawImGuiTrackSeparators(this);
+        Menu::drawImGuiPageFootGrip(this);  // first, so the bars below go further back than it
         Menu::drawImGuiAlignmentScrollbars(this);
         Menu::drawImGuiTrackScrollbars(this);
         Menu::drawImGuiPageScrollbar(this);

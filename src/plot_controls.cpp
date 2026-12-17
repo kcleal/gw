@@ -2001,31 +2001,98 @@ namespace Manager {
         layoutChanged();
     }
 
-    bool GwPlot::isBottomLine(int trackBoundary, int paneDivider) const {
-        if (!pageScrollEnabled() || mode != Manager::SINGLE || visibleBams() == 0) return false;
-        int nVisible = 0, lastTrack = -1;
-        for (int i = 0; i < (int)tracks.size(); ++i) {
-            if (tracks[i].px_height > 0) { ++nVisible; lastTrack = i; }
-        }
-        if (paneDivider >= 1) return nVisible == 0 && paneDivider == (int)panes.size() - 1;
-        if (trackBoundary < 0 || nVisible == 0) return false;
-        // Boundary 0 is the top of the track panel: the lowest line when one track shows
-        return trackBoundary == 0 ? nVisible == 1 : trackBoundary == lastTrack;
+    void GwPlot::pinPage() {
+        if (pagePinned || !pageScrollEnabled()) return;
+        pageGrow = pageExtra;  // what the minimum pane height added becomes the user's
+        pagePinned = true;
+        int nTracks = 0;
+        for (const auto &t : tracks) if (t.px_height > 0) ++nTracks;
+        pagePinBams = (int)visibleBams();
+        pagePinTracks = nTracks;
     }
 
-    bool GwPlot::growPageAt(float lineY, float y, const std::function<float(float)> &resizeAbove) {
-        const float limit = pageViewBottom() - 12 * std::max(1.0f, monitorScale);
-        float d = std::round(y - lineY);
+    bool GwPlot::pageFootGripShown() const {
+        if (!pageScrollEnabled() || mode != Manager::SINGLE || visibleBams() == 0 || panes.empty()) return false;
+        const float foot = pageFootY();
+        return foot > pageViewTop() + 8 * std::max(1.0f, monitorScale) && foot <= pageViewBottom() + 0.5f;
+    }
+
+    void GwPlot::beginPageFootDrag(float y) {
+        pinPage();
+        auto &d = pageFootDrag;
+        d.track = -1;
+        for (int i = 0; i < (int)tracks.size(); ++i) if (tracks[i].px_height > 0) d.track = i;
+        d.startH = d.track >= 0 ? (float)tracks[d.track].px_height : panes.back().covH + panes.back().readH;
+        d.startPageY = y + pageScroll;  // in page pixels, so scrolling while dragging counts
+        d.startGrow = pageGrow;
+        d.lastDelta = 0;
+    }
+
+    void GwPlot::dragPageFoot(float y) {
+        if (panes.empty()) return;
+        auto &d = pageFootDrag;
+        const float ms = std::max(1.0f, monitorScale);
+        const float limit = pageViewBottom() - 12 * ms;
+        float delta = std::round(y + pageScroll - d.startPageY);
         // Past the foot of the view the page scrolls on under the pointer, a few pixels a move
-        if (y > limit) d = std::fmin(d, 6 * std::max(1.0f, monitorScale));
-        if (d < 0 && pageGrow <= 0) return false;  // nothing added to give back: resize as before
-        if (std::fabs(d) < 1) return true;
-        const float applied = resizeAbove(d > 0 ? d : std::fmax(d, -pageGrow));
-        if (std::fabs(applied) < 0.5f) return true;
-        pageGrow = std::fmax(0.0f, std::round(pageGrow + applied));
+        if (y > limit) delta = std::fmin(delta, d.lastDelta + 6 * ms);
+        if (std::fabs(delta - d.lastDelta) < 1) return;
+        d.lastDelta = delta;
+        float applied;
+        if (d.track >= 0 && d.track < (int)tracks.size()) {
+            const float h = std::fmax(MIN_TRACK_PX * monitorScale, d.startH + delta);
+            tracks[d.track].px_height = h;
+            const float windowAvail = (float)fb_height - refSpace - sliderSpace;
+            if (windowAvail > 0) tracks[d.track].height_fraction = std::fmax((double)h / windowAvail, 0.005);
+            tracksLayoutDirty = true;
+            applied = h - d.startH;
+        } else {
+            // No tracks: the lowest pane. Weights in pixels, so the shares are the heights
+            const float minA = std::fmax(MIN_ALIGN_PX * monitorScale, covY + 2 * (float)yScaling);
+            std::vector<float> heights;
+            for (const auto &p : panes) heights.push_back(p.covH + p.readH);
+            const float h = std::fmax(minA, d.startH + delta);
+            heights.back() = h;
+            for (int i = 0, slot = -1; i < (int)bams.size(); ++i) {
+                if (bamHidden(i)) continue;
+                ++slot;
+                if (slot < (int)heights.size()) bam_height_weights[bam_paths[i]] = heights[slot];
+            }
+            applied = h - d.startH;
+        }
+        // The page grows with it; it never ends above the window's foot, so then the panes take the rest
+        pageGrow = std::fmax(0.0f, std::round(d.startGrow + applied));
         layoutChanged();
-        // Keep the line in view while it is dragged on below the window
-        if (lineY + applied > limit) setPageScroll(pageScroll + (lineY + applied - limit));
+        if (pageFootY() > limit) setPageScroll(pageScroll + (pageFootY() - limit));
+    }
+
+    bool GwPlot::dragPanelTop(float y) {
+        // Like the lines between panes: the lowest pane and the first track trade height
+        if (mode != Manager::SINGLE || panes.empty() || visibleBams() == 0) return false;
+        int first = -1;
+        for (int i = 0; i < (int)tracks.size(); ++i) if (tracks[i].px_height > 0) { first = i; break; }
+        if (first < 0) return false;
+        pinPage();
+        const PaneLayout &a = panes.back();
+        const float hA = a.covH + a.readH, hT = (float)tracks[first].px_height;
+        const float minA = std::fmin(std::fmax(MIN_ALIGN_PX * monitorScale, covY + 2 * (float)yScaling), hA);
+        const float minT = std::fmin(MIN_TRACK_PX * monitorScale, hT);
+        const float newA = std::clamp(hA + std::round(y - tracksTop()), minA, std::fmax(minA, hA + hT - minT));
+        const float delta = newA - hA;
+        if (std::fabs(delta) < 0.5f) return true;
+        std::vector<float> heights;
+        for (const auto &p : panes) heights.push_back(p.covH + p.readH);
+        heights.back() = newA;
+        for (int i = 0, slot = -1; i < (int)bams.size(); ++i) {  // weights in pixels: the shares are the heights
+            if (bamHidden(i)) continue;
+            ++slot;
+            if (slot < (int)heights.size()) bam_height_weights[bam_paths[i]] = heights[slot];
+        }
+        const float windowAvail = (float)fb_height - refSpace - sliderSpace;
+        tracks[first].px_height = hT - delta;
+        if (windowAvail > 0) tracks[first].height_fraction = std::fmax((double)(hT - delta) / windowAvail, 0.005);
+        tracksLayoutDirty = true;
+        layoutChanged();
         return true;
     }
 
@@ -2055,28 +2122,6 @@ namespace Manager {
         const float hA = a.covH + a.readH, hB = b.covH + b.readH;
         const float pair = hA + hB;
         if (pair <= 0) return;
-        if (isBottomLine(-1, s)) {
-            // The lowest line: the pane above grows (or shrinks back) and the page with it, so
-            // the panes below keep their height
-            const float minA = std::fmax(MIN_ALIGN_PX * monitorScale, covY + 2 * (float)yScaling);
-            auto growAbove = [&](float grow) {
-                std::vector<float> heights;
-                for (const auto &p : panes) heights.push_back(p.covH + p.readH);
-                const float newA = std::fmax(minA, heights[s - 1] + grow);
-                const float applied = newA - heights[s - 1];
-                heights[s - 1] = newA;
-                for (int i = 0, slot = -1; i < (int)bams.size(); ++i) {  // weights in pixels: the shares are the heights
-                    if (bamHidden(i)) continue;
-                    ++slot;
-                    if (slot < (int)heights.size()) bam_height_weights[bam_paths[i]] = heights[slot];
-                }
-                return applied;
-            };
-            if (growPageAt(a.readTop + a.readH, y, growAbove)) {
-                lastPaneDividerPress = -1;
-                return;
-            }
-        }
         // Where the line sits relative to the pane's own height (the file-name row when coverage is off)
         const float offset = (a.readTop + a.readH) - a.top - hA;
         // Room for the coverage and a couple of rows, as panes keep their row height
@@ -3883,30 +3928,6 @@ namespace Manager {
                 }
                 if (!tracks.empty()) {
                     if (nearBoundary || tabBorderPress) {
-                        if (isBottomLine(boundaryIndex, -1) && boundaryIndex < (int)trackBoundaries.size()) {
-                            // The lowest line: what is above it grows (or shrinks back) and the page
-                            // with it, running on below the window; the track below keeps its height
-                            tabBorderPress = true;
-                            const float windowAvail = (float)fb_height - refSpace - sliderSpace;
-                            auto growAbove = [&](float grow) {
-                                if (boundaryIndex == 0) return grow;  // the alignment panes take it
-                                int a = boundaryIndex - 1;
-                                while (a > 0 && tracks[a].px_height <= 0) --a;
-                                const float h0 = (float)tracks[a].px_height;
-                                const float h = std::fmax(MIN_TRACK_PX * monitorScale, h0 + grow);
-                                tracks[a].px_height = h;
-                                if (windowAvail > 0) tracks[a].height_fraction = std::fmax((double)h / windowAvail, 0.005);
-                                tracksLayoutDirty = true;
-                                return h - h0;
-                            };
-                            if (growPageAt(trackBoundaries[boundaryIndex], (float)yPos_fb, growAbove)) {
-                                for (auto &cl : collections) cl.resetDrawState();
-                                redraw = true;
-                                imageCache.clear();
-                                imageCacheQueue.clear();
-                                return;
-                            }
-                        }
                         if (yPos_fb > fb_height - sliderSpace + (10 * monitorScale)) {
                             return;
                         }
@@ -3915,38 +3936,10 @@ namespace Manager {
                         // so a drag can persist by writing the source-of-truth height_fraction.
                         float availableHeight = (float)fb_height - refSpace - sliderSpace;
                         if (boundaryIndex == 0) {
-                            // Map the mouse to the panel top 
-                            if (totalTabixY <= 0) {
-                                return;
-                            }
-                            // The panel ends at the foot of the page (the window's, unless the page scrolls)
-                            float desiredTotal = tracksTop() + (float)totalTabixY - (float)yPos_fb;
-                            float minTotal = MIN_TRACK_PX * monitorScale * (float)std::count_if(
-                                tracks.begin(), tracks.end(), [](const HGW::GwTrack &t) { return t.px_height > 0; });
-                            float maxTotal = std::fmax(availableHeight - (MIN_ALIGN_PX * monitorScale), 0.0f);
-                            if (minTotal > maxTotal) minTotal = maxTotal;
-                            desiredTotal = std::clamp(desiredTotal, minTotal, maxTotal);
-                            if (std::abs(desiredTotal - (float)totalTabixY) < 0.5f) {
-                                return;
-                            }
-                            double ratio = desiredTotal / totalTabixY;
-                            double consumedHeight = 0;
-                            for (auto &trk: tracks) {
-                                trk.px_height = trk.px_height * ratio;
-                                consumedHeight += trk.px_height;
-                            }
-                            totalTabixY = consumedHeight;
-                            // Persist: pin every track's fraction so setScaling() keeps the panel.
-                            if (availableHeight > 0) {
-                                for (auto &trk: tracks) {
-                                    if (trk.px_height <= 0) continue;  // hidden tracks keep their height
-                                    trk.height_fraction = std::fmax((double)trk.px_height / availableHeight, 0.005);
-                                }
-                                tracksLayoutDirty = true;
-                            }
-                            for (auto & cl: collections) {
-                                cl.resetDrawState();
-                            }
+                            // The line between the alignments and the tracks: the lowest pane and
+                            // the first track trade height, as two panes do across their line
+                            dragPanelTop((float)yPos_fb);
+                            return;
                         } else {
 
                             int above = boundaryIndex - 1;  // the track shown above this boundary

@@ -188,13 +188,19 @@ namespace Manager {
         // so drawing and every hit test need no conversion. Headless drawing never scrolls.
         float pageScroll{0};  // framebuffer pixels scrolled down, 0..pageExtra
         float pageExtra{0};   // framebuffer pixels of the page below the window; 0 when it all fits
-        // Framebuffer pixels added to the page by dragging its bottom line down: what is above the
-        // line grows, what is below keeps its height, and the page runs on below the window
+        // Framebuffer pixels of page below the window that the user set, by dragging the grip at
+        // the foot of the page (the lowest track, or pane, grows and the page runs on below the
+        // window) or a line that moves height between a pane and a track. Once set (pagePinned)
+        // the page keeps its height and panes only keep MIN_ALIGN_PX each; it is dropped when
+        // files or tracks are opened or closed. Runtime only.
         float pageGrow{0};
-        bool isBottomLine(int trackBoundary, int paneDivider) const;  // the lowest line of the page
-        // Moves the bottom line to y by growing or shrinking pageGrow; false when it does not apply
-        // resizeAbove grows (or shrinks) what is above the line and returns the change it made
-        bool growPageAt(float lineY, float y, const std::function<float(float)> &resizeAbove);
+        bool pagePinned{false};
+        void pinPage();  // keep the page at its current height from now on
+        float pageFootY() const { return pageViewBottom() + pageExtra - pageScroll; }  // window y of the page's foot
+        bool pageFootGripShown() const;  // the foot of the page can be dragged
+        void beginPageFootDrag(float y);  // a press on the grip at the foot, at window y
+        void dragPageFoot(float y);       // the grip moved to window y: the lowest track or pane follows
+        bool dragPanelTop(float y);       // the line between the panes and the tracks moved to y
         static constexpr float MIN_PANE_PX = 160.0f;      // per alignment pane (x monitorScale)
         static constexpr float PAGE_SCROLLBAR_PX = 14.0f;  // width kept for the page scroll bar (x monitorScale)
         bool pageScrollEnabled() const {
@@ -207,6 +213,9 @@ namespace Manager {
         float pageViewTop() const { return refSpace; }                     // top of the scrolling part
         float pageViewBottom() const { return (float)fb_height - sliderSpace; }  // its bottom
         void setPageScroll(float y);  // clamps, then redraws if it moved
+        struct PageFootDrag { float startPageY{0}, startH{0}, startGrow{0}, lastDelta{0}; int track{-1}; };
+        PageFootDrag pageFootDrag;
+        int pagePinBams{-1}, pagePinTracks{-1};  // what was open when the page was pinned
         void clipToPage(SkCanvas *canvas) const;  // clip to the scrolling part, when the page scrolls
         // The reads and coverage of a page taller than the window are drawn on pageSurface, page
         // tall, in page pixels (window y + pageScroll). It keeps them between frames like the

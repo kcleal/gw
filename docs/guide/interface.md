@@ -45,12 +45,14 @@ files need more height than the window has, the part of the view between the ref
 ideogram scrolls; the menu, scale bar, reference and ideogram stay in place, and a scrollbar
 appears at the right edge of the plot. Drag it or click above or below its thumb, use the mouse
 wheel over it, or hold `SHIFT` and use the wheel or `PAGE_DOWN` / `PAGE_UP` anywhere. An image
-saved from the window shows the page as it is scrolled; headless output never scrolls. Dragging the
-lowest line of the view down makes what is above it taller and runs the page on below the window,
-leaving what is below the line the same height; drag it back up to give the height back.
+saved from the window shows the page as it is scrolled; headless output never scrolls. A tab
+appears in the middle of the foot of the view when the pointer is near the bottom of the lowest track
+(or alignment pane, with no tracks): drag it down to make that track taller and run the page on below
+the window, or up to make it shorter again.
 
 Drag the line between two regions to make one column wider. Drag the line between two alignment
-files to make one pane taller. The data keeps its scale: a wider column shows more bases around the
+files, or between the lowest alignment file and the first track, to make one taller and the other
+shorter. The data keeps its scale: a wider column shows more bases around the
 same centre, and a taller pane shows more rows of reads at the same height. Double-click a line
 to make the sizes equal again. The [`region-width`]({{ site.baseurl }}/guide/commands.html#region-width)
 and [`bam-height`]({{ site.baseurl }}/guide/commands.html#bam-height) commands set them exactly.

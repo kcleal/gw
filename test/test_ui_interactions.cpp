@@ -799,9 +799,9 @@ static void testPageScroll() {
     assert(plot.pageExtra==0 && plot.pageScroll==0);
     assert(plot.drawingWidth()==plot.fb_width && plot.pageScrollBarWidth()==0);  // and no scroll bar
     {
-        // Dragging the page's lowest line down grows what is above it and runs the page on below
-        // the window (the track keeps its height); dragging it back up gives the height back
-        std::vector<std::string> one{"test/test.bam"},trk{"test/a.bed"};
+        // The line between the alignments and the tracks trades height between the lowest pane
+        // and the first track only; the grip at the page's foot sizes the last track and the page
+        std::vector<std::string> one{"test/test.bam"},trk{"test/a.bed","test/test.bed"};
         Manager::GwPlot g("test/test.fa",one,options,regions,trk);
         g.terminalOutput=false;g.resizeCanvas(1000,800);g.showUIOverlay=true;g.processed=false;g.drawScreen();
         auto drag=[&](float y0,float y1){
@@ -809,15 +809,75 @@ static void testPageScroll() {
             const int n=(int)std::fabs(y1-y0);
             for(int k=1;k<=n;++k)g.pointerEvent("move",400,y0+(y1-y0)*k/n,0,0,0,0);
             g.pointerEvent("release",400,y1,GLFW_MOUSE_BUTTON_LEFT,0,0,0);g.processed=true;g.drawScreen();};
-        assert(g.pageExtra==0 && g.pageScrollBarWidth()==0);
-        const float trackH=g.tracks[0].px_height,paneH=g.panes[0].covH+g.panes[0].readH;
-        float y=g.tracksTop();drag(y,y+120);
-        assert(g.pageGrow==120 && g.pageExtra==120 && g.pageScrollBarWidth()>0);
-        assert(std::abs(g.tracks[0].px_height-trackH)<1 && std::abs(g.panes[0].covH+g.panes[0].readH-(paneH+120))<1);
-        y=g.tracksTop();drag(y,y-120);
+        auto paneH=[&]{return g.panes[0].covH+g.panes[0].readH;};
+        assert(g.pageExtra==0 && g.pageScrollBarWidth()==0 && g.pageFootGripShown());
+        const float t0=g.tracks[0].px_height,t1=g.tracks[1].px_height,p0=paneH();
+        float y=g.tracksTop();drag(y,y-100);
+        assert(std::abs(paneH()-(p0-100))<1 && std::abs(g.tracks[0].px_height-(t0+100))<1);
+        assert(std::abs(g.tracks[1].px_height-t1)<1 && g.pageExtra==0);
+        y=g.tracksTop();drag(y,y+100);
+        assert(std::abs(paneH()-p0)<1 && std::abs(g.tracks[0].px_height-t0)<1);
+        // The grip up: the last track shrinks and the pane takes the room, as the page fills the window
+        float foot=g.pageFootY();
+        assert(std::abs(foot-g.pageViewBottom())<1);
+        g.beginPageFootDrag(foot);g.dragPageFoot(foot-40);g.drawScreen();
+        assert(std::abs(g.tracks[1].px_height-(t1-40))<1 && std::abs(paneH()-(p0+40))<1 && g.pageExtra==0);
+        // The grip down: the last track grows and the page runs on below the window
+        const float p1=paneH(),h1=g.tracks[1].px_height;
+        foot=g.pageFootY();g.beginPageFootDrag(foot);
+        for(int k=0;k<20;++k){g.dragPageFoot(foot+3);g.drawScreen();}
+        assert(g.pageGrow>0 && g.pageExtra==g.pageGrow && g.pageScrollBarWidth()>0);
+        assert(std::abs(g.tracks[1].px_height-(h1+g.pageGrow))<1 && std::abs(paneH()-p1)<1);
+        assert(g.pageFootY()<=g.pageViewBottom() && g.pageFootGripShown());  // kept in view
+        // And back up past where it started: the page fits the window again
+        foot=g.pageFootY();g.beginPageFootDrag(foot);g.dragPageFoot(foot-g.pageGrow-20);g.drawScreen();
         assert(g.pageGrow==0 && g.pageExtra==0 && g.pageScrollBarWidth()==0);
     }
     std::cout<<"Page scroll: ok\n";
+}
+
+// The tab at the foot of the page, driven through ImGui as a pointer would: it stays up while the
+// pointer is over it (it used to hide itself there, so it flickered and could not be grabbed),
+// and dragging it down grows the last track and runs the page on below the window
+static void testPageFootTab() {
+    Themes::IniOptions options;options.threads=1;
+    std::vector<std::string> one{"test/test.bam"},trk{"test/a.bed","test/test.bed"};
+    std::string reg="chr1:21000-23000";std::vector<Utils::Region> regions{Utils::parseRegion(reg)};
+    Manager::GwPlot g("test/test.fa",one,options,regions,trk);
+    g.terminalOutput=false;g.resizeCanvas(1000,800);g.showUIOverlay=true;g.processed=false;g.drawScreen();
+    ImGui::CreateContext();
+    auto& io=ImGui::GetIO();
+    io.IniFilename=nullptr;io.DisplaySize={1000,800};io.DeltaTime=1.0f/60;
+    unsigned char* pixels;int w,h;io.Fonts->GetTexDataAsRGBA32(&pixels,&w,&h);
+    const float ms=std::max(1.0f,g.monitorScale);
+    auto frame=[&]{ImGui::NewFrame();Menu::drawImGuiPageFootGrip(&g);ImGui::Render();};
+    auto shown=[&]{ImGuiWindow* tab=ImGui::FindWindowByName("##page_foot_tab");return tab&&tab->Active;};
+    // Away from the foot: no tab
+    io.AddMousePosEvent(500,100);frame();frame();
+    assert(!shown());
+    // Near the foot, anywhere across: the tab shows, centred, and stays up over itself
+    const float foot=g.pageFootY()/ms;
+    io.AddMousePosEvent(150,foot-20);frame();assert(shown());
+    io.AddMousePosEvent(500,foot-6);
+    for(int k=0;k<4;++k){frame();assert(shown());}
+    ImGuiWindow* tab=ImGui::FindWindowByName("##page_foot_tab");
+    assert(std::abs(tab->Pos.x+tab->Size.x*0.5f-g.drawingWidth()/ms*0.5f)<1);
+    // Drag it down: the last track grows by what the page grows
+    const float h1=g.tracks[1].px_height,pane=g.panes[0].covH+g.panes[0].readH;
+    io.AddMouseButtonEvent(0,true);frame();
+    for(int k=1;k<=30;++k){io.AddMousePosEvent(500,foot-6+k);frame();}
+    io.AddMouseButtonEvent(0,false);frame();
+    assert(g.pageGrow>0 && g.pageExtra==g.pageGrow && g.pageScrollBarWidth()>0);
+    assert(std::abs(g.tracks[1].px_height-(h1+g.pageGrow))<1 && std::abs(g.panes[0].covH+g.panes[0].readH-pane)<1);
+    // And up again: back to a page that fits the window
+    const float foot2=g.pageFootY()/ms;
+    io.AddMousePosEvent(500,foot2-6);frame();frame();assert(shown());
+    io.AddMouseButtonEvent(0,true);frame();
+    for(int k=1;k<=60;++k){io.AddMousePosEvent(500,foot2-6-k);frame();}
+    io.AddMouseButtonEvent(0,false);frame();
+    assert(g.pageGrow==0 && g.pageExtra==0);
+    ImGui::DestroyContext();
+    std::cout<<"Page foot tab: ok\n";
 }
 
 static void testTranslationFrames() {
@@ -1589,6 +1649,7 @@ int main() {
     testAlignmentJump();
     testSortAllRegions();
     testPageScroll();
+    testPageFootTab();
     testTranslationFrames();
     testHiddenMismatchPrefix();
     testLeftClipDrawingPastRightEdge();

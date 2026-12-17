@@ -157,6 +157,52 @@ void drawImGuiPageScrollbar(Manager::GwPlot* plot) {
     ImGui::PopStyleVar(2);
 }
 
+// The tab at the foot of the page: a short rounded bar centred under the lowest track (or pane,
+// with no tracks), shown while the pointer is near the foot. Dragging it sizes that track and the
+// page with it: down runs the page on below the window (the page scroll bar appears), up gives
+// the height back.
+void drawImGuiPageFootGrip(Manager::GwPlot* plot) {
+    static bool dragging = false;
+    if (!plot->pageFootGripShown() && !dragging) return;
+    auto& io = ImGui::GetIO();
+    const float ms = std::max(1.0f, plot->monitorScale);
+    const float width = (float)plot->drawingWidth() / ms;
+    const float foot = plot->pageFootY() / ms;
+    const ImVec2 hit(std::min(96.0f, width), 14.0f);  // what can be grabbed: wider than the bar
+    const ImVec2 bar(std::min(56.0f, width), 6.0f);
+    const ImVec2 at(std::floor((width - hit.x) * 0.5f), foot - hit.y);
+    const bool nearby = io.MousePos.x >= 0 && io.MousePos.x <= width &&
+                        io.MousePos.y >= foot - 32.0f && io.MousePos.y <= foot + 4.0f && !pointerOverOtherWindow();
+    if (!nearby && !dragging) return;
+    ImGui::SetNextWindowPos(at, ImGuiCond_Always);
+    ImGui::SetNextWindowSize(hit, ImGuiCond_Always);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(1, 1));
+    ImGui::Begin("##page_foot_tab", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
+        ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::BringWindowToDisplayBack(ImGui::GetCurrentWindow());  // below every dialog
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("##tab", hit);
+    const bool hovered = ImGui::IsItemHovered(), active = ImGui::IsItemActive();
+    if (ImGui::IsItemActivated()) plot->beginPageFootDrag(io.MousePos.y * ms);
+    else if (active) plot->dragPageFoot(io.MousePos.y * ms);  // also while the page scrolls on under a still pointer
+    dragging = active;
+    if (hovered || active) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+    // A rounded bar in the scroll bar colours, with a border so it reads over the data
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 b0(p0.x + std::floor((hit.x - bar.x) * 0.5f), p0.y + hit.y - bar.y - 3.0f);
+    const ImVec2 b1(b0.x + bar.x, b0.y + bar.y);
+    const ImU32 fill = ImGui::GetColorU32(active ? ImGuiCol_ScrollbarGrabActive
+                                          : hovered ? ImGuiCol_ScrollbarGrabHovered : ImGuiCol_ScrollbarGrab);
+    dl->AddRectFilled(b0, b1, fill, bar.y * 0.5f);
+    ImVec4 edge = ImGui::GetStyleColorVec4(ImGuiCol_Text);  // the grab colour is the border's, so a lighter rim
+    edge.w *= 0.45f;
+    dl->AddRect(b0, b1, ImGui::GetColorU32(edge), bar.y * 0.5f);
+    ImGui::End();
+    ImGui::PopStyleVar(2);
+}
+
 void drawImGuiAlignmentScrollbars(Manager::GwPlot* plot) {
     if (plot->mode != Manager::Show::SINGLE || !plot->opts.alignments ||
             plot->opts.tlen_yscale || plot->trackY <= 0) return;
