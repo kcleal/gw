@@ -482,6 +482,7 @@ int main(int argc, char *argv[]) try {
 
         Menu::clearThemePreview();
         Menu::clearGenomeLogo();
+        Menu::clearZoomIcons();
         ImGui_ImplOpenGL3_Shutdown();
         ImGui_ImplGlfw_Shutdown();
         ImGui::DestroyContext();

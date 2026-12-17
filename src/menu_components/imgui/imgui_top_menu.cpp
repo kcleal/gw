@@ -61,6 +61,105 @@ static void drawPlusIcon(ImDrawList* dl, ImVec2 min, ImVec2 max, ImU32 col, floa
     dl->AddLine(ImVec2(l, midY), ImVec2(r, midY), col, thickness);
 }
 
+// Zoom out / in icons: a magnifier with a minus or plus in its lens. Skia draws each one at the exact pixel size it is shown at, anti-aliased with round
+// ends, every straight stroke on the pixel grid. The glyph is white and ImGui tints it, so one
+// texture serves every colour (normal, hover)
+namespace {
+struct ZoomIcons {
+    ImTextureData tex[2];  // 0 = out, 1 = in
+    int sizePx{0}, strokePx{0};
+    void release() {
+        for (auto& t : tex) {
+            if (t.GetTexID() != ImTextureID_Invalid) {
+                t.WantDestroyNextFrame = true;
+                t.UnusedFrames = 1;
+                t.SetStatus(ImTextureStatus_WantDestroy);
+                ImGui_ImplOpenGL3_UpdateTexture(&t);
+            }
+            t.DestroyPixels();
+        }
+        sizePx = strokePx = 0;
+    }
+};
+std::unique_ptr<ZoomIcons> zoomIcons;
+
+sk_sp<SkImage> renderZoomIcon(int size, int stroke, bool in) {
+#if !defined(OLD_SKIA) || OLD_SKIA == 0
+    auto surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(size, size));
+#else
+    auto surface = SkSurface::MakeRasterN32Premul(size, size);
+#endif
+    if (!surface) return nullptr;
+    SkCanvas* canvas = surface->getCanvas();
+    canvas->clear(SK_ColorTRANSPARENT);
+    SkPaint paint;
+    paint.setAntiAlias(true);
+    paint.setColor(SK_ColorWHITE);
+    paint.setStyle(SkPaint::kStroke_Style);
+    paint.setStrokeWidth((float)stroke);
+    paint.setStrokeCap(SkPaint::kRound_Cap);
+    // A magnifier: lens, a handle down to the right, and a minus (out) or plus (in) in the lens.
+    // The lens centre is on the pixel grid (a half pixel for a stroke an odd number of pixels
+    // wide), so the sign's strokes are crisp and sit exactly in the middle of the lens
+    const float S = (float)size, w = (float)stroke;
+    const float off = (stroke % 2) ? 0.5f : 0.f;
+    const float d = 0.70710678f;
+    const float r = std::round(S * 0.3f);       // lens radius, to the middle of the stroke
+    const float handle = S * 0.32f;             // handle length beyond the lens
+    // Centre lens and handle together in the square
+    float c = S * 0.5f - ((r + handle) * d - r) * 0.5f;
+    c = std::round(c - off) + off;
+    canvas->drawCircle(c, c, r, paint);
+    canvas->drawLine(c + r * d, c + r * d, c + (r + handle) * d, c + (r + handle) * d, paint);
+    const float a = std::max(1.f, std::round(r * 0.5f));
+    paint.setStrokeCap(SkPaint::kButt_Cap);  // square ends keep the sign's arms exactly equal
+    canvas->drawLine(c - a, c, c + a, c, paint);
+    if (in) canvas->drawLine(c, c - a, c, c + a, paint);
+    (void)w;
+    return surface->makeImageSnapshot();
+}
+}  // namespace
+
+void clearZoomIcons() {
+    if (!zoomIcons) return;
+    zoomIcons->release();
+    zoomIcons.reset();
+}
+
+// Draws the icon centred in [min, max], on whole pixels, sized to the button
+static void drawZoomIcon(ImDrawList* dl, ImVec2 min, ImVec2 max, ImU32 col, float thickness, bool in) {
+    if (!ImGui::GetIO().BackendRendererUserData) return;  // no GL (tests): nothing to show
+    float fbs = ImGui::GetIO().DisplayFramebufferScale.x;
+    if (fbs <= 0.f) fbs = 1.f;
+    const float side = std::min(max.x - min.x, max.y - min.y);
+    const int sizePx = std::max(8, (int)std::lround(side * 0.6f * fbs));
+    const int strokePx = std::max(1, (int)std::lround(thickness * fbs));
+    if (!zoomIcons) zoomIcons = std::make_unique<ZoomIcons>();
+    auto& icons = *zoomIcons;
+    if (icons.sizePx != sizePx || icons.strokePx != strokePx) {
+        icons.release();
+        for (int i = 0; i < 2; ++i) {
+            sk_sp<SkImage> img = renderZoomIcon(sizePx, strokePx, i == 1);
+            if (!img) return;
+            auto& t = icons.tex[i];
+            t.WantDestroyNextFrame = false;
+            t.SetStatus(ImTextureStatus_Destroyed);
+            t.Create(ImTextureFormat_RGBA32, sizePx, sizePx);
+            const auto info = SkImageInfo::Make(sizePx, sizePx, kRGBA_8888_SkColorType, kUnpremul_SkAlphaType);
+            if (!img->readPixels(info, t.Pixels, t.GetPitch(), 0, 0)) { t.DestroyPixels(); return; }
+        }
+        icons.sizePx = sizePx;
+        icons.strokePx = strokePx;
+    }
+    auto& t = icons.tex[in ? 1 : 0];
+    if (!t.Pixels) return;
+    ImGui_ImplOpenGL3_UpdateTexture(&t);
+    // Whole pixels, so the texture is shown one texel per pixel, unblurred
+    const float x0 = std::round((min.x + max.x) * 0.5f * fbs - sizePx * 0.5f) / fbs;
+    const float y0 = std::round((min.y + max.y) * 0.5f * fbs - sizePx * 0.5f) / fbs;
+    dl->AddImage(t.GetTexRef(), ImVec2(x0, y0), ImVec2(x0 + sizePx / fbs, y0 + sizePx / fbs), ImVec2(0, 0), ImVec2(1, 1), col);
+}
+
 static void drawClipboardIcon(ImDrawList* dl, ImVec2 min, ImVec2 max, ImU32 col, float thickness) {
     float w = max.x - min.x;
     float h = max.y - min.y;
@@ -171,6 +270,7 @@ void drawImGuiTopMenu(Manager::GwPlot* plot, float gap, float overlayHeight, boo
         ImGui::OpenPopup("##TopMenuPopup");
     }
     bool hovered = ImGui::IsItemHovered();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("Menu");
     drawHamburgerIcon(ImGui::GetWindowDrawList(), cursor,
                         ImVec2(cursor.x + btnSide, cursor.y + btnSide),
                         hovered ? iconHoverCol : iconCol, iconStroke);
@@ -182,6 +282,7 @@ void drawImGuiTopMenu(Manager::GwPlot* plot, float gap, float overlayHeight, boo
         ImGui::OpenPopup("##ViewPopup");
     }
     bool viewHovered = ImGui::IsItemHovered();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("View options");
     drawSquareIcon(ImGui::GetWindowDrawList(), viewCursor,
                     ImVec2(viewCursor.x + btnSide, viewCursor.y + btnSide),
                     viewHovered ? iconHoverCol : iconCol, iconStroke);
@@ -580,6 +681,10 @@ void drawImGuiTopMenu(Manager::GwPlot* plot, float gap, float overlayHeight, boo
         float btnGap = gap * 0.25f;
         // Base space for dup + close buttons; tile button adds one more slot in last column
         float rightBtnsWidth_base = cbSide + btnGap + cbSide + gap * 0.5f;
+        // Zoom out and in, side by side right of each location box: as tall as the bar, a little wider,
+        // so they are easy to hit with a finger as well as the mouse
+        const float zoomW = cbSide * 1.4f;
+        const float zoomGap = btnGap;
 
         if (!inTiled) {
             // First pass: draw all text boxes
@@ -609,12 +714,17 @@ void drawImGuiTopMenu(Manager::GwPlot* plot, float gap, float overlayHeight, boo
                 float regionCenter = regionLeft + colWidth * 0.5f;
                 float leftEdge = (i == 0) ? burgerEnd : regionLeft;
                 float rightEdge = (!emptyRegion) ? (regionLeft + rwI - rightBtnsWidth) : (regionLeft + colWidth);
+                // Room for the zoom buttons, side by side right of the box, when the column has it
+                const float zoomGroup = zoomGap + 2 * zoomW;
+                const bool zoomBtns = !emptyRegion && rightEdge - leftEdge >= minTextBoxWidth * 0.6f + zoomGroup;
+                if (zoomBtns) rightEdge -= zoomGroup;
                 float maxTextBoxWidth = rightEdge - leftEdge;
                 if (maxTextBoxWidth > 0 && textBoxWidth > maxTextBoxWidth) {
                     textBoxWidth = maxTextBoxWidth;
                 }
 
-                // Position centered on the region, then clamp to stay within bounds
+                // Position centered on the region, then clamp to stay within bounds (the zoom
+                // buttons follow it on the right)
                 float textBoxX = regionCenter - textBoxWidth * 0.5f;
                 if (textBoxX < leftEdge) {
                     textBoxX = leftEdge;
@@ -650,6 +760,52 @@ void drawImGuiTopMenu(Manager::GwPlot* plot, float gap, float overlayHeight, boo
                 ImGui::PopItemWidth();
 
                 regionActive[i] = ImGui::IsItemActive();
+
+                if (zoomBtns) {
+                    // The same zoom as the keyboard (and wheel), for this region
+                    auto zoomButton = [&](float x, bool in) {
+                        ImGui::SetCursorPos(ImVec2(x, 0));
+                        char zl[32];
+                        std::snprintf(zl, sizeof(zl), in ? "##zoomin%zu" : "##zoomout%zu", i);
+                        const ImVec2 at = ImGui::GetCursorScreenPos();
+                        const bool hit = ImGui::Button(zl, ImVec2(zoomW, cbSide));
+                        const bool hov = ImGui::IsItemHovered();
+                        const bool held = ImGui::IsItemActive();
+                        drawZoomIcon(ImGui::GetWindowDrawList(), at, ImVec2(at.x + zoomW, at.y + cbSide),
+                                     (hov || held) ? iconHoverCol : iconCol, iconStroke, in);
+                        if (!held && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip(in ? "Zoom in" : "Zoom out");
+                        if (!hit) return;
+                        if (plot->remoteCommand) {  // the remote viewer: ask for the zoomed region
+                            const Utils::Region& r = plot->regions[i];
+                            const int len = r.end - r.start;
+                            int st = r.start, en = r.end;
+                            if (in) {
+                                if (len <= 50) return;
+                                const int sh = (int)((float)len * plot->opts.scroll_speed);
+                                st += sh; en = std::max(st + 1, en - sh);
+                            } else {
+                                const int sh = (int)((float)len * plot->opts.scroll_speed) + 10;
+                                st = std::max(0, st - sh); en += sh;
+                            }
+                            int prevSel = plot->regionSelection;
+                            plot->regionSelection = (int)i;
+                            execCommand(plot, r.chrom + ":" + std::to_string(st + 1) + "-" + std::to_string(en), redraw);
+                            plot->regionSelection = prevSel;
+                        } else {
+                            plot->regionSelection = (int)i;
+                            plot->keyPress(in ? plot->opts.zoom_in : plot->opts.zoom_out, 0, GLFW_PRESS, 0);
+                        }
+                        redraw = true;
+                    };
+                    Themes::UI::pushIconButtonStyle();
+                    ImGui::PushStyleColor(ImGuiCol_ButtonActive, Themes::UI::palette().accentSoft);
+                    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, cbSide * 0.3f);
+                    zoomButton(textBoxX + textBoxWidth + zoomGap, false);
+                    zoomButton(textBoxX + textBoxWidth + zoomGap + zoomW, true);
+                    ImGui::PopStyleVar();
+                    ImGui::PopStyleColor();
+                    Themes::UI::popIconButtonStyle();
+                }
 
                 if (entered) {
                     std::string cmd(regionBufs[i]);
@@ -689,6 +845,7 @@ void drawImGuiTopMenu(Manager::GwPlot* plot, float gap, float overlayHeight, boo
                     plot->processed = false;
                 }
                 bool cbHovered = ImGui::IsItemHovered();
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("Close region");
                 ImU32 xCol = cbHovered ? iconHoverCol : iconCol;
                 drawCloseIcon(ImGui::GetWindowDrawList(), cbCursor,
                                 ImVec2(cbCursor.x + cbSide, cbCursor.y + cbSide), xCol, iconStroke);
@@ -706,6 +863,7 @@ void drawImGuiTopMenu(Manager::GwPlot* plot, float gap, float overlayHeight, boo
                     plot->processed = false;
                 }
                 bool dupHovered = ImGui::IsItemHovered();
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("Duplicate region");
                 ImU32 plusCol = dupHovered ? iconHoverCol : iconCol;
                 drawPlusIcon(ImGui::GetWindowDrawList(), dupCursor,
                                 ImVec2(dupCursor.x + cbSide, dupCursor.y + cbSide), plusCol, iconStroke);

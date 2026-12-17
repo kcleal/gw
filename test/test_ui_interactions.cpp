@@ -1039,6 +1039,66 @@ static void testCoverageMaxLabel() {
     std::cout<<"Coverage max label: ok\n";
 }
 
+// Zoom out / in buttons beside each region's location box: the keyboard's zoom, for that region
+static void testRegionZoomButtons() {
+    Themes::IniOptions options;options.threads=1;options.theme=Themes::IgvTheme();options.theme.setAlphas();
+    std::vector<std::string> bams{"test/test.bam"},trk;
+    std::string r1="chr1:21000-23000",r2="chr1:30000-34000";
+    std::vector<Utils::Region> regions{Utils::parseRegion(r1),Utils::parseRegion(r2)};
+    Manager::GwPlot g("test/test.fa",bams,options,regions,trk);
+    g.terminalOutput=false;g.resizeCanvas(1400,600);g.showUIOverlay=true;g.processed=false;g.drawScreen();
+    ImGui::CreateContext();
+    auto& io=ImGui::GetIO();
+    io.IniFilename=nullptr;io.DisplaySize={1400/std::max(1.f,g.monitorScale),600/std::max(1.f,g.monitorScale)};io.DeltaTime=1.0f/60;
+    unsigned char* pixels;int w,h;io.Fonts->GetTexDataAsRGBA32(&pixels,&w,&h);
+    auto frame=[&]{ImGui::NewFrame();bool redraw=false;Menu::drawImGuiTopMenu(&g,g.gap,g.fonts.overlayHeight,redraw);ImGui::Render();};
+    frame();frame();
+    ImGuiWindow* win=ImGui::FindWindowByName("##RegionBoxes");
+    assert(win);
+    // Find each button by hovering along the bar
+    auto find=[&](const char* id){
+        const ImGuiID want=win->GetID(id);
+        for(float x=0;x<io.DisplaySize.x;x+=2){
+            io.AddMousePosEvent(x,win->Pos.y+4);frame();
+            if(ImGui::GetHoveredID()==want) return x;}
+        return -1.f;};
+    const float out0=find("##zoomout0"),in0=find("##zoomin0"),out1=find("##zoomout1"),in1=find("##zoomin1");
+    assert(out0>=0 && in0>out0 && out1>in0 && in1>out1);
+    // Side by side, zoom out then in, inside each region's column
+    const float col1=g.regionLeft(1)/std::max(1.f,g.monitorScale);
+    assert(in0<col1 && out1>col1 && in0-out0<4*g.fonts.overlayHeight && in1-out1<4*g.fonts.overlayHeight);
+    // Every top-bar button explains itself after a short hover
+    auto tooltipAt=[&](float x,float y){
+        io.AddMousePosEvent(x,y);
+        for(int k=0;k<40;++k) frame();
+        ImGuiWindow* tip=ImGui::FindWindowByName("##Tooltip_00");
+        return tip && tip->Active;};
+    ImGuiWindow* menu=ImGui::FindWindowByName("##TopMenu");
+    assert(menu);
+    auto findIn=[&](ImGuiWindow* wnd,const char* id,float y){
+        const ImGuiID want=wnd->GetID(id);
+        for(float x=0;x<io.DisplaySize.x;x+=2){
+            io.AddMousePosEvent(x,y);frame();
+            if(ImGui::GetHoveredID()==want) return x;}
+        return -1.f;};
+    const float menuY=menu->Pos.y+4;
+    for(const char* id:{"##hamburger","##viewbtn"}){const float x=findIn(menu,id,menuY);assert(x>=0 && tooltipAt(x,menuY));}
+    for(const char* id:{"##close0","##dup0"}){const float x=findIn(win,id,win->Pos.y+4);assert(x>=0 && tooltipAt(x,win->Pos.y+4));}
+    assert(tooltipAt(out0,win->Pos.y+4) && tooltipAt(in0,win->Pos.y+4));
+    auto click=[&](float x){io.AddMousePosEvent(x,win->Pos.y+4);frame();
+        io.AddMouseButtonEvent(0,true);frame();io.AddMouseButtonEvent(0,false);frame();};
+    const int span0=g.regions[0].end-g.regions[0].start,span1=g.regions[1].end-g.regions[1].start;
+    click(out0);
+    assert(g.regions[0].end-g.regions[0].start>span0 && g.regions[1].end-g.regions[1].start==span1);
+    click(in1);
+    assert(g.regions[1].end-g.regions[1].start<span1 && g.regionSelection==1);
+    // Zoom in on the first again: back near where it was
+    click(in0);
+    assert(g.regions[0].end-g.regions[0].start<span0+span0/2);
+    ImGui::DestroyContext();
+    std::cout<<"Region zoom buttons: ok\n";
+}
+
 static void testTranslationFrames() {
     Themes::IniOptions options;options.threads=1;
     std::vector<std::string> paths{"test/test.bam"},tracks;
@@ -1812,6 +1872,7 @@ int main() {
     testWheelScroll();
     testPlotPick();
     testCoverageMaxLabel();
+    testRegionZoomButtons();
     testTranslationFrames();
     testHiddenMismatchPrefix();
     testLeftClipDrawingPastRightEdge();

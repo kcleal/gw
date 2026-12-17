@@ -93,6 +93,7 @@ namespace Menu {
 
     // Top-left hamburger menu with Open, Commands, and Settings.
     void drawImGuiTopMenu(Manager::GwPlot* plot, float gap, float overlayHeight, bool& redraw);
+    void clearZoomIcons();  // frees the region zoom button icons (before ImGui shuts down)
 
     // File open dialog triggered by the Open button.
     void drawImGuiOpenDialog(Manager::GwPlot* plot, bool* p_open, bool& redraw);

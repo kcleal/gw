@@ -18,7 +18,7 @@ The command bar and the command line are optional shortcuts to the same actions.
 |---|------|--------------|
 | **1** | [Main menu](#main-menu) | Open and close files, the Tracks and Tools panels, Settings and Help |
 | **2** | [Quick display options](#quick-display-options) | Switch plot elements on or off; sort, hide and link reads |
-| **3** | Region box | Shows the locus in view. Click it, type a locus or feature name and press `Enter` to go there |
+| **3** | Region box | Shows the locus in view. Click it, type a locus or feature name and press `Enter` to go there. The magnifiers to its right zoom that region out (−) and in (+), and work with a tap on touch screens |
 | **4** | Region buttons | `+` adds a copy of the region as a new column; `x` closes the region |
 | **5** | Scale bar and reference | Drag along the scale bar to zoom to a selection. Bases are drawn when zoomed in |
 | **6** | Coverage | Read depth; the number on the left is the top of the scale. Click it to set the scale for that file, or click the coverage for per-base counts |
