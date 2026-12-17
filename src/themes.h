@@ -230,6 +230,7 @@ namespace Themes {
             scale_bar, alignments, data_labels,
             dock_windows;  // Tools, Variants and info popups open docked on the right
         float scroll_speed, read_y_gap;
+        bool wheel_scrolls{false};  // [navigation] mouse_wheel: "zoom" (default) or "scroll" the pane under the pointer
         double tab_track_height;
         int scroll_right;
         int scroll_left;

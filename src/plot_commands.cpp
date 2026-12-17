@@ -2222,6 +2222,23 @@ namespace Commands {
                 b.end = rgn.end;
             }
             com.erase(0, s_idx);
+            // An optional colour last: #RRGGBB or #RRGGBBAA
+            Utils::trim(com);
+            const size_t hash = com.rfind('#');
+            if (hash != std::string::npos && (hash == 0 || com[hash - 1] == ' ')) {
+                const std::string hex = com.substr(hash + 1);
+                const bool isHex = (hex.size() == 6 || hex.size() == 8) &&
+                                   std::all_of(hex.begin(), hex.end(), [](unsigned char c) { return std::isxdigit(c); });
+                if (isHex) {
+                    const uint32_t v = (uint32_t)std::stoul(hex, nullptr, 16);
+                    const uint32_t a = hex.size() == 8 ? (v & 0xFF) : SkColorGetA(p->opts.theme.fcRoi.getColor());
+                    const uint32_t rgb = hex.size() == 8 ? (v >> 8) : v;
+                    b.colour = (a << 24) | rgb;
+                    if (b.colour == 0) b.colour = 1u;  // fully clear black still counts as set
+                    com.erase(hash);
+                    Utils::trim(com);
+                }
+            }
             b.name = com;
         }
         bool added = false;

@@ -29,6 +29,11 @@ read, coverage, track and sequence popups on the right of the window when `true`
 floating windows when `false` (the default)
 ([Docked popups]({{ site.baseurl }}/guide/interface.html#docked-popups)).
 
+`mouse_wheel` (Navigation) sets what the mouse wheel does. `zoom`, the default, zooms in and out.
+`scroll` scrolls the reads of the alignment pane under the pointer, three rows a notch, or the rows
+of a track that scrolls; at the top or foot of the reads, or away from the panes, it scrolls the
+page. With `scroll`, hold `CTRL` and use the wheel to zoom.
+
 Each section can also be opened from the command bar: `settings`, `general`, `genomes`,
 `interaction`, `labelling`, `navigation`, `tracks`, `thresholds`, `keymap`.
 

@@ -261,6 +261,7 @@ namespace HGW {
             return sample < sampleNames.size() ? "GT: " + sampleNames[sample] : std::string();
         }
         std::string genotypes;  // genotypes of the current record, see Utils::TrackBlock
+        uint32_t colour{0};     // the current record's own colour (a region of interest), see Utils::TrackBlock
         bool scrollRows{false};  // feature rows keep a readable height and scroll, rather than shrinking to fit
         float scrollPx{0};       // how far the feature rows are scrolled, in pixels
         float contentPx{0};      // height of the feature rows in the tallest region; set when drawn

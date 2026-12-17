@@ -74,7 +74,7 @@ namespace Term {
         out << termcolor::green << "redo                             " << termcolor::reset << "Redo the last undone change\n";
         out << termcolor::green << "refresh, r       -               " << termcolor::reset << "Refresh and re-draw the window\n";
         out << termcolor::green << "remove, rm       index           " << termcolor::reset << "Remove a region by index e.g. 'rm 1'. To remove a bam \n                                 use the bam index 'rm bam1', or track 'rm track1'\n";
-        out << termcolor::green << "roi              region? name?   " << termcolor::reset << "Add a region of interest\n";
+        out << termcolor::green << "roi              region? name?   " << termcolor::reset << "Add a region of interest, with an optional #RRGGBB colour last\n";
         out << termcolor::green << "sam                              " << termcolor::reset << "Print selected read to screen or save to file\n";
         out << termcolor::green << "save             filename        " << termcolor::reset << "Save reads (bam/cram), snapshot (png/pdf/svg), session (ini), or labels (tsv)\n";
         out << termcolor::green << "settings                         " << termcolor::reset << "Open the settings menu'\n";
@@ -405,7 +405,7 @@ namespace Term {
                    "        'rm track2'    # This will remove track 2 (3rd from top)\n"
                    "        'rm ideogram'  # This will remove the ideogram\n\n";
         } else if (s == "roi") {
-            out << "    Add a region of interest as a new track. If no region is supplied, the visible active window is used\n    Examples:\n        'roi', 'roi chr1:1-20000'\n\n";
+            out << "    Add a region of interest as a new track. If no region is supplied, the visible active window is used.\n    A name may follow, and last a colour as #RRGGBB or #RRGGBBAA\n    Examples:\n        'roi', 'roi chr1:1-20000', 'roi chr1:1-20000 promoter #2E86DE'\n\n";
         } else if (s == "sam") {
             out << "    Print the sam format of the read.\n"
                    "        First select a read using the mouse then type 'sam'.\n"

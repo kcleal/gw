@@ -3162,6 +3162,7 @@ namespace HGW {
             return;
         }
         strand = 0;
+        colour = 0;
 
         if (kind > BCF_IDX) {  // non indexed cached VCF_NOI / BED_NOI / GFF3 (todo) / GW_LABEL / STDIN?
             // add_to_dict==false, only BED and GW_LABEL files supported (iterate whole file)
@@ -3227,6 +3228,7 @@ namespace HGW {
                         variantString = iter_blk->line;
                         parts = iter_blk->parts;
                         genotypes = iter_blk->genotypes;
+                        colour = iter_blk->colour;
                         ++iter_blk;
                         if (kind == VCF_NOI && (start < fetch_start - *variant_distance && stop > fetch_end + *variant_distance)) {
                             continue;
@@ -4067,6 +4069,7 @@ namespace HGW {
             const std::vector<std::string> &parts = b->parts;
             b->anyToDraw = true;
             b->strand = trk.strand;
+            b->colour = trk.colour;
 
             if (isVCF) {
                 b->vartype = trk.vartype;

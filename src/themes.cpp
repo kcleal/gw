@@ -761,6 +761,7 @@ namespace Themes {
         dock_windows = false;
 
         scroll_speed = 0.15;
+        wheel_scrolls = false;
         tab_track_height = 0.25;
         read_y_gap = 1;
         scroll_right = GLFW_KEY_RIGHT;
@@ -960,6 +961,11 @@ namespace Themes {
         scroll_down = key_table[ng["scroll_down"]];
         zoom_out = key_table[ng["zoom_out"]];
         zoom_in = key_table[ng["zoom_in"]];
+        if (ng.has("mouse_wheel")) {
+            wheel_scrolls = ng["mouse_wheel"] == "scroll";
+        } else {
+            ng["mouse_wheel"] = "zoom";  // in memory only: the user's file is not rewritten for it
+        }
 
         mINI::INIMap<std::string>& ia = myIni["interaction"];
 

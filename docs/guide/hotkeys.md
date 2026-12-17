@@ -15,6 +15,7 @@ description: Keyboard shortcuts in GW
 | scroll down | `PAGE_DOWN` or `CTRL` + `[` |
 | scroll up | `PAGE_UP` or `CTRL` + `]` |
 | scroll the page, when the alignment files need more height than the window | `SHIFT` + `PAGE_DOWN` / `PAGE_UP`, or `SHIFT` + mouse wheel |
+| zoom in / out, or scroll the reads under the pointer when `mouse_wheel = scroll` ([Settings]({{ site.baseurl }}/guide/settings.html)) | mouse wheel (`CTRL` + wheel always zooms) |
 | zoom in | `UP` |
 | zoom out | `DOWN` |
 | zoom to cursor | `CTRL` + `LEFT_MOUSE` |

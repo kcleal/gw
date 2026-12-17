@@ -213,6 +213,20 @@ namespace Manager {
         float pageViewTop() const { return refSpace; }                     // top of the scrolling part
         float pageViewBottom() const { return (float)fb_height - sliderSpace; }  // its bottom
         void setPageScroll(float y);  // clamps, then redraws if it moved
+        void wheelScroll(double yoffset);  // mouse_wheel = scroll: the reads under the pointer, else the page
+        // The selector in Tools > Markers & ROI. Once armed, the next drag across the plot marks a
+        // region of interest, or the next click places a marker; Esc cancels
+        enum class PlotPick { NONE, ROI, MARKER };
+        PlotPick plotPick{PlotPick::NONE};
+        std::string plotPickName;      // the name given to the region of interest
+        uint32_t plotPickColour{0};    // its ARGB colour; 0 = the theme's region-of-interest colour
+        bool plotPickDragging{false};  // pressed on the plot with the selector armed
+        float plotPickStartX{0}, plotPickCurX{0};  // framebuffer x where it was pressed and is now
+        int plotPickRegion{0};         // the region column it started in
+        bool plotPickAt(float x, float y) const;  // a pick can start at (x, y)
+        int basePosAt(int regionIdx, float x) const;  // 1-based position under x in that region
+        void finishPlotPick(float x);  // released at x: add the marker or region of interest
+        double wheelRows{0};  // part rows of wheel movement not yet scrolled
         struct PageFootDrag { float startPageY{0}, startH{0}, startGrow{0}, lastDelta{0}; int track{-1}; };
         PageFootDrag pageFootDrag;
         int pagePinBams{-1}, pagePinTracks{-1};  // what was open when the page was pinned

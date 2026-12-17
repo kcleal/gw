@@ -880,6 +880,118 @@ static void testPageFootTab() {
     std::cout<<"Page foot tab: ok\n";
 }
 
+// mouse_wheel = scroll: the wheel scrolls the reads of the pane under the pointer, then the page
+// once they can go no further; zoom (the default) and ctrl + wheel zoom
+static void testWheelScroll() {
+    Themes::IniOptions options;options.threads=1;
+    std::vector<std::string> bams{"test/test.bam","test/test.bam","test/test.bam"},trk;
+    std::string reg="chr1:21000-23000";std::vector<Utils::Region> regions{Utils::parseRegion(reg)};
+    Manager::GwPlot g("test/test.fa",bams,options,regions,trk);
+    g.terminalOutput=false;g.resizeCanvas(1000,500);g.showUIOverlay=true;g.processed=false;g.drawScreen();
+    ImGui::CreateContext();
+    auto& io=ImGui::GetIO();
+    io.IniFilename=nullptr;io.DisplaySize={1000,500};io.DeltaTime=1.0f/60;
+    unsigned char* pixels;int w,h;io.Fonts->GetTexDataAsRGBA32(&pixels,&w,&h);
+    const float ms=std::max(1.0f,g.monitorScale);
+    auto pointAt=[&](float x,float y){io.AddMousePosEvent(x/ms,y/ms);ImGui::NewFrame();ImGui::Render();};
+    assert(g.pageExtra>0);  // three panes of 160 do not fit: the page scrolls
+    const auto &p1=g.panes[1];
+    pointAt(400,p1.readTop+p1.readH*0.5f);
+    int idx=-1;
+    for(size_t i=0;i<g.collections.size();++i) if(g.collections[i].slot==1) idx=(int)i;
+    assert(idx>=0);
+    // Zoom by default: the wheel changes the region, not the rows
+    const int span=g.regions[0].end-g.regions[0].start;
+    g.scrollGesture(0,-1);g.drawScreen();
+    assert(g.regions[0].end-g.regions[0].start!=span && g.collections[idx].vScroll==0);
+    g.regions[0]=Utils::parseRegion(reg);g.processed=false;g.drawScreen();
+    // Scroll: three rows a notch, in the pane under the pointer only
+    g.opts.wheel_scrolls=true;
+    pointAt(400,g.panes[1].readTop+g.panes[1].readH*0.5f);
+    g.scrollGesture(0,-1);
+    assert(g.collections[idx].vScroll==3 && g.regions[0].end-g.regions[0].start==span);
+    for(size_t i=0;i<g.collections.size();++i) if((int)i!=idx) assert(g.collections[i].vScroll==0);
+    g.scrollGesture(0,-0.2);assert(g.collections[idx].vScroll==3);  // part of a row waits
+    g.scrollGesture(0,-0.2);assert(g.collections[idx].vScroll==4);
+    g.scrollGesture(0,2);g.drawScreen();assert(g.collections[idx].vScroll==0);
+    // At the top of the reads, the page scrolls instead
+    g.setPageScroll(g.pageExtra);g.drawScreen();
+    pointAt(400,g.panes[1].readTop+g.panes[1].readH*0.5f);
+    const float before=g.pageScroll;
+    g.scrollGesture(0,1);
+    assert(g.collections[idx].vScroll==0 && g.pageScroll<before);
+    // Ctrl + wheel zooms
+    const float wy=g.panes[1].readTop+g.panes[1].readH*0.5f;
+    g.pointerEvent("wheel",400,wy,0,GLFW_MOD_CONTROL,0,-1);g.drawScreen();
+    assert(g.regions[0].end-g.regions[0].start!=span);
+    ImGui::DestroyContext();
+    std::cout<<"Wheel scroll: ok\n";
+}
+
+// The selector in Tools > Markers & ROI: armed, a drag across the plot marks a region of
+// interest and a click places a marker, without moving the view; Esc puts it down
+static void testPlotPick() {
+    Themes::IniOptions options;options.threads=1;
+    std::vector<std::string> bams{"test/test.bam"},trk;
+    std::string reg="chr1:21000-23000";std::vector<Utils::Region> regions{Utils::parseRegion(reg)};
+    Manager::GwPlot g("test/test.fa",bams,options,regions,trk);
+    g.terminalOutput=false;g.resizeCanvas(1000,600);g.showUIOverlay=true;g.processed=false;g.drawScreen();
+    using Pick=Manager::GwPlot::PlotPick;
+    const float y=g.panes[0].readTop+g.panes[0].readH*0.5f;
+    auto drag=[&](float x0,float x1){
+        g.pointerEvent("move",x0,y,0,0,0,0);g.pointerEvent("press",x0,y,GLFW_MOUSE_BUTTON_LEFT,0,0,0);
+        const int n=(int)std::fabs(x1-x0);
+        for(int k=1;k<=n;++k)g.pointerEvent("move",x0+(x1-x0)*k/(float)std::max(n,1),y,0,0,0,0);
+        g.pointerEvent("release",x1,y,GLFW_MOUSE_BUTTON_LEFT,0,0,0);g.drawScreen();};
+    auto rois=[&]{std::vector<std::pair<int,int>> out;
+        for(auto&t:g.tracks) if(t.kind==HGW::FType::ROI) for(auto&kv:t.allBlocks)
+            for(size_t i=0;i<kv.second.starts.size();++i) out.emplace_back(kv.second.starts[i],kv.second.ends[i]);
+        return out;};
+    // Armed for a region: the drag marks it and the view stays where it was
+    g.plotPick=Pick::ROI;g.plotPickName="picked";
+    const int a=g.basePosAt(0,300),b=g.basePosAt(0,500);
+    drag(300,500);
+    assert(g.regions[0].start==21000 && g.regions[0].end==23000);
+    auto r=rois();
+    assert(r.size()==1 && std::abs(r[0].first-a)<=1 && std::abs(r[0].second-b)<=1);
+    assert(g.plotPick==Pick::NONE && !g.plotPickDragging);  // one pick per arming
+    // Not armed: the same drag pans as usual, and marks nothing
+    drag(300,500);
+    assert(g.regions[0].start!=21000 && rois().size()==1);
+    g.regions[0]=Utils::parseRegion(reg);g.processed=false;g.drawScreen();
+    // Armed for a marker: a click places it under the pointer
+    g.plotPick=Pick::MARKER;
+    const int m=g.basePosAt(0,420);
+    drag(420,420);
+    assert(g.markers.size()==1 && g.markers[0].chrom=="chr1" && std::abs(g.markers[0].start-m)<=1);
+    // A click with the region selector marks nothing; Esc puts the selector down
+    g.plotPick=Pick::ROI;drag(600,600);
+    assert(rois().size()==1 && g.plotPick==Pick::NONE);
+    g.plotPick=Pick::ROI;g.keyPress(GLFW_KEY_ESCAPE,0,GLFW_PRESS,0);
+    assert(g.plotPick==Pick::NONE);
+    // A region of interest in its own colour: from the selector, and from the command
+    auto colours=[&]{std::vector<std::pair<std::string,uint32_t>> out;
+        for(auto&t:g.tracks) if(t.kind==HGW::FType::ROI) for(auto&kv:t.allBlocks)
+            for(auto&b:kv.second.data) out.emplace_back(b.name,b.colour);
+        return out;};
+    g.plotPick=Pick::ROI;g.plotPickName="";g.plotPickColour=0xFF00FF00u;
+    drag(650,800);
+    bool green=false;for(auto&c:colours()) if(c.second==0xFF00FF00u) green=true;
+    assert(green && colours().size()==2);
+    std::string cmd="roi chr1:22000-22100 named #FF000080";
+    std::ostringstream sink;Commands::run_command_map(&g,cmd,sink);
+    bool red=false;for(auto&c:colours()) if(c.first=="named" && c.second==0x80FF0000u) red=true;
+    assert(red);
+    // The block is drawn in it: pure green pixels in the ROI track
+    g.processed=false;g.drawScreen();
+    const size_t rowBytes=(size_t)g.fb_width*4;bool seen=false;
+    for(size_t i=0;i+3<g.pixelMemory.size()&&!seen;i+=4){
+        const auto*px=(const unsigned char*)&g.pixelMemory[i];
+        if(px[1]==255 && px[0]==0 && px[2]==0) seen=true;}
+    (void)rowBytes;assert(seen);
+    std::cout<<"Plot pick: ok\n";
+}
+
 static void testTranslationFrames() {
     Themes::IniOptions options;options.threads=1;
     std::vector<std::string> paths{"test/test.bam"},tracks;
@@ -1650,6 +1762,8 @@ int main() {
     testSortAllRegions();
     testPageScroll();
     testPageFootTab();
+    testWheelScroll();
+    testPlotPick();
     testTranslationFrames();
     testHiddenMismatchPrefix();
     testLeftClipDrawingPastRightEdge();

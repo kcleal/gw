@@ -36,6 +36,7 @@ static const char* getOptionTooltip(const std::string& key) {
         {"threads", "Number of threads for file reading"},
         {"pad", "Base-pair padding around a region"},
         {"scroll_speed", "Scrolling speed (higher = faster)"},
+        {"mouse_wheel", "What the mouse wheel does: zoom in and out, or scroll the reads, track or page under the pointer (ctrl + wheel then zooms) [zoom, scroll]"},
         {"read_y_gap", "Vertical gap between alignment rows"},
         {"tabix_track_height", "Height of tabix track panel"},
         {"soft_clip", "Distance (bp) at which soft-clips become visible"},
@@ -279,6 +280,16 @@ static bool renderIniWidget(
         if (ImGui::Combo(key.c_str(), &cur, links, 3)) {
             opt.value = links[cur];
             applyLinkOption(opt, opts);
+            changed = true;
+        }
+
+    } else if (opt.kind == WheelOption) {
+        static const char* modes[] = {"zoom", "scroll"};
+        int cur = val == "scroll" ? 1 : 0;
+        ImGui::SetNextItemWidth(130.f);
+        if (ImGui::Combo(key.c_str(), &cur, modes, 2)) {
+            opt.value = modes[cur];
+            applyWheelOption(opt, opts);
             changed = true;
         }
 
@@ -657,7 +668,7 @@ void drawImGuiSettings(
             {"Labelling", "labelling", Themes::MenuTable::LABELLING, false,
              "Defaults for reviewing variant files: the tile grid, the field read as the label, and the label choices."},
             {"Navigation", "navigation", Themes::MenuTable::NAVIGATION, false,
-             "Keys for scrolling and zooming the view."},
+             "Keys for scrolling and zooming the view, and what the mouse wheel does."},
             {"Tracks", "tracks", Themes::MenuTable::TRACKS, true,
              "Tracks opened automatically with a genome. The name is a genome tag from the Genomes tab, "
              "so opening hg19 also opens the tracks listed for hg19. Separate several files with commas."},

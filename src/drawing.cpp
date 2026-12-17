@@ -3352,9 +3352,12 @@ namespace Drawing {
                                             text, false, false, *p, strand, customPointSlop, ctx, true);
                             }
                         }
+                        SkPaint ownColour;  // a region of interest given its own colour
+                        const bool hasOwn = trk.kind == HGW::FType::ROI && f.colour != 0;
+                        if (hasOwn) { ownColour = faceColour; ownColour.setColor((SkColor)f.colour); }
                         drawTrackBlock(f.start, f.end, f.displayName(), rgn, rect, path, padX, padY_track, 0, h, stepX, featureHeight,
                                     xScaling, opts, canvas, fonts, any_text, true, false, fLevelEnd, f.vartype,
-                                    text, opts.sv_arcs, trk.kind == HGW::FType::ROI, faceColour, strand, customPointSlop, ctx);
+                                    text, opts.sv_arcs, trk.kind == HGW::FType::ROI, hasOwn ? ownColour : faceColour, strand, customPointSlop, ctx);
                     }
                 }
 

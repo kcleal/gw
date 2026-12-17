@@ -1394,6 +1394,12 @@ namespace Manager {
         } catch (CloseException & mce) {
             glfwSetWindowShouldClose(window, GLFW_TRUE);
         }
+        // Escape puts the Tools selector down
+        if (key == GLFW_KEY_ESCAPE && action == GLFW_PRESS && plotPick != PlotPick::NONE) {
+            plotPick = PlotPick::NONE;
+            plotPickDragging = false;
+            return;
+        }
         // Cancel scale-bar drag on Escape
         if (key == GLFW_KEY_ESCAPE && action == GLFW_PRESS && scaleBarDragging) {
             scaleBarDragging = false;
@@ -2290,6 +2296,22 @@ namespace Manager {
                 }
             }
             xW = lx;  // hit tests use the linear frame; xPos_fb stays in screen pixels for drags
+        }
+        // The Tools selector is armed: a press on the plot starts the pick, the release ends it
+        if (plotPick != PlotPick::NONE && mode == Manager::SINGLE && button == GLFW_MOUSE_BUTTON_LEFT &&
+                !regions.empty() && !captureText) {
+            if (action == GLFW_PRESS && plotPickAt(xW, yW)) {
+                plotPickDragging = true;
+                plotPickStartX = plotPickCurX = xW;
+                plotPickRegion = regionAt(xW);
+                xDrag = DRAG_UNSET; yDrag = DRAG_UNSET;
+                return;
+            }
+            if (action == GLFW_RELEASE && plotPickDragging) {
+                finishPlotPick(xW);
+                resetDragState();
+                return;
+            }
         }
         struct UndoScope {
             Undo::History* history;
@@ -3784,6 +3806,10 @@ namespace Manager {
         }
         xPosRaw_fb = xPos_fb;  // screen pixels: hover lookups below map across expanded-insertion gaps
         xPosIsMapped = false;
+        if (plotPickDragging) {  // marking a region: the view stays put under the selection
+            plotPickCurX = (float)xPos_fb;
+            return;
+        }
         // register popup toolbar
         if (captureText && !showUIOverlay && mode != SETTINGS && xPos_fb < (50 + fonts.overlayWidth * 20)) {
             int tip_lb = 0;
@@ -4227,6 +4253,12 @@ namespace Manager {
                 return;
             }
         }
+        // mouse_wheel = scroll: the wheel scrolls the reads of the pane under the pointer, and the
+        // page once those can go no further or away from the panes; ctrl + wheel zooms
+        if (mode == Manager::SINGLE && opts.wheel_scrolls && !ctrlPress && std::fabs(yoffset) > std::fabs(xoffset)) {
+            wheelScroll(yoffset);
+            return;
+        }
         if (mode == Manager::SINGLE) {
             if (std::fabs(yoffset) > std::fabs(xoffset) && 0.1 < std::fabs(yoffset)) {
                 if (yoffset < 0) {
@@ -4247,6 +4279,87 @@ namespace Manager {
             } else {
                 keyPress(opts.scroll_left, 0, GLFW_PRESS, 0);
             }
+        }
+    }
+
+    bool GwPlot::plotPickAt(float x, float y) const {
+        // Anywhere over the plot: the scale bar and reference rows, the alignments and the tracks
+        return x >= 0 && x < drawingWidth() && y > topMenuSpace && y < (float)fb_height - sliderSpace;
+    }
+
+    int GwPlot::basePosAt(int regionIdx, float x) const {
+        if (regionIdx < 0 || regionIdx >= (int)regions.size()) return 0;
+        const Utils::Region &rgn = regions[regionIdx];
+        // As the reads are laid out: a gap either side of the column
+        const float left = regionLeft(regionIdx) + gap;
+        const float width = std::fmax(1.0f, regionW(regionIdx) - gap - gap);
+        const double bp = rgn.start + (double)(x - left) / width * (double)(rgn.end - rgn.start);
+        return (int)std::clamp(bp, (double)rgn.start, (double)rgn.end);
+    }
+
+    void GwPlot::finishPlotPick(float x) {
+        const PlotPick kind = plotPick;
+        plotPickDragging = false;
+        plotPick = PlotPick::NONE;  // one pick per arming
+        if (plotPickRegion < 0 || plotPickRegion >= (int)regions.size()) return;
+        const Utils::Region &rgn = regions[plotPickRegion];
+        // Kept to the column the pick started in
+        const float left = regionLeft(plotPickRegion), right = left + regionW(plotPickRegion);
+        x = std::clamp(x, left, right);
+        std::string cmd;
+        if (kind == PlotPick::MARKER) {
+            cmd = "marker " + rgn.chrom + ":" + std::to_string(std::max(1, basePosAt(plotPickRegion, x)));
+        } else if (kind == PlotPick::ROI) {
+            int a = basePosAt(plotPickRegion, std::fmin(plotPickStartX, x));
+            int b = basePosAt(plotPickRegion, std::fmax(plotPickStartX, x));
+            if (std::fabs(x - plotPickStartX) < 3 * std::max(1.0f, monitorScale) || b <= a) return;  // a click: nothing marked
+            cmd = "roi " + rgn.chrom + ":" + std::to_string(std::max(1, a)) + "-" + std::to_string(b);
+            std::string name = plotPickName;
+            Utils::trim(name);
+            if (!name.empty()) cmd += " " + name;
+            if (plotPickColour != 0) {
+                char hex[16];
+                std::snprintf(hex, sizeof(hex), " #%06X%02X", (unsigned)(plotPickColour & 0xFFFFFF), (unsigned)(plotPickColour >> 24));
+                cmd += hex;
+            }
+        }
+        if (cmd.empty()) return;
+        if (remoteCommand) {
+            remoteCommand(cmd);
+        } else {
+            std::ostream& out = terminalOutput ? std::cout : outStr;
+            Commands::run_command_map(this, cmd, out);
+        }
+        redraw = true;
+    }
+
+    void GwPlot::wheelScroll(double yoffset) {
+        if (ImGui::GetCurrentContext() != nullptr && visibleBams() > 0 && opts.alignments && !opts.tlen_yscale) {
+            const ImVec2 m = ImGui::GetIO().MousePos;
+            const float s = std::max(1.0f, monitorScale);
+            const float x = m.x * s, y = m.y * s;
+            const int idx = x < drawingWidth() ? getCollectionIdx(x, y) : NO_REGIONS;
+            if (idx >= 0 && idx < (int)collections.size() && collections[idx].readH > 0) {
+                // Three rows a notch; a trackpad's small steps add up until they make a row
+                wheelRows += -yoffset * 3.0;
+                const int step = (int)wheelRows;
+                if (step == 0) return;
+                wheelRows -= step;
+                auto &cl = collections[idx];
+                // No further than the deepest pile, give or take, leaving the last rows in view
+                const int rows = std::max(cl.rowLimit(opts.ylim), 1);
+                const int deepest = cl.maxCoverage > 0 ? cl.maxCoverage + 4 : (int)cl.readQueue.size();
+                const int limit = std::max(cl.vScroll, std::max(0, deepest - rows / 2));
+                const int next = std::clamp(cl.vScroll + step, 0, limit);
+                if (next != cl.vScroll) {
+                    setCollectionVScroll((size_t)idx, next);
+                    return;
+                }
+                wheelRows = 0;  // at the top or foot of the reads: the page takes it
+            }
+        }
+        if (pageScrollEnabled() && pageExtra > 0 && std::fabs(yoffset) > 0.01) {
+            scrollPage((float)-yoffset * fonts.overlayHeight * 3.0f);
         }
     }
 

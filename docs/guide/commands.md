@@ -745,9 +745,13 @@ Remove one active filter, leaving other filters and the view in place.
 - ## roi
 
 Add a region of interest. If no arguments are added, the visible region will be added to the roi track.
+A name can follow the region, and last a colour as `#RRGGBB` or `#RRGGBBAA` (hex, with opacity last);
+without one the theme's region-of-interest colour is used.
 
     roi
     roi chr1:1-20000
+    roi chr1:1-20000 promoter #2E86DE
+    roi chr1:1-20000 deletion #E60A2DB4
 
 <br>
 

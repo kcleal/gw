@@ -4055,6 +4055,33 @@ namespace Manager {
             dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), IM_COL32(100, 150, 255, 200), 0.0f, 0, 1.5f);
         }
 
+        // The Tools selector: a band over the region being marked, or a line where a marker would go
+        if (plotPick != PlotPick::NONE && mode == Show::SINGLE && !regions.empty()) {
+            const float s = std::max(1.0f, monitorScale);
+            ImVec4 accent = ImGui::GetStyleColorVec4(ImGuiCol_ScrollbarGrabActive);
+            const ImU32 edge = ImGui::GetColorU32(accent);
+            accent.w *= 0.22f;
+            const ImU32 fill = ImGui::GetColorU32(accent);
+            const float y0 = topMenuSpace / s, y1 = ((float)fb_height - sliderSpace) / s;
+            ImDrawList* dl = ImGui::GetForegroundDrawList();
+            const ImVec2 m = ImGui::GetMousePos();
+            const bool overPlot = !ImGui::GetIO().WantCaptureMouse && plotPickAt(m.x * s, m.y * s);
+            if (plotPickDragging) {
+                const float l = regionLeft(plotPickRegion), r = l + regionW(plotPickRegion);
+                const float a = std::clamp(std::fmin(plotPickStartX, plotPickCurX), l, r) / s;
+                const float b = std::clamp(std::fmax(plotPickStartX, plotPickCurX), l, r) / s;
+                dl->AddRectFilled(ImVec2(a, y0), ImVec2(b, y1), fill);
+                dl->AddRect(ImVec2(a, y0), ImVec2(b, y1), edge, 0.0f, 0, 1.5f);
+            } else if (overPlot) {
+                dl->AddLine(ImVec2(m.x, y0), ImVec2(m.x, y1), edge, 1.5f);
+            }
+            if (overPlot || plotPickDragging) {
+                const char* hint = plotPick == PlotPick::ROI ? "Drag to mark a region of interest (Esc cancels)"
+                                                             : "Click to place a marker (Esc cancels)";
+                ImGui::SetTooltip("%s", hint);
+            }
+        }
+
         bool settings_open = (mode == Show::SETTINGS);
         bool redraw_before = redraw;
         std::string themeBefore = opts.theme_str;

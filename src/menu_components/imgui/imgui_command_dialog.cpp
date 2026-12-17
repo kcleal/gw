@@ -722,6 +722,7 @@ void drawImGuiCommandDialog(Manager::GwPlot* plot,
         static int mark_kind = 0;  // 0=marker, 1=roi
         static char mark_pos[256] = {};
         static char roi_name[128] = {};
+        static uint32_t roi_colour = 0;  // ARGB; 0 = the theme's region-of-interest colour
         static std::string mark_error;
 
         ImGui::RadioButton("Marker", &mark_kind, 0);
@@ -740,6 +741,44 @@ void drawImGuiCommandDialog(Manager::GwPlot* plot,
             ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 50.f);
             add_enter |= ImGui::InputTextWithHint("##roi_name", "name (optional)", roi_name, sizeof(roi_name),
                                                   ImGuiInputTextFlags_EnterReturnsTrue);
+            // Its colour, picked as theme colours are; the theme's until changed
+            const uint32_t shownColour = roi_colour != 0 ? roi_colour : (uint32_t)plot->opts.theme.fcRoi.getColor();
+            float rgba[] = {((shownColour >> 16) & 0xFF) / 255.f, ((shownColour >> 8) & 0xFF) / 255.f,
+                            (shownColour & 0xFF) / 255.f, (shownColour >> 24) / 255.f};
+            ImGui::SetNextItemWidth(std::min(240.f, ImGui::GetContentRegionAvail().x * 0.6f));
+            if (ImGui::ColorEdit4("Colour##roi_colour", rgba, ImGuiColorEditFlags_AlphaBar |
+                    ImGuiColorEditFlags_AlphaPreviewHalf | ImGuiColorEditFlags_Uint8)) {
+                auto byte = [](float v) { return (uint32_t)(std::clamp(v, 0.f, 1.f) * 255.f + 0.5f); };
+                roi_colour = (byte(rgba[3]) << 24) | (byte(rgba[0]) << 16) | (byte(rgba[1]) << 8) | byte(rgba[2]);
+                if (roi_colour == 0) roi_colour = 1u;
+            }
+            if (roi_colour != 0) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Theme colour##roi_colour_reset")) roi_colour = 0;
+            }
+        }
+        // The selector: pick the spot or drag out the region on the plot instead of typing it
+        {
+            using Pick = Manager::GwPlot::PlotPick;
+            const Pick want = mark_kind == 0 ? Pick::MARKER : Pick::ROI;
+            if (plot->plotPick != Pick::NONE && !plot->plotPickDragging && plot->plotPick != want)
+                plot->plotPick = want;  // the kind was switched while armed
+            const bool armed = plot->plotPick != Pick::NONE;
+            if (armed) {
+                ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+            }
+            const char* label = mark_kind == 0 ? "Select on plot##pick_marker" : "Drag on plot##pick_roi";
+            if (ImGui::Button(label)) {
+                plot->plotPick = armed ? Pick::NONE : want;
+                plot->plotPickDragging = false;
+            }
+            if (armed) ImGui::PopStyleColor(2);
+            plot->plotPickName = roi_name;
+            plot->plotPickColour = roi_colour;
+            ImGui::SameLine();
+            ImGui::TextDisabled(armed ? (mark_kind == 0 ? "click the plot (Esc cancels)" : "drag across the plot (Esc cancels)")
+                                      : (mark_kind == 0 ? "or click a spot on the plot" : "or drag across the plot"));
         }
         if ((add_clicked || add_enter) && !plot->regions.empty()) {
             mark_error.clear();
@@ -768,6 +807,11 @@ void drawImGuiCommandDialog(Manager::GwPlot* plot,
                     }
                 }
                 cmd = "roi " + pos + (name.empty() ? "" : " " + name);
+                if (roi_colour != 0) {
+                    char hex[16];
+                    std::snprintf(hex, sizeof(hex), " #%06X%02X", (unsigned)(roi_colour & 0xFFFFFF), (unsigned)(roi_colour >> 24));
+                    cmd += hex;
+                }
             }
             if (mark_error.empty()) {
                 execCommand(plot, cmd, redraw);
@@ -780,10 +824,10 @@ void drawImGuiCommandDialog(Manager::GwPlot* plot,
         }
 
         // Current markers and ROIs
-        struct MarkRow { bool roi; std::string chrom, name; int start, end; };
+        struct MarkRow { bool roi; std::string chrom, name; int start, end; uint32_t colour; };
         std::vector<MarkRow> rows;
         for (auto& m : plot->markers) {
-            rows.push_back({false, m.chrom, "", m.start, m.end});
+            rows.push_back({false, m.chrom, "", m.start, m.end, 0});
         }
         for (auto& t : plot->tracks) {
             if (t.kind != HGW::FType::ROI) continue;
@@ -791,7 +835,7 @@ void drawImGuiCommandDialog(Manager::GwPlot* plot,
                 for (size_t i = 0; i < kv.second.data.size(); ++i) {
                     std::string nm = kv.second.data[i].name;
                     Utils::trim(nm);
-                    rows.push_back({true, kv.first, nm, kv.second.starts[i], kv.second.ends[i]});
+                    rows.push_back({true, kv.first, nm, kv.second.starts[i], kv.second.ends[i], kv.second.data[i].colour});
                 }
             }
         }
@@ -811,6 +855,14 @@ void drawImGuiCommandDialog(Manager::GwPlot* plot,
                 ImGui::PushID(i);
                 ImGui::TableNextRow();
                 ImGui::TableSetColumnIndex(0);
+                if (r.roi) {  // a swatch of its colour
+                    const uint32_t c = r.colour != 0 ? r.colour : (uint32_t)plot->opts.theme.fcRoi.getColor();
+                    const float sz = ImGui::GetTextLineHeight();
+                    ImGui::ColorButton("##roi_swatch", ImVec4(((c >> 16) & 0xFF) / 255.f, ((c >> 8) & 0xFF) / 255.f,
+                                       (c & 0xFF) / 255.f, (c >> 24) / 255.f),
+                                       ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_AlphaPreviewHalf, ImVec2(sz, sz));
+                    ImGui::SameLine();
+                }
                 ImGui::TextUnformatted(r.roi ? "ROI" : "Marker");
                 ImGui::TableSetColumnIndex(1);
                 std::string loc = r.chrom + ":" + std::to_string(r.start);

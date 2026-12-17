@@ -79,6 +79,7 @@ namespace Utils {
         std::vector<int8_t> cdsPhase;
         std::string genotypes;  // per-sample GT of a VCF record, "0/1,./.,1|1"; empty when not kept
         std::string label;  // text drawn beside the feature when the track has label fields set; empty = use name
+        uint32_t colour{0};  // ARGB of a region of interest given its own colour; 0 = the track's colour
         std::string &displayName() { return label.empty() ? name : label; }
     };
 

@@ -139,8 +139,10 @@ namespace Undo {
         struct RoiRec {
             std::string chrom, name, line;
             int start, end;
+            uint32_t colour;
             bool operator==(const RoiRec& o) const {
-                return start == o.start && end == o.end && chrom == o.chrom && name == o.name && line == o.line;
+                return start == o.start && end == o.end && chrom == o.chrom && name == o.name && line == o.line &&
+                       colour == o.colour;
             }
         };
 
@@ -214,7 +216,7 @@ namespace Undo {
                 if (t.kind != HGW::FType::ROI) continue;
                 for (const auto& chrom : t.allBlocks)
                     for (const auto& b : chrom.second.data)
-                        s.rois.push_back({b.chrom, b.name, b.line, b.start, b.end});
+                        s.rois.push_back({b.chrom, b.name, b.line, b.start, b.end, b.colour});
             }
             s.view.mode = shownMode(p);
             s.view.pinned = p.tileViewPinned;
@@ -482,6 +484,7 @@ namespace Undo {
                 Utils::TrackBlock b;
                 b.chrom = r.chrom; b.name = r.name; b.line = r.line;
                 b.start = r.start; b.end = r.end;
+                b.colour = r.colour;
                 b.strand = 0;
                 it->allBlocks[r.chrom].add(b.start, b.end, b);
             }

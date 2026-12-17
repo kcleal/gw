@@ -22,6 +22,7 @@ enum OptionKind {
     String,
     ThemeOption,
     LinkOption,
+    WheelOption,
     Bool,
     Int,
     Float,
@@ -46,6 +47,8 @@ public:
             choices = Themes::baseThemeNames();
         else if (kind == LinkOption)
             choices = {"none", "sv", "all"};
+        else if (kind == WheelOption)
+            choices = {"zoom", "scroll"};
     }
 };
 
@@ -98,6 +101,9 @@ Option optionFromStr(std::string &name,
 
     if (name == "link")
         return Option(name, LinkOption, value, mt);
+
+    if (name == "mouse_wheel")
+        return Option(name, WheelOption, value, mt);
 
     if (name == "dimensions" || name == "number")
         return Option(name, IntByInt, value, mt);
@@ -233,6 +239,15 @@ void applyLinkOption(Option &new_opt, Themes::IniOptions &opts) {
     opts.link = new_opt.value;
 }
 
+void applyWheelOption(Option &new_opt, Themes::IniOptions &opts) {
+    if (new_opt.value != "zoom" && new_opt.value != "scroll") {
+        std::cerr << termcolor::red << "Error:" << termcolor::reset << " mouse_wheel must be one of (zoom, scroll)" << std::endl;
+        return;
+    }
+    opts.myIni[new_opt.table][new_opt.name] = new_opt.value;
+    opts.wheel_scrolls = new_opt.value == "scroll";
+}
+
 void applyIntByIntOption(Option &new_opt, Themes::IniOptions &opts) {
     try {
         Utils::Dims dims = Utils::parseDimensions(new_opt.value);
@@ -299,6 +314,7 @@ void processTextEntry(Themes::IniOptions &opts,
         case KeyboardKey:applyKeyboardKeyOption(opt, opts); break;
         case ThemeOption:applyThemeOption(opt, opts); break;
         case LinkOption: applyLinkOption(opt, opts); break;
+        case WheelOption: applyWheelOption(opt, opts); break;
         case IntByInt:   applyIntByIntOption(opt, opts); break;
         case Path:       applyPathOption(opt, opts); break;
         case String:     applyStringOption(opt, opts); break;

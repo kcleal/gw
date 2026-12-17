@@ -127,7 +127,7 @@ right of the window, where it shares the dock with the popups and the Variants t
 | **Filter** | Build and apply read filters |
 | **Find read** | Highlight reads by name |
 | **Introns** | Toggle the splice-junction track |
-| **Markers & ROI** | Add, visit and clear markers and regions of interest |
+| **Markers & ROI** | Add, visit and clear markers and regions of interest. Type a position, or press **Select on plot** and click the plot to place a marker, or **Drag on plot** and drag across it to mark a region of interest (`ESC` cancels). Pick a region of interest's **Colour** before adding it; **Theme colour** goes back to the theme's |
 | **Save** | Save a PNG, SVG or PDF image, the visible alignments (BAM/SAM), or the session |
 | **Sort** | Group reads (strand, haplotype, pair orientation and more) and sort by the base at a position |
 

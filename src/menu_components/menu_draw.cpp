@@ -336,6 +336,7 @@ void drawMenu(SkCanvas *canvas, Themes::IniOptions &opts, Themes::Fonts &fonts, 
         else if (opts.menu_level == "threads") { tip = "The number of threads to use for file readings"; }
         else if (opts.menu_level == "pad") { tip = "The number of bases to pad a region by"; }
         else if (opts.menu_level == "scroll_speed") { tip = "The speed of scrolling, increase for faster speeds"; }
+        else if (opts.menu_level == "mouse_wheel") { tip = "What the mouse wheel does: zoom, or scroll the pane under the pointer [zoom, scroll]"; }
         else if (opts.menu_level == "read_y_gap") { tip = "The y-axis gap between rows of alignments"; }
         else if (opts.menu_level == "tabix_track_height") { tip = "The space taken up by tracks from tab separated files"; }
         else if (opts.menu_level == "soft_clip") { tip = "The distance in base-pairs when soft-clips become visible"; }
