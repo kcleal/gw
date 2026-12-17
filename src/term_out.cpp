@@ -47,6 +47,7 @@ namespace Term {
         out << termcolor::green << "count            expression?     " << termcolor::reset << "Count reads. See filter for example expressions'\n";
         out << termcolor::green << "cov              value?          " << termcolor::reset << "Change max coverage value. Use 'cov' to toggle coverage\n";
         out << termcolor::green << "dock             on/off?         " << termcolor::reset << "Dock Tools, Variants, Circos and info popups on the right,\n                                 or float them\n";
+        out << termcolor::green << "pangenome        on/off/file?    " << termcolor::reset << "Pangenome graph bubbles over the region in view e.g. 'pangenome',\n                                 'pangenome hap HG00438#1'\n";
         out << termcolor::green << "edges                            " << termcolor::reset << "Toggle edges\n";
         out << termcolor::green << "expand-tracks                    " << termcolor::reset << "Toggle showing expanded tracks\n";
         out << termcolor::green << "filter           expression      " << termcolor::reset << "Examples 'filter mapq > 0', 'filter soft-clips >= 30'\n                                 'filter sa at chr1:1-20000'\n";
@@ -521,6 +522,19 @@ namespace Term {
                    "    Examples:\n"
                    "        dock\n"
                    "        dock on\n\n";
+        } else if (s == "pangenome") {
+            out << "    Open or close the Pangenome window: the bubbles of a pangenome graph over the region\n"
+                   "    in view, drawn off the linear reference. Read from a deconstructed pangenome VCF (vg\n"
+                   "    deconstruct, bgzipped with a .tbi); by default the HPRC minigraph-cactus graph on the\n"
+                   "    open genome (GRCh38 or CHM13) is streamed.\n"
+                   "    Examples:\n"
+                   "        pangenome                    # toggle\n"
+                   "        pangenome on|off\n"
+                   "        pangenome graph.vcf.gz       # use this file or URL; 'pangenome default' goes back\n"
+                   "        pangenome hap HG00438#1      # draw this haplotype's path; 'pangenome hap none'\n"
+                   "        pangenome support on|off     # count the loaded reads on each bubble's alleles and\n"
+                   "                                     # draw the alleles they support\n"
+                   "        pangenome alleles 4          # alternative alleles drawn per bubble\n\n";
         } else if (s == "circos") {
             out << "    Open or close the Circos plot of the current variant file.\n"
                    "        It docks under the Variants table and follows the table's filters.\n"

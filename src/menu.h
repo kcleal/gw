@@ -41,6 +41,7 @@
 #include "include/core/SkSurface.h"
 
 #include "menu_components/imgui/imgui_circos.h"  // drawImGuiCircos, visitVariantRow
+#include "menu_components/imgui/imgui_pangenome.h"  // drawImGuiPangenome
 
 
 namespace Manager { class GwPlot; }  // forward declaration
@@ -65,11 +66,11 @@ namespace Menu {
                                                             "grid", "font-size", "find", "filter", "expand-tracks", "edges", "cov",  "count", "alignments", "add", "min-junction-reads", "strand"};
 
     // Every command offered by the command bar, in the order listed
-    constexpr std::array<const char*, 76> commandList = {
+    constexpr std::array<const char*, 77> commandList = {
         "add", "alignments", "bam-fit", "bam-height", "centre-line", "circos", "clear-markers", "clear-roi", "colour", "colour-by", "count", "cov", "dock", "edges", "expand-ins", "expand-tracks", "filter",
         "find", "font-size", "goto", "grid", "header", "help", "hide", "ideogram", "indel-length", "indels", "introns",
         "labels", "line", "link", "load", "log2-cov", "marker", "mate", "mate add", "max-view", "min-junction-reads", "mismatches",
-        "mods", "move-bam", "move-track", "name", "online", "quit", "redo", "refresh", "region-width", "remove", "remove-filter", "remove-marker",
+        "mods", "move-bam", "move-track", "name", "online", "pangenome", "quit", "redo", "refresh", "region-width", "remove", "remove-filter", "remove-marker",
         "remove-roi", "roi", "sam", "save", "settings", "snapshot", "soft-clips", "sort", "strand", "sync-regions", "tab-track-height", "tags",
         "theme", "tiles", "tlen-y", "track-height", "translate", "translate_code", "translate_frame", "translate_strand",
         "undo", "unhide", "var", "view-command", "ylim"};

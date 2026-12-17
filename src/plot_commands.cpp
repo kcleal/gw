@@ -32,6 +32,7 @@
 #include "parser.h"
 #include "plot_manager.h"
 #include "menu_components/imgui/imgui_circos.h"
+#include "menu_components/imgui/imgui_pangenome.h"
 #include "term_out.h"
 #include "themes.h"
 
@@ -3012,6 +3013,54 @@ namespace Commands {
     }
 
     // max-view [size | off]: beyond this region length, show sampled coverage and no reads
+    // pangenome [on|off]; pangenome <vcf.gz | url> | default; pangenome hap <name> | none;
+    // pangenome support [on|off]: count the loaded reads on each bubble's alleles;
+    // pangenome alleles <n>
+    Err pangenome_command(Plot* p, const std::vector<std::string>& parts, std::ostream& out) {
+        auto& s = Menu::PangenomeView::state();
+        const std::string sub = parts.size() > 1 ? parts[1] : "";
+        if (sub.empty() || sub == "on" || sub == "off") {
+            p->pangenomeOpen = sub.empty() ? !p->pangenomeOpen : sub == "on";
+        } else if (sub == "hap") {
+            if (parts.size() < 3) {
+                out << termcolor::red << "Error:" << termcolor::reset << " expected a haplotype e.g. 'pangenome hap HG00438#1', or 'pangenome hap none'\n";
+                return Err::SILENT;
+            }
+            s.hap = -1;
+            s.hapWanted.clear();
+            if (parts[2] != "none") {
+                s.hapWanted = parts[2];
+                if (s.source && !s.job) {
+                    for (size_t h = 0; h < s.source->haplotypes.size(); ++h)
+                        if (s.source->haplotypes[h] == parts[2] || s.source->haplotypes[h] == parts[2] + "#1") { s.hap = (int)h; s.hapWanted.clear(); break; }
+                }
+            }
+            p->pangenomeOpen = true;
+        } else if (sub == "support") {
+            const std::string v = parts.size() > 2 ? parts[2] : "";
+            if (!v.empty() && v != "on" && v != "off") {
+                out << termcolor::red << "Error:" << termcolor::reset << " expected 'pangenome support on' or 'off'\n";
+                return Err::SILENT;
+            }
+            s.showSupport = v.empty() ? !s.showSupport : v == "on";
+            p->pangenomeOpen = true;
+        } else if (sub == "alleles") {
+            try {
+                s.maxAlleles = std::clamp(std::stoi(parts.at(2)), 1, 12);
+            } catch (...) {
+                out << termcolor::red << "Error:" << termcolor::reset << " expected a number e.g. 'pangenome alleles 4'\n";
+                return Err::SILENT;
+            }
+            p->pangenomeOpen = true;
+        } else {
+            s.requested = sub == "default" ? "" : sub;
+            Menu::PangenomeView::reset();
+            p->pangenomeOpen = true;
+        }
+        p->redraw = true;
+        return Err::NONE;
+    }
+
     // circos [on|off]; circos chroms chr1,chr2 | all | main | autosomes | variants | default;
     // dock [on|off]: docks or floats Tools, Variants, Circos and the info popups, as the
     // 'dock_windows' setting does, for this session only
@@ -3684,6 +3733,7 @@ namespace Commands {
                 {"center-line", PARAMS { return set_centre_line(p, parts, out); }},
                 {"max-view", PARAMS { return set_max_view(p, parts, out); }},
                 {"circos",   PARAMS { return circos_command(p, parts, out); }},
+                {"pangenome", PARAMS { return pangenome_command(p, parts, out); }},
                 {"dock",     PARAMS { return dock_command(p, parts, out); }},
                 {"track-labels", PARAMS { return set_track_labels(p, parts, out); }},
                 {"track-scroll", PARAMS { return set_track_scroll(p, parts, out); }},

@@ -135,6 +135,8 @@ namespace Manager {
         bool circosOpen{false};
         bool circosDocked{true};
         bool circosCollapsed{false};
+        // Pangenome window: graph bubbles over the region in view (imgui_pangenome.cpp)
+        bool pangenomeOpen{false};
         int lastDrawingWidth{0};
         std::string cachedTileLayout;
         // Info popups (Read info, coverage, Track info, Sequence, Amino acids). Docked, each kind
