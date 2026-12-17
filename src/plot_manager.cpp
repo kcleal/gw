@@ -4855,7 +4855,7 @@ namespace Manager {
             for (const auto& command: extra_commands) {
                 plot.inputText = command;
                 plot.commandProcessed();
-                if (plot.regions.front().sortOption != 0) {
+                if (std::any_of(plot.regions.begin(), plot.regions.end(), [](const Utils::Region& r) { return r.sortOption != 0; })) {
                     stream_reads = false;
                 }
             }

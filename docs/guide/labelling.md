@@ -129,7 +129,7 @@ colours. A legend in the corner gives the number of each kind.
 | To... | Do this |
 |-------|---------|
 | See a variant's ID, type, position and length | Hover over its mark or chord |
-| Visit a variant | Click its mark or chord. GW shows it as a row click in the Variant list does, and selects its row |
+| Visit a variant | Click its mark or chord. GW opens it in the alignment view, whatever the tile grid, and selects its row |
 | Zoom | Scroll the mouse wheel over the plot, which zooms about the pointer |
 | Pan | Drag the plot |
 | Return to the whole circle | **Reset view** |

@@ -820,7 +820,7 @@ int main(int argc, char *argv[]) try {
                                                     for (const auto& command: options.extra_commands) {
                                                         plt->inputText = command;
                                                         plt->commandProcessed();
-                                                        if (plt->regions.front().sortOption != 0) {
+                                                        if (std::any_of(plt->regions.begin(), plt->regions.end(), [](const Utils::Region& r) { return r.sortOption != 0; })) {
                                                             stream_reads = false;
                                                         }
                                                     }

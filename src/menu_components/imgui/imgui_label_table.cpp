@@ -1094,7 +1094,11 @@ void visitVariantRow(Manager::GwPlot* plot, int index) {
         plot->variantFileSelection = 0;
     auto& vt = plot->variantTracks[plot->variantFileSelection];
     if (index < 0 || index >= (int)vt.multiLabels.size()) return;
-    if (!showVariantRow(plot, vt, index)) return;
+    // Always the alignment view, never the tile view, whatever the tile grid (Circos clicks)
+    plot->tileViewPinned = false;
+    if (!plot->openVariantInAlignmentView(index)) return;
+    plot->redraw = true;
+    plot->processed = false;
     pendingRowTrack = vt.fileName.empty() ? vt.path : vt.fileName;
     pendingRow = index;
 }

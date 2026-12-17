@@ -696,6 +696,54 @@ static void testAlignmentJump() {
     assert(plot.collections[0].vScroll==1);
 }
 
+static void testSortAllRegions() {
+    // A sort reaches every region shown side by side and every BAM pane, not only the
+    // selected region; re-stacking rows keeps each region's own sort
+    Themes::IniOptions options;options.threads=1;
+    std::vector<std::string> paths{"test/test.bam","test/test.bam"},tracks;
+    std::vector<Utils::Region> regions{Utils::Region("chr1",21000,23000),Utils::Region("chr1",57000,59000)};
+    Manager::GwPlot plot("test/test.fa",paths,options,regions,tracks);
+    plot.terminalOutput=false;plot.setImageSize(1200,700);plot.makeRasterSurface();
+    plot.regionSelection=0;plot.processed=false;plot.drawScreen();
+    // Grouped by strand: no row holds reads of both strands
+    auto byStrand=[&](const Segs::ReadCollection& cl){
+        std::map<int,int> rows;int shown=0;
+        for(const auto&a:cl.readQueue){
+            if(a.y<0) continue;
+            ++shown;
+            const int s=(a.delegate->core.flag&BAM_FREVERSE)?2:1;
+            rows[a.y]|=s;
+            if(rows[a.y]==3) return false;
+        }
+        return shown>50;
+    };
+    auto run=[&](const std::string& c){plot.inputText=c;plot.commandProcessed();plot.processed=false;plot.drawScreen();};
+    assert(plot.collections.size()==4);
+    for(const auto&cl:plot.collections) assert(!byStrand(cl));
+    run("sort strand");
+    for(const auto&r:plot.regions) assert(r.sortOption==Utils::SortType::STRAND);
+    for(const auto&cl:plot.collections) assert(byStrand(cl));
+    // A position sorts only the regions holding it, keeping their grouping
+    run("sort 58000");
+    assert(plot.regions[0].sortOption==Utils::SortType::STRAND);
+    assert(plot.regions[1].sortOption==Utils::SortType::STRAND_AND_POS && plot.regions[1].sortPos==58000);
+    for(const auto&cl:plot.collections) assert(byStrand(cl));
+    run("sort hap");
+    for(const auto&r:plot.regions) assert(r.sortOption==Utils::SortType::HP);
+    // Re-stacking rows uses each collection's own region sort, whichever region is selected
+    plot.regions[0].sortOption=Utils::SortType::NONE;plot.regions[1].sortOption=Utils::SortType::STRAND;
+    plot.processed=false;plot.drawScreen();
+    for(int sel:{0,1}){
+        plot.regionSelection=sel;
+        plot.setVScroll(1);plot.drawScreen();
+        plot.restackAlignments();plot.drawScreen();
+        for(const auto&cl:plot.collections) assert(byStrand(cl)==(cl.regionIdx==1));
+        plot.setVScroll(0);plot.drawScreen();
+    }
+    run("sort");
+    for(const auto&r:plot.regions) assert(r.sortOption==Utils::SortType::NONE);
+}
+
 static void testTranslationFrames() {
     Themes::IniOptions options;options.threads=1;
     std::vector<std::string> paths{"test/test.bam"},tracks;
@@ -1155,7 +1203,8 @@ static void testCircosPlot() {
     assert(circos.hovered == bnd);
     click(p);
     frame();
-    assert(plot.mode == Manager::Show::TILED);
+    // A click opens the alignment view, even with a 2 x 2 tile grid; the tile page keeps in step
+    assert(plot.mode == Manager::Show::SINGLE && plot.liveVariantIndex == 1);
     assert(plot.variantTracks[0].blockStart + plot.mouseOverTileIndex == 1);
     assert(circos.selected == bnd);
     // A mark on the SNV ring (record 3, on the second page of 2 x 2 tiles)
@@ -1164,13 +1213,17 @@ static void testCircosPlot() {
     click(p);
     frame();
     assert(plot.variantTracks[0].blockStart == 0 && plot.mouseOverTileIndex == 3);
+    assert(plot.mode == Manager::Show::SINGLE && plot.liveVariantIndex == 3);
     assert(plot.variantTracks[0].multiLabels.size() >= 4 && plot.variantTracks[0].multiLabels[3].variantId == "snp1");
-    // A chord inside one chromosome (the deletion)
+    // A chord inside one chromosome (the deletion), with the tile view asked for by name: still
+    // the alignment view
     const int del = indexOf("del1");
     assert(del >= 0 && Menu::Circos::variantPoint(del, p));
+    plot.tileViewPinned = true;
     click(p);
     frame();
     assert(plot.variantTracks[0].blockStart + plot.mouseOverTileIndex == 0 && circos.selected == del);
+    assert(plot.mode == Manager::Show::SINGLE && plot.liveVariantIndex == 0 && !plot.tileViewPinned);
 
     // Wheel zooms about the pointer, dragging pans
     const ImVec2 mid((circos.canvasMin.x + circos.canvasMax.x) * 0.5f, (circos.canvasMin.y + circos.canvasMax.y) * 0.5f);
@@ -1458,6 +1511,7 @@ int main() {
     testInversionPairLabels();
     testLinkedPanKeepsRows();
     testAlignmentJump();
+    testSortAllRegions();
     testTranslationFrames();
     testHiddenMismatchPrefix();
     testLeftClipDrawingPastRightEdge();

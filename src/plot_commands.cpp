@@ -3443,17 +3443,33 @@ namespace Commands {
             if (p->regions.empty() || p->regionSelection < 0 || p->regionSelection >= (int)p->regions.size()) {
                 return Err::SILENT;
             }
-            Utils::Region& rgn = p->regions[p->regionSelection];
+            // A grouping applies to every region shown. A position applies to the regions
+            // that hold it, on the selected region's chromosome; if none holds it, to the
+            // selected region, which keeps it for when the view moves over the position.
+            const std::string chrom = p->regions[p->regionSelection].chrom;
+            std::vector<bool> atPos(p->regions.size(), false);
             if (pos != -1) {
-                rgn.sortPos = pos;
-                rgn.refBaseAtPos = '\0';
-                rgn.setRefBaseAtPos();
+                bool any = false;
+                for (size_t i = 0; i < p->regions.size(); ++i) {
+                    const Utils::Region& r = p->regions[i];
+                    atPos[i] = r.chrom == chrom && pos >= r.start && pos <= r.end;
+                    any = any || atPos[i];
+                }
+                if (!any) {
+                    atPos[p->regionSelection] = true;
+                }
             }
-            if (group == Utils::SortType::NONE) {
-                // Position only: keep the current grouping
-                rgn.sortOption = Utils::sortWithPos(rgn.sortOption);
-            } else {
-                rgn.sortOption = (pos == -1) ? group : Utils::sortWithPos(group);
+            for (size_t i = 0; i < p->regions.size(); ++i) {
+                Utils::Region& rgn = p->regions[i];
+                if (atPos[i]) {
+                    rgn.sortPos = pos;
+                    rgn.refBaseAtPos = '\0';
+                    rgn.setRefBaseAtPos();
+                    // Position only keeps the region's current grouping
+                    rgn.sortOption = Utils::sortWithPos(group == Utils::SortType::NONE ? Utils::sortGroup(rgn.sortOption) : group);
+                } else if (group != Utils::SortType::NONE) {
+                    rgn.sortOption = group;
+                }
             }
         }
         p->redraw = true;

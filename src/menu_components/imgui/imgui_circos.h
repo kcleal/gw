@@ -22,7 +22,7 @@ namespace Menu {
 
     // Shows variant `index` of the current variant file as clicking its row in the Variants
     // table does, and selects that row
-    void visitVariantRow(Manager::GwPlot* plot, int index);
+    void visitVariantRow(Manager::GwPlot* plot, int index);  // opens it in the alignment view
 
     // Rows of a variant file's labels that pass the Variants table's filters (the text filter and
     // the Expr filter, Label clauses included), as the table last worked them out

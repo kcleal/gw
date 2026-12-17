@@ -28,11 +28,13 @@ static std::string trackManagerLabel(const HGW::GwTrack& trk);  // imgui_track_m
 // Per-button icon stroke thickness scales with monitorScale / DisplayFramebufferScale
 // so that on Linux HiDPI (where ImGui's framebuffer scale is 1 but content scale is >1)
 // strokes don't render as 1-pixel hairlines inside oversized buttons.
-// Menu button sizes are framebuffer pixels used as ImGui (CSS) pixels, so they grow
-// with the device pixel ratio. Stop at the 2x Retina size so 3x phone screens keep
-// the buttons inside the menu bar.
+// Menu button sizes come in framebuffer pixels, while ImGui works in framebuffer / monitorScale
+// units. They were drawn as framebuffer pixels used as ImGui pixels, which is right on a 2x
+// screen, but at 1x (most Windows and Linux monitors) the icons came out at half that size
+// beside full-size ImGui text, and at 3x they spilled out of the menu bar. Keep the 2x look
+// at every scale: twice the framebuffer size, in ImGui units.
 static float menuButtonFit(float monitorScale) {
-    return monitorScale > 2.f ? 2.f / monitorScale : 1.f;
+    return monitorScale > 0.f ? 2.f / monitorScale : 1.f;
 }
 
 static float iconStrokeThickness(float monitorScale) {

@@ -135,7 +135,7 @@ namespace Manager {
             cl.levelsStart.clear();
             cl.levelsEnd.clear();
             cl.linked.clear();
-            Utils::SortType srt_option = regions[regionSelection].getSortOption();
+            Utils::SortType srt_option = regions[cl.regionIdx].getSortOption();
             for (auto &itm: cl.readQueue) { itm.y = -1; }
             int maxY = Segs::findY(cl, cl.readQueue, opts.link_op, opts, false, srt_option);
             samMaxY = (maxY > samMaxY || opts.tlen_yscale) ? maxY : samMaxY;
@@ -3413,7 +3413,7 @@ namespace Manager {
             cl.levelsStart.clear();
             cl.levelsEnd.clear();
             cl.linked.clear();
-            Utils::SortType srt_option = regions[regionSelection].getSortOption();
+            Utils::SortType srt_option = regions[cl.regionIdx].getSortOption();
             for (auto &itm: cl.readQueue) { itm.y = -1; }
             int maxY = Segs::findY(cl, cl.readQueue, opts.link_op, opts, false, srt_option);
             samMaxY = (maxY > samMaxY || opts.tlen_yscale) ? maxY : samMaxY;
@@ -4000,7 +4000,7 @@ namespace Manager {
                             cl.levelsStart.clear();
                             cl.levelsEnd.clear();
                             cl.linked.clear();
-                            Utils::SortType srt_option = regions[regionSelection].getSortOption();
+                            Utils::SortType srt_option = regions[cl.regionIdx].getSortOption();
                             for (auto &itm: cl.readQueue) { itm.y = -1; }
                             int maxY = Segs::findY(cl, cl.readQueue, opts.link_op, opts, false, srt_option);
                             samMaxY = (maxY > samMaxY || opts.tlen_yscale) ? maxY : samMaxY;
