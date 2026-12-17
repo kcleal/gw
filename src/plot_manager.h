@@ -172,11 +172,54 @@ namespace Manager {
                     (circosOpen && circosDocked && !variantTracks.empty()) ||
                     dockedPopupsOpen());
         }
-        int drawingWidth() const {
-            if (!rightDockOpen())
-                return fb_width;
-            return std::max(1, fb_width - (int)(std::min(labelTableWidth * monitorScale, fb_width * 0.5f)));
+        // Framebuffer width of the right-hand dock, 0 when nothing is docked
+        int dockWidth() const {
+            return rightDockOpen() ? (int)(std::min(labelTableWidth * monitorScale, fb_width * 0.5f)) : 0;
         }
+        int drawingWidth() const {
+            // The page scroll bar sits between the plot and the dock
+            return std::max(1, fb_width - (int)pageScrollBarWidth() - dockWidth());
+        }
+        // Page scrolling. In the interactive single view, when the alignment panes and tracks need
+        // more height than the window has (each pane keeps at least MIN_PANE_PX), the part between
+        // the reference rows and the chromosome slider scrolls; the rows above and below stay put,
+        // and a scroll bar appears at the right of the plot.
+        // The layout (panes, collections, tracksTop) is in window pixels with the scroll applied,
+        // so drawing and every hit test need no conversion. Headless drawing never scrolls.
+        float pageScroll{0};  // framebuffer pixels scrolled down, 0..pageExtra
+        float pageExtra{0};   // framebuffer pixels of the page below the window; 0 when it all fits
+        // Framebuffer pixels added to the page by dragging its bottom line down: what is above the
+        // line grows, what is below keeps its height, and the page runs on below the window
+        float pageGrow{0};
+        bool isBottomLine(int trackBoundary, int paneDivider) const;  // the lowest line of the page
+        // Moves the bottom line to y by growing or shrinking pageGrow; false when it does not apply
+        // resizeAbove grows (or shrinks) what is above the line and returns the change it made
+        bool growPageAt(float lineY, float y, const std::function<float(float)> &resizeAbove);
+        static constexpr float MIN_PANE_PX = 160.0f;      // per alignment pane (x monitorScale)
+        static constexpr float PAGE_SCROLLBAR_PX = 14.0f;  // width kept for the page scroll bar (x monitorScale)
+        bool pageScrollEnabled() const {
+            return showUIOverlay && !drawToBackWindow && !remoteCommand && mode != Show::TILED;
+        }
+        // The page scroll bar takes a strip at the right only while the page is taller than the window
+        float pageScrollBarWidth() const {
+            return (pageScrollEnabled() && pageExtra > 0) ? PAGE_SCROLLBAR_PX * std::max(1.0f, monitorScale) : 0.0f;
+        }
+        float pageViewTop() const { return refSpace; }                     // top of the scrolling part
+        float pageViewBottom() const { return (float)fb_height - sliderSpace; }  // its bottom
+        void setPageScroll(float y);  // clamps, then redraws if it moved
+        void clipToPage(SkCanvas *canvas) const;  // clip to the scrolling part, when the page scrolls
+        // The reads and coverage of a page taller than the window are drawn on pageSurface, page
+        // tall, in page pixels (window y + pageScroll). It keeps them between frames like the
+        // cached frame does, so a scroll step copies other rows of it rather than redrawing.
+        sk_sp<SkSurface> pageSurface;
+        bool pageSurfaceValid{false};  // false: pageSurface holds nothing usable
+        bool pageFitsInMemory() const;
+        bool usePageCanvas();                       // whether this frame draws on pageSurface; sizes it
+        void copyPageToWindow(SkCanvas *canvas);    // the page rows in view onto the window raster
+        // Collections out of view in the frame being drawn, with the draw flags they had
+        struct PageDeferred { size_t index; bool coverage, reads; };
+        std::vector<PageDeferred> pageDeferred;
+        void scrollPage(float dy) { setPageScroll(pageScroll + dy); }
         bool terminalOutput;  // recoverable runtime errors and output sent to terminal or outStr
         bool debug_gw{false};    // general debug information
         bool showUIOverlay{false};  // set to true when startUI loop is entered, reserves top menu space
@@ -310,6 +353,7 @@ namespace Manager {
         size_t cachedNTracks{SIZE_MAX};
         double cachedTabTrackHeight{-1.0};
         float  cachedMonitorScale{-1.0f};
+        bool   cachedPageScroll{false};
 
         Drawing::drawContext ctx;
 

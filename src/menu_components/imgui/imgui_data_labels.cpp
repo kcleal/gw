@@ -151,6 +151,11 @@ void drawImGuiDataLabels(Manager::GwPlot* plot,
 
     int labelIdx = 0;
     std::string pending;  // run after all label windows are drawn
+    // A label (framebuffer y and height) is only offered while it is inside the scrolling part
+    // of the view, so it never sits over the reference rows or the slider
+    auto inPageView = [&](float y, float h) {
+        return !plot->pageScrollEnabled() || (y >= plot->pageViewTop() - 1 && y + h <= plot->pageViewBottom() + 1);
+    };
 
     // ---------------------------------------------------------------------
     // BAM labels (only regionIdx == 0 collections)
@@ -192,6 +197,10 @@ void drawImGuiDataLabels(Manager::GwPlot* plot,
         float sy = ly / ms;
         float sw = lw / ms;
         float sh = lh / ms;
+        if (!inPageView(ly, lh)) {  // scrolled under the reference rows or the slider
+            labelIdx++;
+            continue;
+        }
 
         // Fit (autoscale) or scroll the reads; not offered for the insert-size layout
         const int fitRows = plot->opts.alignments && !plot->opts.tlen_yscale ? (plot->bamFit(cl.bamIdx) ? 0 : 1) : -1;
@@ -297,8 +306,7 @@ void drawImGuiDataLabels(Manager::GwPlot* plot,
     // ---------------------------------------------------------------------
 
     int nbams = static_cast<int>(plot->bams.size());
-    float trackY =
-        plot->fb_height - plot->totalTabixY - plot->sliderSpace;
+    float trackY = plot->tracksTop();  // where drawTracks() starts the panel, on a page that scrolls too
     float padY = gap;
 
     for (size_t ti = 0; ti < plot->tracks.size(); ++ti) {
@@ -318,6 +326,7 @@ void drawImGuiDataLabels(Manager::GwPlot* plot,
         float sy = ly / ms;
         float sw = lw / ms;
         float sh = lh / ms;
+        const bool nameShown = inPageView(ly, lh);  // false: scrolled out of view
 
         const int pills = trk.drawsRows() ? 3 : 2;
         auto trackButtons = [&](ImVec2 pos) {
@@ -331,14 +340,16 @@ void drawImGuiDataLabels(Manager::GwPlot* plot,
 
         char winLabel[64];
         if (!labels) {
-            if (overLabelOrButtons(sx, sy, std::max(0.0f, sw - pills * (2.0f + sh)), sh, pills)) trackButtons(ImVec2(sx, sy));
+            if (nameShown && overLabelOrButtons(sx, sy, std::max(0.0f, sw - pills * (2.0f + sh)), sh, pills)) trackButtons(ImVec2(sx, sy));
             trackY += trk.px_height;
             continue;
         }
         std::snprintf(winLabel, sizeof(winLabel),
                       "##datalabel_trk%zu", ti);
 
-        if (editingIndex == thisIdx) {
+        if (!nameShown) {
+            if (editingIndex == thisIdx) editingIndex = -1;  // its box has scrolled away
+        } else if (editingIndex == thisIdx) {
             // ── Editing mode ─────────────────────────────────────────
             ImGui::SetNextWindowPos(ImVec2(sx, sy), ImGuiCond_Always);
             ImGui::SetNextWindowSize(
@@ -424,6 +435,7 @@ void drawImGuiDataLabels(Manager::GwPlot* plot,
                 const std::string label = trk.genotypeLabel((size_t)sample);
                 const float gx = (gap + ms) / ms;
                 const float gy = (gtTop + ((float)sample + 0.5f) * gtBand - gtLabelH * 0.5f) / ms;
+                if (!inPageView(gy * ms, gtLabelH)) continue;  // scrolled out of view
                 const float gw = (plot->fonts.measureTextWidth(label) + 16 * ms) / ms;
                 const float gh = gtLabelH / ms;
                 std::snprintf(winLabel, sizeof(winLabel), "##datalabel_gt%zu_%d", ti, sample);

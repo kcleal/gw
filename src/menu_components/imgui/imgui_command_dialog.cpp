@@ -220,7 +220,7 @@ static DockSlotRect dockSlot(const Manager::GwPlot* plot, int id) {
     present[DockCircos] = plot->circosOpen && plot->circosDocked && !plot->variantTracks.empty();
     collapsed[DockCircos] = plot->circosCollapsed;
     want[DockCircos] = Menu::Circos::state().dockWant > 0 ? Menu::Circos::state().dockWant
-                     : (plot->fb_width - plot->drawingWidth()) / std::max(plot->monitorScale, 0.01f) + titleH * 2.5f;
+                     : (float)plot->dockWidth() / std::max(plot->monitorScale, 0.01f) + titleH * 2.5f;
     for (int k = 0; k < Manager::GwPlot::PopupKindCount; ++k) {
         const int s = DockRead + k;
         present[s] = plot->popupDocked[k] && plot->hasPopups(k);
@@ -348,7 +348,7 @@ void drawImGuiCommandDialog(Manager::GwPlot* plot,
     float botOff = plot->sliderSpace / plot->monitorScale;
     static bool wasDocked = false;
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoFocusOnAppearing;
-    float dockW = (plot->fb_width - plot->drawingWidth()) / plot->monitorScale;
+    float dockW = (float)plot->dockWidth() / plot->monitorScale;
     if (plot->toolsDocked && dockW > 0) {
         const DockSlotRect slot = dockSlot(plot, DockTools);
         ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - dockW, slot.y), ImGuiCond_Always);

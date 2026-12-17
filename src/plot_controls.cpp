@@ -1423,6 +1423,13 @@ namespace Manager {
         }
         // Navigation key events are handled below
         if (mode == Show::SINGLE) {
+            // Shift + Page Up / Page Down scroll the page (alone, they scroll the reads)
+            if ((action == GLFW_PRESS || action == GLFW_REPEAT) && pageScrollEnabled() &&
+                    (shiftPress || (mods & GLFW_MOD_SHIFT)) && (key == GLFW_KEY_PAGE_UP || key == GLFW_KEY_PAGE_DOWN)) {
+                const float step = 0.9f * (pageViewBottom() - pageViewTop());
+                scrollPage(key == GLFW_KEY_PAGE_DOWN ? step : -step);
+                return;
+            }
             if (regions.empty() || regionSelection < 0) {
                 return;
             }
@@ -1901,6 +1908,7 @@ namespace Manager {
     }
 
     int GwPlot::paneAt(float y) const {
+        if (pageScrollEnabled() && (y <= pageViewTop() || y >= pageViewBottom())) return -1;  // scrolled under the fixed rows
         for (int i = 0; i < (int)panes.size(); ++i) {
             const float top = panes[i].readTop - panes[i].covH;
             if (y > top && y < top + panes[i].readH + panes[i].covH) return i;
@@ -1993,8 +2001,37 @@ namespace Manager {
         layoutChanged();
     }
 
+    bool GwPlot::isBottomLine(int trackBoundary, int paneDivider) const {
+        if (!pageScrollEnabled() || mode != Manager::SINGLE || visibleBams() == 0) return false;
+        int nVisible = 0, lastTrack = -1;
+        for (int i = 0; i < (int)tracks.size(); ++i) {
+            if (tracks[i].px_height > 0) { ++nVisible; lastTrack = i; }
+        }
+        if (paneDivider >= 1) return nVisible == 0 && paneDivider == (int)panes.size() - 1;
+        if (trackBoundary < 0 || nVisible == 0) return false;
+        // Boundary 0 is the top of the track panel: the lowest line when one track shows
+        return trackBoundary == 0 ? nVisible == 1 : trackBoundary == lastTrack;
+    }
+
+    bool GwPlot::growPageAt(float lineY, float y, const std::function<float(float)> &resizeAbove) {
+        const float limit = pageViewBottom() - 12 * std::max(1.0f, monitorScale);
+        float d = std::round(y - lineY);
+        // Past the foot of the view the page scrolls on under the pointer, a few pixels a move
+        if (y > limit) d = std::fmin(d, 6 * std::max(1.0f, monitorScale));
+        if (d < 0 && pageGrow <= 0) return false;  // nothing added to give back: resize as before
+        if (std::fabs(d) < 1) return true;
+        const float applied = resizeAbove(d > 0 ? d : std::fmax(d, -pageGrow));
+        if (std::fabs(applied) < 0.5f) return true;
+        pageGrow = std::fmax(0.0f, std::round(pageGrow + applied));
+        layoutChanged();
+        // Keep the line in view while it is dragged on below the window
+        if (lineY + applied > limit) setPageScroll(pageScroll + (lineY + applied - limit));
+        return true;
+    }
+
     int GwPlot::paneDividerAt(float x, float y) const {
         if (mode != Manager::SINGLE || panes.size() < 2 || x < 0 || x >= drawingWidth()) return -1;
+        if (pageScrollEnabled() && (y <= pageViewTop() || y >= pageViewBottom())) return -1;
         const float tol = 5 * monitorScale;
         for (int s = 1; s < (int)panes.size(); ++s) {
             // The line drawn below the reads of the pane above, the same distance either side
@@ -2018,6 +2055,28 @@ namespace Manager {
         const float hA = a.covH + a.readH, hB = b.covH + b.readH;
         const float pair = hA + hB;
         if (pair <= 0) return;
+        if (isBottomLine(-1, s)) {
+            // The lowest line: the pane above grows (or shrinks back) and the page with it, so
+            // the panes below keep their height
+            const float minA = std::fmax(MIN_ALIGN_PX * monitorScale, covY + 2 * (float)yScaling);
+            auto growAbove = [&](float grow) {
+                std::vector<float> heights;
+                for (const auto &p : panes) heights.push_back(p.covH + p.readH);
+                const float newA = std::fmax(minA, heights[s - 1] + grow);
+                const float applied = newA - heights[s - 1];
+                heights[s - 1] = newA;
+                for (int i = 0, slot = -1; i < (int)bams.size(); ++i) {  // weights in pixels: the shares are the heights
+                    if (bamHidden(i)) continue;
+                    ++slot;
+                    if (slot < (int)heights.size()) bam_height_weights[bam_paths[i]] = heights[slot];
+                }
+                return applied;
+            };
+            if (growPageAt(a.readTop + a.readH, y, growAbove)) {
+                lastPaneDividerPress = -1;
+                return;
+            }
+        }
         // Where the line sits relative to the pane's own height (the file-name row when coverage is off)
         const float offset = (a.readTop + a.readH) - a.top - hA;
         // Room for the coverage and a couple of rows, as panes keep their row height
@@ -2056,6 +2115,8 @@ namespace Manager {
         regionSelection = regionAt(x);
         if (y <= refSpace) {
             return REFERENCE_TRACK;
+        } else if (pageScrollEnabled() && y >= pageViewBottom()) {
+            return NO_REGIONS;  // the slider rows, over the page scrolled under them
         } else if (!tracks.empty() && y > tracksTop() && y < (fb_height - sliderSpace)) {
             float top_y = tracksTop();
             // Track index counts down from -3, to find the actual index
@@ -3778,6 +3839,7 @@ namespace Manager {
                 const bool panelTop = first;
                 first = false;
                 if (panelTop && visibleBams() == 0) continue;
+                if (pageScrollEnabled() && (trackBoundaries[i] < pageViewTop() || trackBoundaries[i] > pageViewBottom())) continue;
                 if (std::fabs(yPos_fb - trackBoundaries[i]) < 5 * monitorScale) {
                     if (wind) glfwSetCursor(wind, vCursor);
                     nearBoundary = true;
@@ -3821,6 +3883,30 @@ namespace Manager {
                 }
                 if (!tracks.empty()) {
                     if (nearBoundary || tabBorderPress) {
+                        if (isBottomLine(boundaryIndex, -1) && boundaryIndex < (int)trackBoundaries.size()) {
+                            // The lowest line: what is above it grows (or shrinks back) and the page
+                            // with it, running on below the window; the track below keeps its height
+                            tabBorderPress = true;
+                            const float windowAvail = (float)fb_height - refSpace - sliderSpace;
+                            auto growAbove = [&](float grow) {
+                                if (boundaryIndex == 0) return grow;  // the alignment panes take it
+                                int a = boundaryIndex - 1;
+                                while (a > 0 && tracks[a].px_height <= 0) --a;
+                                const float h0 = (float)tracks[a].px_height;
+                                const float h = std::fmax(MIN_TRACK_PX * monitorScale, h0 + grow);
+                                tracks[a].px_height = h;
+                                if (windowAvail > 0) tracks[a].height_fraction = std::fmax((double)h / windowAvail, 0.005);
+                                tracksLayoutDirty = true;
+                                return h - h0;
+                            };
+                            if (growPageAt(trackBoundaries[boundaryIndex], (float)yPos_fb, growAbove)) {
+                                for (auto &cl : collections) cl.resetDrawState();
+                                redraw = true;
+                                imageCache.clear();
+                                imageCacheQueue.clear();
+                                return;
+                            }
+                        }
                         if (yPos_fb > fb_height - sliderSpace + (10 * monitorScale)) {
                             return;
                         }
@@ -3833,7 +3919,8 @@ namespace Manager {
                             if (totalTabixY <= 0) {
                                 return;
                             }
-                            float desiredTotal = (float)fb_height - sliderSpace - yPos_fb;
+                            // The panel ends at the foot of the page (the window's, unless the page scrolls)
+                            float desiredTotal = tracksTop() + (float)totalTabixY - (float)yPos_fb;
                             float minTotal = MIN_TRACK_PX * monitorScale * (float)std::count_if(
                                 tracks.begin(), tracks.end(), [](const HGW::GwTrack &t) { return t.px_height > 0; });
                             float maxTotal = std::fmax(availableHeight - (MIN_ALIGN_PX * monitorScale), 0.0f);
@@ -4127,6 +4214,12 @@ namespace Manager {
 
 
     void GwPlot::scrollGesture(double xoffset, double yoffset) {
+        // Shift + wheel scrolls the page (macOS turns shift + wheel into a sideways scroll)
+        if (shiftPress && pageScrollEnabled() && pageExtra > 0) {
+            const double d = std::fabs(yoffset) >= std::fabs(xoffset) ? yoffset : xoffset;
+            if (std::fabs(d) > 0.01) scrollPage((float)-d * fonts.overlayHeight * 3.0f);
+            return;
+        }
         // Over a track whose rows scroll, the wheel scrolls them (ctrl + wheel still zooms)
         if (mode == Manager::SINGLE && !ctrlPress && std::fabs(yoffset) > std::fabs(xoffset) &&
                 ImGui::GetCurrentContext() != nullptr) {

@@ -47,7 +47,7 @@ struct PopupItem { int uid; std::string label; };
 
 // Width of the right-hand dock in ImGui coordinates
 static float popupDockWidth(const Manager::GwPlot* plot) {
-    return (plot->fb_width - plot->drawingWidth()) / plot->monitorScale;
+    return (float)plot->dockWidth() / plot->monitorScale;
 }
 
 // The popup a docked group shows: a newly opened one, else the one picked, else the newest

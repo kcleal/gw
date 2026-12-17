@@ -744,6 +744,82 @@ static void testSortAllRegions() {
     for(const auto&r:plot.regions) assert(r.sortOption==Utils::SortType::NONE);
 }
 
+static void testPageScroll() {
+    // In the interactive single view, panes that need more height than the window has make a
+    // page that scrolls between the reference rows and the slider; headless drawing never does
+    Themes::IniOptions options;options.threads=1;
+    std::vector<std::string> paths(6,"test/test.bam"),tracks;
+    std::vector<Utils::Region> regions{Utils::Region("chr1",21000,23000)};
+    Manager::GwPlot plot("test/test.fa",paths,options,regions,tracks);
+    plot.terminalOutput=false;plot.setImageSize(1000,700);plot.makeRasterSurface();
+    plot.processed=false;plot.drawScreen();
+    assert(plot.pageExtra==0 && plot.pageScroll==0 && plot.drawingWidth()==plot.fb_width);
+    plot.showUIOverlay=true;plot.layoutChanged();plot.processed=false;plot.drawScreen();
+    const float ms=std::max(1.f,plot.monitorScale);
+    assert(plot.drawingWidth()==plot.fb_width-(int)(Manager::GwPlot::PAGE_SCROLLBAR_PX*ms));
+    plot.mode=Manager::TILED;assert(plot.drawingWidth()==plot.fb_width && !plot.pageScrollEnabled());  // tiles never scroll
+    plot.mode=Manager::SINGLE;
+    assert(plot.pageExtra>0 && plot.panes.size()==6);
+    for(const auto&p:plot.panes) assert(p.covH+p.readH>=Manager::GwPlot::MIN_PANE_PX*ms-1);
+    // The page ends pageExtra below the window
+    assert(std::abs(plot.panes.back().readTop+plot.panes.back().readH-(plot.pageViewBottom()+plot.pageExtra))<1.f);
+    // Pixels of the fixed rows above and below the page, unscrolled
+    const size_t rowBytes=(size_t)plot.fb_width*4;
+    auto band=[&](float y0,float y1){
+        return std::vector<char>(plot.pixelMemory.begin()+(size_t)std::ceil(y0)*rowBytes,
+                                 plot.pixelMemory.begin()+(size_t)std::floor(y1)*rowBytes);};
+    const auto head=band(0,plot.pageViewTop()),foot=band(plot.pageViewBottom()+1,plot.fb_height);
+    // Scrolling moves the panes and their collections, clamped to the page
+    const float top2=plot.panes[2].top;
+    plot.setPageScroll(100);plot.drawScreen();
+    assert(plot.pageScroll==100 && std::abs(plot.panes[2].top-(top2-100))<1e-3);
+    for(const auto&cl:plot.collections) assert(std::abs(cl.paneTop-plot.panes[cl.slot].top)<1e-3);
+    plot.setPageScroll(1e9f);assert(plot.pageScroll==plot.pageExtra);
+    plot.setPageScroll(-5);assert(plot.pageScroll==0);
+    // At the foot of the page: the last pane shows; nothing hit under the fixed rows
+    plot.setPageScroll(plot.pageExtra);plot.drawScreen();
+    assert(plot.paneAt(plot.pageViewBottom()-5)==5 && plot.paneAt(plot.pageViewTop()-1)==-1);
+    // Reads scrolled under the reference rows and the slider are not drawn over them
+    assert(band(0,plot.pageViewTop())==head && band(plot.pageViewBottom()+1,plot.fb_height)==foot);
+    // The reads are kept on the page raster: scrolling in steps shows the same pixels as a fresh draw
+    assert(plot.pageSurface && plot.pageSurfaceValid);
+    plot.setPageScroll(0);plot.drawScreen();
+    for(int y=0;y<=(int)plot.pageExtra;y+=37){plot.setPageScroll((float)y);plot.drawScreen();}
+    plot.setPageScroll(plot.pageExtra-50);plot.drawScreen();
+    const std::vector<char> stepped=plot.pixelMemory;
+    plot.layoutChanged();plot.drawScreen();
+    assert(plot.pixelMemory==stepped);
+    // Shift + Page Down / Up scroll the page
+    plot.setPageScroll(0);plot.regionSelection=0;
+    plot.keyPress(GLFW_KEY_PAGE_DOWN,0,GLFW_PRESS,GLFW_MOD_SHIFT);assert(plot.pageScroll>0);
+    plot.keyPress(GLFW_KEY_PAGE_UP,0,GLFW_PRESS,GLFW_MOD_SHIFT);assert(plot.pageScroll==0);
+    // A taller window holds every pane: no page, and nothing scrolled
+    plot.setPageScroll(plot.pageExtra);
+    plot.setImageSize(1000,2200);plot.makeRasterSurface();plot.layoutChanged();plot.drawScreen();
+    assert(plot.pageExtra==0 && plot.pageScroll==0);
+    assert(plot.drawingWidth()==plot.fb_width && plot.pageScrollBarWidth()==0);  // and no scroll bar
+    {
+        // Dragging the page's lowest line down grows what is above it and runs the page on below
+        // the window (the track keeps its height); dragging it back up gives the height back
+        std::vector<std::string> one{"test/test.bam"},trk{"test/a.bed"};
+        Manager::GwPlot g("test/test.fa",one,options,regions,trk);
+        g.terminalOutput=false;g.resizeCanvas(1000,800);g.showUIOverlay=true;g.processed=false;g.drawScreen();
+        auto drag=[&](float y0,float y1){
+            g.pointerEvent("move",400,y0,0,0,0,0);g.pointerEvent("press",400,y0,GLFW_MOUSE_BUTTON_LEFT,0,0,0);
+            const int n=(int)std::fabs(y1-y0);
+            for(int k=1;k<=n;++k)g.pointerEvent("move",400,y0+(y1-y0)*k/n,0,0,0,0);
+            g.pointerEvent("release",400,y1,GLFW_MOUSE_BUTTON_LEFT,0,0,0);g.processed=true;g.drawScreen();};
+        assert(g.pageExtra==0 && g.pageScrollBarWidth()==0);
+        const float trackH=g.tracks[0].px_height,paneH=g.panes[0].covH+g.panes[0].readH;
+        float y=g.tracksTop();drag(y,y+120);
+        assert(g.pageGrow==120 && g.pageExtra==120 && g.pageScrollBarWidth()>0);
+        assert(std::abs(g.tracks[0].px_height-trackH)<1 && std::abs(g.panes[0].covH+g.panes[0].readH-(paneH+120))<1);
+        y=g.tracksTop();drag(y,y-120);
+        assert(g.pageGrow==0 && g.pageExtra==0 && g.pageScrollBarWidth()==0);
+    }
+    std::cout<<"Page scroll: ok\n";
+}
+
 static void testTranslationFrames() {
     Themes::IniOptions options;options.threads=1;
     std::vector<std::string> paths{"test/test.bam"},tracks;
@@ -1512,6 +1588,7 @@ int main() {
     testLinkedPanKeepsRows();
     testAlignmentJump();
     testSortAllRegions();
+    testPageScroll();
     testTranslationFrames();
     testHiddenMismatchPrefix();
     testLeftClipDrawingPastRightEdge();

@@ -1264,7 +1264,7 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
         bool& wasDocked = wasDockedByTrack[trackKey];
         ImGuiWindowFlags windowFlags = ImGuiWindowFlags_NoFocusOnAppearing;
         if (plot->labelTableDocked) {
-            initW = (plot->fb_width - plot->drawingWidth()) / plot->monitorScale;
+            initW = (float)plot->dockWidth() / plot->monitorScale;
             // Docked Tools and info popups sit above; see dockSlot
             const DockSlotRect slot = dockSlot(plot, DockVariants);
             ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - initW, slot.y), ImGuiCond_Always);

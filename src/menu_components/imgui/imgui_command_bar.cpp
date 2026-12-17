@@ -314,7 +314,7 @@ void drawImGuiCommandBar(Manager::GwPlot* plot, bool& redraw) {
     float barH = plot->topMenuSpace / ms;
     if (barH <= 0) barH = ImGui::GetFrameHeight() + 8.f;
     const float barTop = io.DisplaySize.y - barH;
-    const float barW = plot->drawingWidth() / ms;
+    const float barW = (float)(plot->fb_width - plot->dockWidth()) / ms;  // under the plot and the page scroll bar
 
     ImGui::SetNextWindowPos(ImVec2(0, barTop), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(barW, barH), ImGuiCond_Always);

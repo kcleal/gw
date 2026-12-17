@@ -65,6 +65,8 @@ namespace Drawing {
         const std::vector<float> *regionLefts{nullptr};
         const std::vector<float> *regionWidths{nullptr};
         std::vector<float> paneSeparators;  // y of the line below each alignment pane but the last
+        // The scrolling part of the view (GwPlot::pageScroll): track lines outside it are not drawn
+        float pageTop{-1e9f}, pageBottom{1e9f};
         float colLeft(size_t i) const {
             if (regionLefts && i < regionLefts->size()) return (*regionLefts)[i];
             return nRegions ? fb_width / (float)nRegions * (float)i : 0.0f;

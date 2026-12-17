@@ -100,6 +100,7 @@ namespace Menu {
     // Invisible click areas over Skia data labels; click to edit label text.
     void drawImGuiAlignmentScrollbars(Manager::GwPlot* plot);
     void drawImGuiTrackScrollbars(Manager::GwPlot* plot);
+    void drawImGuiPageScrollbar(Manager::GwPlot* plot);
     void drawImGuiYlimBox(Manager::GwPlot* plot);
     void drawImGuiCursorLine(Manager::GwPlot* plot);
     void drawImGuiTrackSeparators(Manager::GwPlot* plot);

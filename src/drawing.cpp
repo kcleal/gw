@@ -2076,6 +2076,7 @@ namespace Drawing {
             float y = ctx.tracksTop;
             for (const auto &trk: tracks) {
                 if (trk.px_height <= 0) continue;  // hidden
+                if (y < ctx.pageTop || y > ctx.pageBottom) { y += trk.px_height; continue; }  // scrolled out of view
                 path.reset();
                 path.moveTo(gap, y);
                 path.lineTo(fb_width - gap, y);

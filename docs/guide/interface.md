@@ -40,6 +40,15 @@ File-name labels (for example `demo1.bam`) can be clicked to rename them.
 Add regions with the `+` button (4) to view several loci side-by-side. Several alignment files
 stack vertically.
 
+Each alignment file keeps a pane at least 160 pixels tall (scaled with the display). When the
+files need more height than the window has, the part of the view between the reference and the
+ideogram scrolls; the menu, scale bar, reference and ideogram stay in place, and a scrollbar
+appears at the right edge of the plot. Drag it or click above or below its thumb, use the mouse
+wheel over it, or hold `SHIFT` and use the wheel or `PAGE_DOWN` / `PAGE_UP` anywhere. An image
+saved from the window shows the page as it is scrolled; headless output never scrolls. Dragging the
+lowest line of the view down makes what is above it taller and runs the page on below the window,
+leaving what is below the line the same height; drag it back up to give the height back.
+
 Drag the line between two regions to make one column wider. Drag the line between two alignment
 files to make one pane taller. The data keeps its scale: a wider column shows more bases around the
 same centre, and a taller pane shows more rows of reads at the same height. Double-click a line

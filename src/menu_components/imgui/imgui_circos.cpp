@@ -1879,7 +1879,7 @@ void drawImGuiCircos(Manager::GwPlot* plot, bool& redraw) {
     ImGuiIO& io = ImGui::GetIO();
     static bool wasDocked = false;
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
-    const float dockW = (plot->fb_width - plot->drawingWidth()) / plot->monitorScale;
+    const float dockW = (float)plot->dockWidth() / plot->monitorScale;
     const bool docked = plot->circosDocked && dockW > 0;
     if (docked) {
         const DockSlotRect slot = dockSlot(plot, DockCircos);

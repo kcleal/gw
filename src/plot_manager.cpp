@@ -713,6 +713,7 @@ namespace Manager {
             // Scroll events carry no modifiers, so read the keys (ctrl + wheel zooms by 1 bp)
             plot->ctrlPress = glfwGetKey(w, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS || glfwGetKey(w, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS ||
                               glfwGetKey(w, GLFW_KEY_LEFT_SUPER) == GLFW_PRESS || glfwGetKey(w, GLFW_KEY_RIGHT_SUPER) == GLFW_PRESS;
+            plot->shiftPress = glfwGetKey(w, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS || glfwGetKey(w, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS;
             plot->scrollGesture(x,y);
 #endif
         };
@@ -2845,7 +2846,69 @@ namespace Manager {
     }
 
     float GwPlot::tracksTop() const {
-        return std::fmax((float)fb_height - sliderSpace - totalTabixY, refSpace);
+        // Below the panes: at the foot of the page, which is pageExtra below the window's
+        return std::fmax((float)fb_height - sliderSpace + pageExtra - pageScroll - totalTabixY, refSpace - pageScroll);
+    }
+
+    void GwPlot::clipToPage(SkCanvas *canvas) const {
+        if (!pageScrollEnabled()) return;
+        canvas->clipRect(SkRect::MakeLTRB(0, pageViewTop(), (float)drawingWidth(), pageViewBottom()), false);
+    }
+
+    bool GwPlot::pageFitsInMemory() const {
+        // A page more than four windows tall, or over 256 MB, is drawn straight to the window
+        // raster instead: each scroll step then redraws the reads in view
+        const double h = (double)fb_height + pageExtra;
+        return h <= 4.0 * fb_height + 1 && (double)fb_width * h * 4.0 <= 256.0 * 1024 * 1024;
+    }
+
+    bool GwPlot::usePageCanvas() {
+        if (!pageScrollEnabled() || pageExtra <= 0 || !pageFitsInMemory() || fb_width <= 0 || fb_height <= 0) return false;
+        const int w = fb_width, h = fb_height + (int)pageExtra;
+        if (!pageSurface || pageSurface->width() != w || pageSurface->height() != h) {
+#if !defined(OLD_SKIA) || OLD_SKIA == 0
+            pageSurface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(w, h));
+#else
+            pageSurface = SkSurface::MakeRasterN32Premul(w, h);
+#endif
+            pageSurfaceValid = false;
+            if (!pageSurface) return false;
+        }
+        if (!pageSurfaceValid || imageCacheQueue.empty()) {
+            // Nothing kept, or a full redraw (the layout may have moved): draw every collection afresh
+            pageSurface->getCanvas()->drawPaint(opts.theme.bgPaint);
+            for (auto &cl : collections) cl.resetDrawState();
+            pageSurfaceValid = true;
+        }
+        return true;
+    }
+
+    void GwPlot::copyPageToWindow(SkCanvas *canvas) {
+        // The page rows in view, pixel for pixel: pageScroll and pageExtra are whole pixels
+        SkPixmap page;
+        if (!pageSurface || !pageSurface->peekPixels(&page)) return;
+        const int top = (int)std::ceil(pageViewTop()), bottom = (int)std::floor(pageViewBottom());
+        const int w = std::min(drawingWidth(), page.width());
+        const int y0 = top + (int)pageScroll;
+        if (bottom <= top || w <= 0 || y0 < 0 || y0 + (bottom - top) > page.height()) return;
+        SkPixmap rows;
+        if (page.extractSubset(&rows, SkIRect::MakeXYWH(0, y0, w, bottom - top))) {
+            canvas->writePixels(rows.info(), rows.addr(), rows.rowBytes(), 0, top);
+        }
+    }
+
+    void GwPlot::setPageScroll(float y) {
+        y = std::clamp(std::round(y), 0.0f, std::fmax(pageExtra, 0.0f));
+        if (std::fabs(y - pageScroll) < 0.5f) return;
+        pageScroll = y;
+        if (pageScrollEnabled() && pageExtra > 0 && pageFitsInMemory() && pageSurfaceValid) {
+            // The page raster keeps the reads: the next frame copies a different slice of it
+            setScaling();
+            redraw = true;
+            if (window) glfwPostEmptyEvent();
+        } else {
+            layoutChanged();  // everything below the reference rows moves; the cached frame is stale
+        }
     }
 
     float GwPlot::trackTopOf(int trackIdx) const {
@@ -2920,10 +2983,11 @@ namespace Manager {
                 item.px_height = (float)(availableHeight * frac);
                 totalTabixY += item.px_height;
             }
-            // Alignment space is only reserved when there are bams to put in it.
+            // Alignment space is only reserved when there are bams to put in it. A page that
+            // scrolls keeps the tracks' heights and grows instead (setScaling)
             float reserve = (nbams > 0) ? (MIN_ALIGN_PX * monitorScale) : 0.0f;
             float maxPanel = std::fmax(availableHeight - reserve, 0.0f);
-            if (totalTabixY > maxPanel && totalTabixY > 0) {
+            if (totalTabixY > maxPanel && totalTabixY > 0 && !(pageScrollEnabled() && nbams > 0)) {
                 double shrink = maxPanel / totalTabixY;  // keeps each track's relative share
                 for (auto &item : tracks) {
                     item.px_height *= shrink;
@@ -2939,6 +3003,7 @@ namespace Manager {
         cachedNTracks         = tracks.size();
         cachedTabTrackHeight  = opts.tab_track_height;
         cachedMonitorScale    = monitorScale;
+        cachedPageScroll      = pageScrollEnabled();
     }
 
     // sets scaling of y-position for various elements
@@ -2962,7 +3027,6 @@ namespace Manager {
 
         // Calculate available space
         float availableHeight = fb_height - refSpace - sliderSpace;
-        float availableWidth = (float)drawingWidth();
 
         // Calculate track heights when flagged or when values change from cache
         float nbams = (float)visibleBams();
@@ -2971,7 +3035,8 @@ namespace Manager {
                 || (size_t)nbams         != cachedNbams
                 || tracks.size()         != cachedNTracks
                 || opts.tab_track_height != cachedTabTrackHeight
-                || monitorScale          != cachedMonitorScale) {
+                || monitorScale          != cachedMonitorScale
+                || pageScrollEnabled()   != cachedPageScroll) {
             computeTrackHeights(availableHeight);
         }
         availableHeight -= totalTabixY;
@@ -2980,6 +3045,32 @@ namespace Manager {
         if (nbams > 1) {
             availableHeight -= bamGap * (nbams - 1);
         }
+        // A page taller than the window: every alignment pane keeps at least MIN_PANE_PX, and
+        // tracks keep the height they were given, the rest scrolls (see pageScroll)
+        const bool hadPageBar = pageExtra > 0 && pageScrollEnabled();
+        pageExtra = 0;
+        if (pageScrollEnabled() && nbams > 0 && pageGrow > 0) {
+            pageExtra = std::round(pageGrow);  // the height dragged on below the window
+            availableHeight += pageExtra;
+        }
+        if (pageScrollEnabled()) {
+            const float need = (nbams > 0) ? nbams * MIN_PANE_PX * std::max(1.0f, monitorScale) : 0.0f;
+            if (availableHeight < need) {
+                const float more = std::ceil(need - availableHeight);  // whole pixels, as the page raster is copied by rows
+                pageExtra += more;
+                availableHeight += more;
+            }
+        }
+        pageScroll = std::clamp(std::round(pageScroll), 0.0f, pageExtra);
+        const float pageTop = refSpace - pageScroll;  // where the first pane starts
+        if (hadPageBar != (pageExtra > 0 && pageScrollEnabled())) {
+            // The page scroll bar came or went, so the columns are wider or narrower: redraw them
+            imageCacheQueue.clear();
+            for (auto &cl : collections) cl.resetDrawState();
+            redraw = true;
+        }
+        // Known only now, as the page scroll bar takes width only while the page overflows
+        const float availableWidth = (float)drawingWidth();
         const float alignAvail = availableHeight;  // for the panes' shares, below
         if (nbams == 0) {
             covY = 0;
@@ -3100,8 +3191,8 @@ namespace Manager {
         if (equalPanes || paneWeightSum <= 0) {
             for (size_t s = 0; s < panes.size(); ++s) {
                 PaneLayout &pane = panes[s];
-                pane.top = (float)s * (bamHeight + bamGap) + refSpace;
-                pane.readTop = (float)s * (bamHeight + bamGap) + covY + refSpace + ((totalCovY == 0) ? fonts.overlayHeight: 0);
+                pane.top = (float)s * (bamHeight + bamGap) + pageTop;
+                pane.readTop = (float)s * (bamHeight + bamGap) + covY + pageTop + ((totalCovY == 0) ? fonts.overlayHeight: 0);
                 pane.covH = covY;
                 pane.readH = trackY;
                 pane.yScaling = yScaling;
@@ -3116,7 +3207,7 @@ namespace Manager {
             // more rows below; a shorter one culls rows from the bottom.
             const float paneTotal = alignAvail - ((opts.max_coverage == 0) ? fonts.overlayHeight : 0);
             const bool reads = trackY > 0;
-            float top = refSpace;
+            float top = pageTop;
             for (size_t s = 0; s < panes.size(); ++s) {
                 PaneLayout &pane = panes[s];
                 const float paneH = (float)(paneTotal * (paneWeights[s] / paneWeightSum));
@@ -3170,9 +3261,9 @@ namespace Manager {
                     }
                 }
             } else {  // no visible alignment file: the collection only carries the region
-                cl.yOffset = refSpace + ((totalCovY == 0) ? fonts.overlayHeight: 0);
+                cl.yOffset = pageTop + ((totalCovY == 0) ? fonts.overlayHeight: 0);
                 cl.yPixels = 0;
-                cl.paneTop = refSpace;
+                cl.paneTop = pageTop;
                 cl.covH = cl.readH = 0;
                 cl.yScaling = yScaling;
                 cl.pH = pH;
@@ -3443,6 +3534,10 @@ namespace Manager {
 
         frameId += 1;
         const int shownBams = visibleBams();
+        // Where the reads and coverage go: the window raster, or the page-tall raster that keeps
+        // them while the page scrolls (see usePageCanvas)
+        SkCanvas *body = canvasR;
+        bool paged = false;
         if (shownBams == 0 && !regions.empty()) {
             canvasR->drawPaint(opts.theme.bgPaint);
             setScaling();
@@ -3453,18 +3548,48 @@ namespace Manager {
             if (coverageOnlyStale()) processed = false;
             processBam();  // Reads may be buffered here, or else streamed using the runDrawNoBuffer functions below
             setScaling();
+            paged = usePageCanvas();
+            if (paged) {
+                body = pageSurface->getCanvas();
+                body->save();
+                body->translate(0, pageScroll);  // window y (scroll applied) to page y
+            }
+
+            // Panes scrolled out of view are left for the frame that scrolls them in: their
+            // flags say they still need drawing, so a redraw costs what the window shows
+            if (pageScrollEnabled() && pageExtra > 0) {
+                for (size_t i = 0; i < collections.size(); ++i) {
+                    auto &cl = collections[i];
+                    if (cl.paneTop > pageViewBottom() || cl.yOffset + cl.readH < pageViewTop()) {
+                        if (!cl.skipDrawingCoverage || !cl.skipDrawingReads) {
+                            pageDeferred.push_back({i, cl.skipDrawingCoverage, cl.skipDrawingReads});
+                            cl.skipDrawingCoverage = cl.skipDrawingReads = true;
+                        }
+                    }
+                }
+            }
 
             SkRect clip;
-            // Draw background image
-            if (!imageCacheQueue.empty() && !collections.empty()) {
+            if (paged) {
+                // The page keeps the reads between frames; clear what other frames draw over
+                const float pageTop = refSpace - pageScroll;
+                if (totalCovY == 0 && !panes.empty()) {
+                    clip.setLTRB(0, pageTop, drawingWidth(), panes.front().readTop);
+                    body->drawRect(clip, opts.theme.bgPaint);
+                }
+                const float bamBottomY = panes.empty() ? pageTop : panes.back().readTop + panes.back().readH;
+                clip.setLTRB(0, bamBottomY, drawingWidth(), (float)fb_height + pageExtra);
+                body->drawRect(clip, opts.theme.bgPaint);
+            } else if (!imageCacheQueue.empty() && !collections.empty()) {  // Draw background image
                 Drawing::drawFrameImage(canvasR, imageCacheQueue.back().second);
                 // When coverage is off, cl.yOffset is shifted down by overlayHeight; extend
-                // the top clear to cover that gap so ghost coverage bars don't linger.
-                float topH = refSpace + (totalCovY == 0 && shownBams > 0 ? fonts.overlayHeight : 0);
+                // the top clear to cover that gap so ghost coverage bars don't linger. Once the
+                // page is scrolled, that gap has moved up under the reference rows.
+                float topH = refSpace + (totalCovY == 0 && shownBams > 0 ? std::fmax(0.0f, fonts.overlayHeight - pageScroll) : 0);
                 clip.setXYWH(0, 0, drawingWidth(), topH);
                 canvasR->drawRect(clip, opts.theme.bgPaint);
                 // Bottom clear: start exactly where BAM content ends (same formula as topH + bam tracks).
-                float bamBottomY = panes.empty() ? topH : panes.back().readTop + panes.back().readH;
+                float bamBottomY = panes.empty() ? topH : std::fmax(topH, panes.back().readTop + panes.back().readH);
                 clip.setXYWH(0, bamBottomY, drawingWidth(), fb_height);
                 canvasR->drawRect(clip, opts.theme.bgPaint);
             }
@@ -3474,7 +3599,7 @@ namespace Manager {
                 if (cl.skipDrawingCoverage && cl.skipDrawingReads) {  // keep read and coverage area
                     continue;
                 }
-                canvasR->save();
+                body->save();
                 // for now cl.skipDrawingCoverage and cl.skipDrawingReads are almost always the same
                 // When alignments are off, trackY == 0; don't leave a `-gap` strip at
                 // the bottom of coverage uncleared, since no reads region sits below it
@@ -3482,19 +3607,22 @@ namespace Manager {
                 const float bottomPad = (cl.readH > 0) ? gap : 0;
                 if ((!cl.skipDrawingCoverage && !cl.skipDrawingReads) || imageCacheQueue.empty()) {
                     clip.setXYWH(cl.xOffset, cl.yOffset - cl.covH, cl.regionPixels, cl.readH + cl.covH - bottomPad);
-                    canvasR->clipRect(clip, false);
+                    body->clipRect(clip, false);
                 } else if (cl.skipDrawingCoverage) {
                     clip.setXYWH(cl.xOffset, cl.yOffset, cl.regionPixels, cl.readH - bottomPad);
-                    canvasR->clipRect(clip, false);
+                    body->clipRect(clip, false);
                 } else if (cl.skipDrawingReads){
                     clip.setXYWH(cl.xOffset, cl.yOffset - cl.covH, cl.regionPixels, cl.covH);
-                    canvasR->clipRect(clip, false);
+                    body->clipRect(clip, false);
                 }  // else no clip
-                canvasR->drawPaint(opts.theme.bgPaint);
+                if (!paged) clipToPage(body);
+                body->drawPaint(opts.theme.bgPaint);
 
-                if (!cl.skipDrawingReads && cl.bamIdx >= 0 && shownBams > 0) {
+                // No read rows (alignments off): reads at the top of the pane would still reach a
+                // pixel or two up into the coverage (edges, insertion marks), so draw none
+                if (!cl.skipDrawingReads && cl.bamIdx >= 0 && shownBams > 0 && cl.readH > 0) {
                     if (coverageOnly(*cl.region)) {
-                        drawCoverageOnlyNote(canvasR, cl);
+                        drawCoverageOnlyNote(body, cl);
                     } else if (cl.regionLen >= opts.low_memory && !force_buffered_reads) {
                         assert (opts.link_op == 0);
                         // low memory mode will be used
@@ -3502,27 +3630,47 @@ namespace Manager {
                         if (opts.threads == 1) {
                             HGW::iterDraw(cl, bams[cl.bamIdx], headers[cl.bamIdx], indexes[cl.bamIdx],
                                           &regions[cl.regionIdx], (bool) opts.max_coverage,
-                                          filters, opts, canvasR, fonts, bam_paths, ctx);
+                                          filters, opts, body, fonts, bam_paths, ctx);
                         } else {
                             HGW::iterDrawParallel(cl, bams[cl.bamIdx], headers[cl.bamIdx], indexes[cl.bamIdx],
                                                   opts.threads, &regions[cl.regionIdx], (bool) opts.max_coverage,
-                                                  filters, opts, canvasR, fonts, pool, bam_paths, ctx);
+                                                  filters, opts, body, fonts, pool, bam_paths, ctx);
                         }
                     } else {
-                        Drawing::drawCollection(opts, cl, canvasR, fonts, bam_paths, ctx);
+                        Drawing::drawCollection(opts, cl, body, fonts, bam_paths, ctx);
                     }
                 }
-                canvasR->restore();
+                body->restore();
             }
         }
 
         if (opts.max_coverage) {
-            Drawing::drawCoverage(opts, collections, canvasR, fonts, bam_paths, ctx);
+            SkAutoCanvasRestore keep(body, true);
+            if (!paged) clipToPage(body);
+            Drawing::drawCoverage(opts, collections, body, fonts, bam_paths, ctx);
         }
+        if (paged) {
+            body->restore();
+            copyPageToWindow(canvasR);
+        } else {
+            pageSurfaceValid = false;  // this frame was not drawn on the page
+            if (pageExtra <= 0) pageSurface.reset();  // the page fits: free its raster
+        }
+        for (const auto &d : pageDeferred) {  // still to draw when they scroll into view
+            if (d.index < collections.size()) {
+                collections[d.index].skipDrawingCoverage = d.coverage;
+                collections[d.index].skipDrawingReads = d.reads;
+            }
+        }
+        pageDeferred.clear();
         Drawing::drawRef(opts, regions, canvasR, fonts, ctx);
         Drawing::drawTranslationTrack(opts, regions, canvasR, fonts, ctx, translation_hover_frame, translation_hover_active);
         Drawing::drawBorders(opts, canvasR, tracks, ctx);
-        Drawing::drawTracks(opts, canvasR, tracks, regions, fonts, ctx, &collections);
+        {
+            SkAutoCanvasRestore keep(canvasR, true);
+            clipToPage(canvasR);
+            Drawing::drawTracks(opts, canvasR, tracks, regions, fonts, ctx, &collections);
+        }
         Drawing::drawChromLocation(opts, fonts, regions, ideogram, canvasR, ctx);
 
         imageCacheQueue.emplace_back(frameId, rasterSurfacePtr[0]->makeImageSnapshot());
@@ -3674,8 +3822,13 @@ namespace Manager {
         ctx.regionWidths = &regionWidths;
         ctx.paneSeparators.clear();
         for (size_t s = 0; s + 1 < panes.size(); ++s) {
-            ctx.paneSeparators.push_back(panes[s].readTop + panes[s].readH);
+            const float y = panes[s].readTop + panes[s].readH;
+            // A line scrolled out of the page view is not drawn over the rows above or below it
+            if (pageScrollEnabled() && (y < pageViewTop() || y > pageViewBottom())) continue;
+            ctx.paneSeparators.push_back(y);
         }
+        ctx.pageTop = pageScrollEnabled() ? pageViewTop() : -1e9f;
+        ctx.pageBottom = pageScrollEnabled() ? pageViewBottom() : 1e9f;
         ctx.nbams = visibleBams();
         ctx.nTracks = tracks.size();
         ctx.scale_bar = opts.scale_bar;
@@ -3948,6 +4101,7 @@ namespace Manager {
         Menu::drawImGuiTrackSeparators(this);
         Menu::drawImGuiAlignmentScrollbars(this);
         Menu::drawImGuiTrackScrollbars(this);
+        Menu::drawImGuiPageScrollbar(this);
         Menu::drawImGuiYlimBox(this);
         redraw_before = redraw;
         Menu::drawImGuiChromosomeList(this, redraw);
@@ -4458,9 +4612,10 @@ namespace Manager {
                 clip.setXYWH(cl.xOffset, cl.yOffset - cl.covH, cl.regionPixels, cl.covH);
                 canvas->clipRect(clip, false);
             }  // else no clip
+            clipToPage(canvas);  // a saved PDF or SVG shows the page as it is scrolled on screen
             canvas->drawPaint(opts.theme.bgPaint);
 
-            if (!cl.skipDrawingReads && cl.bamIdx >= 0 && !bams.empty()) {
+            if (!cl.skipDrawingReads && cl.bamIdx >= 0 && !bams.empty() && cl.readH > 0) {  // none with no read rows
 
                 if (coverageOnly(*cl.region)) {
                     drawCoverageOnlyNote(canvas, cl);
@@ -4485,12 +4640,18 @@ namespace Manager {
         }
 
         if (opts.max_coverage) {
+            SkAutoCanvasRestore keep(canvas, true);
+            clipToPage(canvas);
             Drawing::drawCoverage(opts, collections, canvas, fonts, bam_paths, ctx);
         }
         Drawing::drawRef(opts, regions, canvas, fonts, ctx);
         Drawing::drawTranslationTrack(opts, regions, canvas, fonts, ctx, translation_hover_frame, translation_hover_active);
         Drawing::drawBorders(opts, canvas, tracks, ctx);
-        Drawing::drawTracks(opts, canvas, tracks, regions, fonts, ctx, &collections);
+        {
+            SkAutoCanvasRestore keep(canvas, true);
+            clipToPage(canvas);
+            Drawing::drawTracks(opts, canvas, tracks, regions, fonts, ctx, &collections);
+        }
         Drawing::drawChromLocation(opts, fonts, regions, ideogram, canvas, ctx);
         if (selectedBasePos >= 0) {
             drawSelectedBase(canvas);
@@ -4590,7 +4751,7 @@ namespace Manager {
 
             if (!cl.skipDrawingReads && coverageOnly(*cl.region)) {
                 drawCoverageOnlyNote(canvas, cl);
-            } else if (!cl.skipDrawingReads) {
+            } else if (!cl.skipDrawingReads && cl.readH > 0) {  // none with no read rows
                 if (opts.threads == 1) {
                     HGW::iterDraw(cl, bams[cl.bamIdx], headers[cl.bamIdx], indexes[cl.bamIdx],
                                   &regions[cl.regionIdx], (bool) opts.max_coverage,

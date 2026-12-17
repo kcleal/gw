@@ -90,6 +90,73 @@ static void drawScrollBarShape(ImDrawList* dl, ImVec2 p0, float width, float hei
                       ImGui::GetColorU32(grab), rounding);
 }
 
+// Trims a bar's span (ImGui units) to the part of the page in view, when the page scrolls, so
+// bars never sit over the reference rows or the slider. False when too little is left to use.
+static bool trimToPageView(const Manager::GwPlot* plot, float& top, float& height) {
+    if (!plot->pageScrollEnabled()) return true;
+    const float ms = std::max(1.0f, plot->monitorScale);
+    const float t = std::max(top, plot->pageViewTop() / ms);
+    const float b = std::min(top + height, plot->pageViewBottom() / ms);
+    if (b - t < 24.0f) return false;
+    top = t;
+    height = b - t;
+    return true;
+}
+
+// The page scroll bar: at the right of the plot in the single view, between the reference rows
+// and the slider, while the page is taller than the window. Drag the thumb, click above or below
+// it to page, or use the wheel over it (or shift + wheel anywhere).
+void drawImGuiPageScrollbar(Manager::GwPlot* plot) {
+    if (plot->mode != Manager::Show::SINGLE || plot->pageScrollBarWidth() <= 0) return;
+    struct Drag { float startMouse{0}, startScroll{0}; };
+    static Drag drag;
+    auto& io = ImGui::GetIO();
+    const float ms = std::max(1.0f, plot->monitorScale);
+    const float stripW = plot->pageScrollBarWidth() / ms;
+    const float left = (float)plot->drawingWidth() / ms;
+    const float top = plot->pageViewTop() / ms;
+    const float height = std::max(1.0f, (plot->pageViewBottom() - plot->pageViewTop()) / ms);
+    const float extra = std::max(0.0f, plot->pageExtra) / ms;  // ImGui units below the window
+    ImGui::SetNextWindowPos(ImVec2(left, top), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(stripW, height), ImGuiCond_Always);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(1, 1));
+    ImGui::Begin("##page_scroll", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
+        ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::BringWindowToDisplayBack(ImGui::GetCurrentWindow());  // below every dialog
+    const ImVec2 w0 = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("##bar", ImVec2(stripW, height));
+    const bool scrolls = extra > 0.5f;
+    const bool hovered = ImGui::IsItemHovered() && scrolls, active = ImGui::IsItemActive() && scrolls;
+    const float barW = std::min(10.0f, stripW - 2.0f);
+    const ImVec2 p0(w0.x + (stripW - barW) * 0.5f, w0.y);
+    // Thumb: the share of the page in view, at least a finger's height
+    const float thumbH = scrolls ? std::clamp(height * height / (height + extra), std::min(28.0f, height), height) : height;
+    const float travel = std::max(height - thumbH, 1.0f);
+    const float scroll = std::clamp(plot->pageScroll / ms, 0.0f, extra);
+    const float thumbY = p0.y + (scrolls ? travel * (scroll / extra) : 0.0f);
+    if (scrolls) {
+        if (ImGui::IsItemActivated()) {
+            const float my = io.MousePos.y;
+            if (my < thumbY || my > thumbY + thumbH) {  // page towards the click
+                const float page = 0.9f * (plot->pageViewBottom() - plot->pageViewTop());
+                plot->scrollPage(my < thumbY ? -page : page);
+            }
+            drag.startMouse = my;
+            drag.startScroll = plot->pageScroll;
+        } else if (active && io.MouseDelta.y != 0.0f) {
+            plot->setPageScroll(drag.startScroll + (io.MousePos.y - drag.startMouse) * (extra / travel) * ms);
+        }
+        if (ImGui::IsItemHovered() && io.MouseWheel != 0.0f) {
+            plot->scrollPage(-io.MouseWheel * plot->fonts.overlayHeight * 3.0f);
+        }
+    }
+    if (scrolls) drawScrollBarShape(ImGui::GetWindowDrawList(), p0, barW, height, thumbY, thumbH, hovered, active);
+    ImGui::End();
+    ImGui::PopStyleVar(2);
+}
+
 void drawImGuiAlignmentScrollbars(Manager::GwPlot* plot) {
     if (plot->mode != Manager::Show::SINGLE || !plot->opts.alignments ||
             plot->opts.tlen_yscale || plot->trackY <= 0) return;
@@ -109,6 +176,7 @@ void drawImGuiAlignmentScrollbars(Manager::GwPlot* plot) {
         float right = (remote ? meta->xOffset + meta->regionPixels : cl->xOffset + cl->regionPixels) / ms;
         float top = (remote ? meta->yOffset : cl->yOffset) / ms;
         float height = std::max(1.0f, ((remote ? plot->trackY : cl->readH) - plot->gap) / ms);  // this pane's reads
+        if (!trimToPageView(plot, top, height)) continue;
         bool nearby = io.MousePos.x >= right - 28.0f && io.MousePos.x <= right + 6.0f &&
                       io.MousePos.y >= top && io.MousePos.y <= top + height;
         // Shown while the pointer is near, and always once the reads are scrolled, so a pane that
@@ -210,8 +278,9 @@ void drawImGuiTrackScrollbars(Manager::GwPlot* plot) {
         const float range = plot->trackScrollRange(i);
         if (range <= 0) continue;
         const auto& t = plot->tracks[i];
-        const float top = plot->trackTopOf(i) / ms;
-        const float height = std::max(1.0f, float(t.px_height - t.genotypePx) / ms);
+        float top = plot->trackTopOf(i) / ms;
+        float height = std::max(1.0f, float(t.px_height - t.genotypePx) / ms);
+        if (!trimToPageView(plot, top, height)) continue;
         const float content = t.contentPx / ms;
         const float width = 10.0f;
         ImGui::SetNextWindowPos(ImVec2(right - width, top), ImGuiCond_Always);
@@ -272,6 +341,7 @@ void drawImGuiYlimBox(Manager::GwPlot* plot) {
         right = (remote ? meta->xOffset + meta->regionPixels : cl->xOffset + cl->regionPixels) / ms;
         top = (remote ? meta->yOffset : cl->yOffset) / ms;
         height = std::max(1.0f, ((remote ? plot->trackY : cl->readH) - plot->gap) / ms);  // this pane's reads
+        if (!trimToPageView(plot, top, height)) { top = -1e6f; height = 0; }  // scrolled out of view
         return ImVec2(right - 20.0f - boxW, top + 2.0f);
     };
     int nearIdx = -1;
