@@ -589,6 +589,8 @@ namespace Manager {
 
         // State functions
         void fetchRefSeq(Utils::Region &rgn);
+        // Moves a region by a number of bases, loading reads as a drag over the reads does
+        void panRegionBy(int regionIdx, int bases);
         void fetchRefSeqs();
         void addFilter(std::string &filter_str);
         void setLabelChoices(std::vector<std::string> & labels);

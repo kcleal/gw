@@ -70,6 +70,19 @@ namespace PangenomeView {
         std::vector<int> baseLane;
         const void* lanesWindow{nullptr};
         int lanesAlleles{0};
+        std::vector<int> delLane;  // lane below the backbone of each bubble's deletion allele
+        int delLanes{0};
+
+        // Reads sorted by the path they take through the bubbles ('sort pangenome'): the
+        // bubbles where the loaded reads split, and the allele of each path at each (-1: none)
+        std::vector<Pangenome::Bubble> pathBubbles;
+        std::vector<std::vector<int>> paths;
+        std::vector<std::vector<int>> pathClasses;  // per path bubble: alleles of one length as one
+        std::string pathsChrom, pathsTried, sortNote;
+        int pathsStart{0}, pathsEnd{0};  // extent of the reads the paths were made from
+
+        bool dragged{false};   // the press in the canvas became a drag
+        double panCarry{0};    // part of a base left over from panning
 
         // Last frame, for hit tests and the UI tests
         ImVec2 canvasMin{0, 0}, canvasMax{0, 0};
@@ -81,6 +94,10 @@ namespace PangenomeView {
 
     // Forgets the file in use, so the next frame opens it again
     void reset();
+
+    // Works out the paths the loaded reads of the selected region take through the bubbles of
+    // the window read, for 'sort pangenome'. False, with State::sortNote, when there are none
+    bool computePaths(Manager::GwPlot* plot);
 
 }  // namespace PangenomeView
 }  // namespace Menu

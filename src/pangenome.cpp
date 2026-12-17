@@ -105,6 +105,7 @@ namespace Pangenome {
             b.alleles.resize(rec->n_allele);
             for (int a = 0; a < rec->n_allele; ++a) {
                 b.alleles[a].len = (int)(std::strlen(rec->d.allele[a]) - trim);
+                if (b.alleles[a].len == 1) b.alleles[a].base = (char)std::toupper((unsigned char)rec->d.allele[a][trim]);
                 if (a > 0) b.maxAltLen = std::max(b.maxAltLen, b.alleles[a].len);
             }
             b.refLen = b.alleles[0].len;

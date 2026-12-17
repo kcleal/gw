@@ -534,6 +534,8 @@ namespace Term {
                    "        pangenome hap HG00438#1      # draw this haplotype's path; 'pangenome hap none'\n"
                    "        pangenome support on|off     # count the loaded reads on each bubble's alleles and\n"
                    "                                     # draw the alleles they support\n"
+                   "        sort pangenome               # group the reads by the path they take through the\n"
+                   "                                     # bubbles where they split\n"
                    "        pangenome alleles 4          # alternative alleles drawn per bubble\n\n";
         } else if (s == "circos") {
             out << "    Open or close the Circos plot of the current variant file.\n"

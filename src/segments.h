@@ -283,6 +283,10 @@ namespace Segs {
     void alignFindYForward(Align &a, std::vector<int> &ls, std::vector<int> &le, int vScroll,
                            LevelIndex *index = nullptr);
 
+    // Group of a read for the PANGENOME sort: 0 for none, else a path worked out by the
+    // Pangenome window, which sets this
+    extern int (*pangenomePathOf)(const Align&);
+
     // Used for drawing in a stream only
     void findYNoSortForward(std::vector<Align> &rQ, std::vector<int> &ls, std::vector<int> &le, int vScroll);
 

@@ -159,9 +159,10 @@ static void packLanes(State& s) {
             if (b.level != lvl) continue;
             const int size = std::max(b.refLen, b.maxAltLen);
             if (size < minPack) continue;
-            int k = 0;
-            for (size_t a = 1; a < b.alleles.size(); ++a) k += b.alleles[a].count > 0;
-            k = std::clamp(k, 1, s.maxAlleles);
+            int k = 0;  // a deletion is drawn below the backbone and takes no lane here
+            for (size_t a = 1; a < b.alleles.size(); ++a) k += b.alleles[a].count > 0 && b.alleles[a].len > 0;
+            k = std::min(k, s.maxAlleles);
+            if (k == 0) continue;
             const double mid = b.pos + b.refLen * 0.5, pad = std::max(2.0, size / 20.0);
             const double lo = std::min((double)b.pos, mid - b.maxAltLen * 0.5) - pad;
             const double hi = std::max((double)b.end(), mid + b.maxAltLen * 0.5) + pad;
@@ -176,43 +177,216 @@ static void packLanes(State& s) {
             active.push_back({hi, base, k});
         }
     }
+    // Deletions, below the backbone: first lane free over the bases they remove
+    s.delLane.assign(B.size(), 0);
+    s.delLanes = 0;
+    std::vector<double> laneEnd;
+    for (size_t i = 0; i < B.size(); ++i) {
+        const auto& b = B[i];
+        bool del = false;
+        for (size_t a = 1; a < b.alleles.size(); ++a) del |= b.alleles[a].count > 0 && b.alleles[a].len == 0;
+        if (!del || b.refLen < minPack) continue;
+        size_t lane = 0;
+        while (lane < laneEnd.size() && laneEnd[lane] > b.pos) ++lane;
+        if (lane == laneEnd.size()) laneEnd.push_back(0);
+        laneEnd[lane] = b.end() + std::max(2.0, b.refLen / 20.0);
+        s.delLane[i] = (int)lane;
+        s.delLanes = std::max(s.delLanes, (int)lane + 1);
+    }
+}
+
+// The allele of bubble b whose length read r fits: its insertions less its deletions across
+// the bubble against each allele's length less the reference's. -2 when the read does not span
+// the bubble, -1 when no allele fits
+static int fitAllele(const Segs::Align& r, const Pangenome::Bubble& b) {
+    const int size = std::max(b.refLen, b.maxAltLen);
+    const int pad = std::clamp(size / 10, 10, 50);
+    const int lo = b.pos - pad, hi = b.end() + pad;
+    if ((int)r.pos > lo || (int)r.reference_end < hi) return -2;
+    int net = 0;
+    for (const auto& ins : r.any_ins)
+        if ((int)ins.pos >= lo && (int)ins.pos <= hi) net += (int)ins.length;
+    for (size_t k = 1; k < r.blocks.size(); ++k) {
+        const int del = std::min((int)r.blocks[k].start, hi) - std::max((int)r.blocks[k - 1].end, lo);
+        if (del > 0) net -= del;
+    }
+    int best = -1, bestOff = INT_MAX;
+    for (int a = 0; a < (int)b.alleles.size(); ++a) {
+        if (a > 0 && b.alleles[a].count == 0) continue;
+        const int off = std::abs(net - (b.alleles[a].len - b.refLen));
+        if (off < bestOff || (off == bestOff && best >= 0 && b.alleles[a].count > b.alleles[best].count)) { bestOff = off; best = a; }
+    }
+    if (best < 0) return -1;
+    const int fit = std::max(std::abs(net), std::abs(b.alleles[best].len - b.refLen));
+    return bestOff <= std::max(3, (int)(fit * 0.15)) ? best : -1;
+}
+
+static bool lengthsDiffer(const Pangenome::Bubble& b) {
+    for (const auto& a : b.alleles)
+        if (a.count > 0 && a.len != b.refLen) return true;
+    return false;
 }
 
 // Reads of region sel across bubble b, by the allele whose length they fit (see Support)
 static Support countSupport(const Manager::GwPlot* plot, int sel, const Pangenome::Bubble& b) {
     Support sp;
     sp.reads.assign(b.alleles.size(), 0);
-    bool differ = false;
-    for (const auto& a : b.alleles) differ |= a.count > 0 && a.len != b.refLen;
-    if (!differ) return sp;
-    const int size = std::max(b.refLen, b.maxAltLen);
-    const int pad = std::clamp(size / 10, 10, 50);
-    const int lo = b.pos - pad, hi = b.end() + pad;
+    if (!lengthsDiffer(b)) return sp;
     for (const auto& cl : plot->collections) {
         if (cl.regionIdx != sel) continue;
         for (const auto& r : cl.readQueue) {
-            if ((int)r.pos > lo || (int)r.reference_end < hi) continue;
-            int net = 0;
-            for (const auto& ins : r.any_ins)
-                if ((int)ins.pos >= lo && (int)ins.pos <= hi) net += (int)ins.length;
-            for (size_t k = 1; k < r.blocks.size(); ++k) {
-                const int del = std::min((int)r.blocks[k].start, hi) - std::max((int)r.blocks[k - 1].end, lo);
-                if (del > 0) net -= del;
-            }
+            const int a = fitAllele(r, b);
+            if (a == -2) continue;
             ++sp.spanning;
-            int best = -1, bestOff = INT_MAX;
-            for (int a = 0; a < (int)b.alleles.size(); ++a) {
-                if (a > 0 && b.alleles[a].count == 0) continue;
-                const int off = std::abs(net - (b.alleles[a].len - b.refLen));
-                if (off < bestOff || (off == bestOff && best >= 0 && b.alleles[a].count > b.alleles[best].count)) { bestOff = off; best = a; }
-            }
-            const int fit = best < 0 ? 0 : std::max(std::abs(net), std::abs(b.alleles[best].len - b.refLen));
-            if (best >= 0 && bestOff <= std::max(3, (int)(fit * 0.15))) ++sp.reads[best];
+            if (a >= 0) ++sp.reads[a];
             else ++sp.unmatched;
         }
     }
     sp.counted = sp.spanning > 0;
     return sp;
+}
+
+// Alleles of nearly one length cannot be told apart by a read's length, so for paths they are
+// one: each allele maps to the first allele within a tenth of its length (5 bases at least)
+static std::vector<int> alleleClasses(const Pangenome::Bubble& b) {
+    std::vector<int> cls(b.alleles.size());
+    for (int a = 0; a < (int)b.alleles.size(); ++a) {
+        cls[a] = a;
+        for (int c = 0; c < a; ++c) {
+            if (cls[c] != c || (c > 0 && b.alleles[c].count == 0)) continue;
+            const int tol = std::max(5, std::max(b.alleles[a].len, b.alleles[c].len) / 10);
+            if (std::abs(b.alleles[a].len - b.alleles[c].len) <= tol) { cls[a] = c; break; }
+        }
+    }
+    return cls;
+}
+
+// Agreements less conflicts of a read's alleles (fit, per path bubble; below 0: none) with a path
+static int pathScore(const std::vector<int>& fit, const std::vector<int>& path, int* conflicts = nullptr) {
+    int agree = 0, differ = 0;
+    for (size_t k = 0; k < fit.size(); ++k) {
+        if (fit[k] < 0 || path[k] < 0) continue;
+        if (fit[k] == path[k]) ++agree;
+        else ++differ;
+    }
+    if (conflicts) *conflicts = differ;
+    return agree - differ;
+}
+
+// Group of a read for 'sort pangenome': the path it agrees with most, 0 when none
+static int pathOf(const Segs::Align& r) {
+    const State& s = state();
+    if (s.paths.empty()) return 0;
+    std::vector<int> fit(s.pathBubbles.size());
+    bool any = false;
+    for (size_t k = 0; k < fit.size(); ++k) {
+        fit[k] = fitAllele(r, s.pathBubbles[k]);
+        if (fit[k] >= 0) fit[k] = s.pathClasses[k][fit[k]];
+        any |= fit[k] >= 0;
+    }
+    if (!any) return 0;
+    int best = 0, bestScore = 0;
+    for (size_t p = 0; p < s.paths.size(); ++p) {
+        const int score = pathScore(fit, s.paths[p]);
+        if (score > bestScore) { bestScore = score; best = (int)p + 1; }
+    }
+    return best;
+}
+
+bool computePaths(Manager::GwPlot* plot) {
+    State& s = state();
+    s.paths.clear();
+    s.pathBubbles.clear();
+    s.sortNote.clear();
+    Segs::pangenomePathOf = &pathOf;
+    if (!s.window || plot->regions.empty()) {
+        s.sortNote = "Open the Pangenome window on a region first";
+        return false;
+    }
+    const int sel = (plot->regionSelection >= 0 && plot->regionSelection < (int)plot->regions.size()) ? plot->regionSelection : 0;
+    std::vector<const Segs::Align*> reads;
+    int lo = INT_MAX, hi = 0;
+    for (const auto& cl : plot->collections) {
+        if (cl.regionIdx != sel) continue;
+        for (const auto& r : cl.readQueue) {
+            reads.push_back(&r);
+            lo = std::min(lo, (int)r.pos);
+            hi = std::max(hi, (int)r.reference_end);
+        }
+    }
+    if (reads.empty() || s.window->chrom != plot->regions[sel].chrom) {
+        s.sortNote = "No reads loaded over the bubbles read";
+        return false;
+    }
+    // Bubbles where the reads split: two alleles or more with two reads or more each
+    struct Site { const Pangenome::Bubble* b; std::vector<int> fit; int spanning; };
+    std::vector<Site> sites;
+    for (const auto& b : s.window->bubbles) {
+        if (b.end() <= lo || b.pos >= hi || std::max(b.refLen, b.maxAltLen) < 20 || !lengthsDiffer(b)) continue;
+        Site site{&b, std::vector<int>(reads.size()), 0};
+        std::vector<int> n(b.alleles.size(), 0);
+        const std::vector<int> cls = alleleClasses(b);
+        for (size_t i = 0; i < reads.size(); ++i) {
+            site.fit[i] = fitAllele(*reads[i], b);
+            if (site.fit[i] >= 0) site.fit[i] = cls[site.fit[i]];
+            if (site.fit[i] >= 0) { ++n[site.fit[i]]; ++site.spanning; }
+        }
+        if (std::count_if(n.begin(), n.end(), [](int c) { return c >= 2; }) >= 2) sites.push_back(std::move(site));
+    }
+    if (sites.empty()) {
+        s.sortNote = "The reads take one path here: they do not split at any bubble";
+        return false;
+    }
+    std::stable_sort(sites.begin(), sites.end(), [](const Site& a, const Site& b) { return a.spanning > b.spanning; });
+    if (sites.size() > 64) sites.resize(64);
+    // Reads with the most bubbles first; each joins the path it agrees with, or starts one
+    const size_t K = sites.size();
+    std::vector<std::vector<int>> fits(reads.size(), std::vector<int>(K));
+    std::vector<int> known(reads.size(), 0), order(reads.size());
+    for (size_t i = 0; i < reads.size(); ++i) {
+        order[i] = (int)i;
+        for (size_t k = 0; k < K; ++k) {
+            fits[i][k] = sites[k].fit[i];
+            known[i] += fits[i][k] >= 0;
+        }
+    }
+    std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return known[a] > known[b]; });
+    struct Cluster { std::vector<int> allele; int reads; };
+    std::vector<Cluster> clusters;
+    for (int i : order) {
+        if (known[i] == 0) break;
+        int best = -1, bestScore = 0;
+        for (size_t c = 0; c < clusters.size(); ++c) {
+            int conflicts = 0;
+            const int score = pathScore(fits[i], clusters[c].allele, &conflicts);
+            if (conflicts * 3 <= score + conflicts && score > bestScore) { bestScore = score; best = (int)c; }
+        }
+        if (best < 0) {
+            clusters.push_back({fits[i], 1});
+            for (int& a : clusters.back().allele) a = std::max(a, -1);
+        } else {
+            ++clusters[best].reads;
+            for (size_t k = 0; k < K; ++k)
+                if (clusters[best].allele[k] < 0 && fits[i][k] >= 0) clusters[best].allele[k] = fits[i][k];
+        }
+    }
+    std::stable_sort(clusters.begin(), clusters.end(), [](const Cluster& a, const Cluster& b) { return a.reads > b.reads; });
+    for (const auto& c : clusters)
+        if (c.reads >= 2 && s.paths.size() < 8) s.paths.push_back(c.allele);
+    if (s.paths.size() < 2) {
+        s.paths.clear();
+        s.sortNote = "The reads take one path here: they do not split at any bubble";
+        return false;
+    }
+    s.pathClasses.clear();
+    for (const auto& site : sites) {
+        s.pathBubbles.push_back(*site.b);
+        s.pathClasses.push_back(alleleClasses(*site.b));
+    }
+    s.pathsChrom = s.window->chrom;
+    s.pathsStart = lo;
+    s.pathsEnd = hi;
+    return true;
 }
 
 static ImU32 skToU32(const SkPaint& paint, int alpha) {
@@ -235,7 +409,13 @@ static void drawCanvas(Manager::GwPlot* plot, bool& redraw) {
     s.drawnBubbles = s.smallBubbles = s.lanes = 0;
     ImGui::InvisibleButton("##pangenome_canvas", avail);
     const bool hovered = ImGui::IsItemHovered();
-    const bool clicked = ImGui::IsItemClicked(ImGuiMouseButton_Left);
+    const bool active = ImGui::IsItemActive();
+    if (ImGui::IsItemActivated()) {
+        s.dragged = false;
+        s.panCarry = 0;
+    }
+    // A click is a press let go without a drag: a drag pans
+    const bool clicked = ImGui::IsItemDeactivated() && !s.dragged && hovered;
 
     if (s.path.empty()) {
         centredText(dl, p0, p1, "No published pangenome for this genome: give a file with 'pangenome <vcf.gz>'");
@@ -280,21 +460,54 @@ static void drawCanvas(Manager::GwPlot* plot, bool& redraw) {
         return plot->gapLinearToScreen(regionX0 + (float)((pos - rs) * ppb * ms), sel) / ms;
     };
 
-    // Heights are fixed, so nothing moves vertically as bubbles come into view
+    // Dragging, or a sideways scroll, pans the region as it does over the reads
+    ImGuiIO& io = ImGui::GetIO();
+    {
+        float panPx = 0;
+        if (active && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 4.0f)) {
+            s.dragged = true;
+            panPx = io.MouseDelta.x;
+        }
+        if (hovered && io.MouseWheelH != 0.0f) panPx += io.MouseWheelH * 30.0f;
+        if (panPx != 0.0f && sel == plot->regionSelection) {
+            s.panCarry -= panPx / ppb;
+            const int n = (int)s.panCarry;
+            if (n != 0) {
+                s.panCarry -= n;
+                plot->panRegionBy(sel, n);
+                redraw = true;
+            }
+        }
+    }
+
+    // Heights are fixed, so nothing moves vertically as bubbles come into view. Above the
+    // backbone: alleles with bases of their own, and ticks for the small ones. Below it:
+    // deletions, then single-base differences as stacked bars
     const float fontH = ImGui::GetFontSize();
-    const float stripH = 26.0f;
-    const float laneH = 15.0f, boxH = 9.0f;
+    const float laneH = 12.0f, boxH = 7.0f, supH = 11.0f, labelSize = 11.5f;
+    const float delLaneH = 8.0f, stripH = 20.0f;
+    const int delShown = std::min(s.delLanes, 3);
+    const float delZone = delShown > 0 ? delShown * delLaneH + 5.0f : 0.0f;
+    const float below = delZone + stripH + 12.0f;
     // Stacks taller than the window are reached with the mouse wheel
-    if (hovered && ImGui::GetIO().MouseWheel != 0.0f) s.scrollY += ImGui::GetIO().MouseWheel * laneH * 2.0f;
+    if (hovered && io.MouseWheel != 0.0f) s.scrollY += io.MouseWheel * laneH * 2.0f;
     s.scrollY = std::clamp(s.scrollY, 0.0f, s.scrollMax);
-    const float yb = p1.y - stripH - 12.0f + s.scrollY;   // backbone
+    const float yb = p1.y - below + s.scrollY;   // backbone
     const float top = p0.y + fontH + 6.0f;
+    const float stripTop = yb + delZone + 5.0f;
     auto laneY = [&](int lane) { return yb - (lane + 1) * laneH; };
+    auto delY = [&](int lane) { return yb + 3.0f + (std::min(lane, 2) + 1) * delLaneH; };
     dl->PushClipRect(p0, p1, true);
 
     const ImU32 textCol = Themes::UI::u32(pal.textMuted);
     const ImU32 backboneCol = Themes::UI::u32(pal.text, 0.9f);
     const ImU32 accentCol = Themes::UI::u32(pal.accent);
+    // The selected haplotype's alleles: the accent, lightened so they stand out without a border
+    const ImU32 hapCol = Themes::UI::u32(ImVec4(pal.accent.x + (1 - pal.accent.x) * 0.35f, pal.accent.y + (1 - pal.accent.y) * 0.35f,
+                                                pal.accent.z + (1 - pal.accent.z) * 0.35f, 1.0f));
+    const ImU32 sampleCol = IM_COL32(40, 175, 108, 255);   // what the reads fit
+    const ImU32 sampleFill = IM_COL32(26, 132, 80, 255);   // behind the bright read counts
+    const ImU32 countCol = IM_COL32(255, 255, 255, 255);
 
     // Where the read window stops short of the view (still reading the rest)
     const ImU32 unreadCol = Themes::UI::u32(pal.textMuted, 0.08f);
@@ -333,7 +546,6 @@ static void drawCanvas(Manager::GwPlot* plot, bool& redraw) {
     }
 
     // Read support for the bubbles drawn, kept until the reads or the view change
-    const ImU32 sampleCol = IM_COL32(40, 175, 108, 255);
     size_t nReads = 0;
     if (s.showSupport) {
         long firstPos = 0;
@@ -358,13 +570,13 @@ static void drawCanvas(Manager::GwPlot* plot, bool& redraw) {
         return it == s.support.end() ? nullptr : &it->second;
     };
 
-    // Alleles of the big bubbles, each in its bubble's block of lanes: those the reads fit
-    // first, then the commonest
+    // Alleles of the big bubbles. Those with bases, each in its bubble's block of lanes above
+    // the backbone: those the reads fit first, then the commonest. A deletion, below it
     struct Draw {
         int bi, ai;
         float x0, x1;         // the bubble on the backbone
-        float boxL, boxR;     // the allele's node; unused for an arc
-        bool arc;
+        float boxL, boxR;     // the allele's node; unused for a deletion
+        bool arc;             // a deletion: no bases of its own
         float share;
         int lane{0};
     };
@@ -375,72 +587,104 @@ static void drawCanvas(Manager::GwPlot* plot, bool& redraw) {
         const float x0 = X(b.pos), x1 = X(b.end());
         const int mine = (s.hap >= 0 && s.hap < (int)b.gt.size()) ? b.gt[s.hap] : -1;
         std::vector<int> order;
-        for (int a = 1; a < (int)b.alleles.size(); ++a) if (b.alleles[a].count > 0) order.push_back(a);
+        int del = -1;
+        for (int a = 1; a < (int)b.alleles.size(); ++a) {
+            if (b.alleles[a].count == 0) continue;
+            if (b.alleles[a].len == 0) del = a;
+            else order.push_back(a);
+        }
         const Support* bsp = supportOf((int)i);
         std::stable_sort(order.begin(), order.end(), [&](int l, int r) {
             const int rl = bsp && bsp->counted ? bsp->reads[l] : 0, rr = bsp && bsp->counted ? bsp->reads[r] : 0;
             return rl != rr ? rl > rr : b.alleles[l].count > b.alleles[r].count; });
-        const bool mineCut = mine > 0 && std::find(order.begin(), order.end(), mine) - order.begin() >= s.maxAlleles;
+        const bool mineCut = mine > 0 && mine != del && std::find(order.begin(), order.end(), mine) - order.begin() >= s.maxAlleles;
         if ((int)order.size() > s.maxAlleles) order.resize(s.maxAlleles);
         if (mineCut) order.back() = mine;
-        int rank = 0;
-        for (int a : order) {
+        auto add = [&](int a, int lane, bool arc) {
             Draw d;
             d.bi = (int)i;
             d.ai = a;
             d.x0 = x0;
             d.x1 = x1;
             d.share = b.called > 0 ? (float)b.alleles[a].count / (float)b.called : 0.0f;
-            d.arc = b.alleles[a].len == 0;
+            d.arc = arc;
             const float mid = (d.x0 + d.x1) * 0.5f;
-            const float bw = std::max(5.0f, (float)(b.alleles[a].len * ppb));
+            const float bw = arc ? std::max(6.0f, x1 - x0) : std::max(5.0f, (float)(b.alleles[a].len * ppb));
             d.boxL = mid - bw * 0.5f;
             d.boxR = mid + bw * 0.5f;
-            d.lane = s.baseLane[i] + rank++;
-            s.lanes = std::max(s.lanes, d.lane + 1);
-            if (std::max(d.x1, d.boxR) < p0.x || std::min(d.x0, d.boxL) > p1.x) continue;
+            d.lane = lane;
+            if (!arc) s.lanes = std::max(s.lanes, lane + 1);
+            if (std::max(d.x1, d.boxR) < p0.x || std::min(d.x0, d.boxL) > p1.x) return;
             draws.push_back(d);
-        }
+        };
+        int rank = 0;
+        for (int a : order) add(a, s.baseLane[i] + rank++, false);
+        if (del > 0) add(del, s.delLane[i], true);
     }
 
-    dl->AddLine(ImVec2(p0.x, yb), ImVec2(p1.x, yb), backboneCol, 2.0f);
-
-    // Small bubbles: the largest non-reference share in each bin of the genome. Bins are a
-    // power of two bases wide and start at fixed positions, so the bars pan with the view
+    // Small bubbles, by bin of the genome: bins are a power of two bases wide and start at fixed
+    // positions, so the marks pan with the view. Single-base differences are bars below, the
+    // site with the largest non-reference share in each bin; the rest are ticks above
     struct Bar { float x; int bubble; float share; bool mine; };
-    std::vector<Bar> bars;
+    std::vector<Bar> bars, ticks;
+    long binBp = 1;
+    while (binBp * ppb < 1.0) binBp <<= 1;
     {
-        long binBp = 1;
-        while (binBp * ppb < 1.0) binBp <<= 1;
-        long lastBin = -1;
+        long lastBar = -1, lastTick = -1;
         for (size_t i = 0; i < B.size(); ++i) {
             if (!eligible[i] || big[i]) continue;
             const auto& b = B[i];
             const long bin = (long)(b.pos + b.refLen / 2) / binBp;
             if ((bin + 1) * binBp < rs || bin * binBp > re) continue;
             ++s.smallBubbles;
+            bool snv = false;
+            if (b.refLen == 1)
+                for (size_t a = 1; a < b.alleles.size(); ++a) snv |= b.alleles[a].count > 0 && b.alleles[a].base != 0;
             const float share = b.called > 0 ? (float)(b.called - b.alleles[0].count) / (float)b.called : 0.0f;
             const bool mine = s.hap >= 0 && s.hap < (int)b.gt.size() && b.gt[s.hap] > 0;
-            if (bin != lastBin) {
-                bars.push_back({X((bin + 0.5) * (double)binBp), (int)i, share, mine});
-                lastBin = bin;
+            std::vector<Bar>& v = snv ? bars : ticks;
+            long& last = snv ? lastBar : lastTick;
+            if (bin != last) {
+                v.push_back({X(binBp == 1 ? b.pos + b.refLen * 0.5 : (bin + 0.5) * (double)binBp), (int)i, share, mine});
+                last = bin;
             } else {
-                Bar& bar = bars.back();
+                Bar& bar = v.back();
                 if (share > bar.share) { bar.share = share; bar.bubble = (int)i; }
                 bar.mine |= mine;
             }
         }
     }
-    const float stripTop = yb + 5.0f;
+    auto baseCol = [&](char c) {
+        const auto& t = plot->opts.theme;
+        return skToU32(c == 'A' ? t.fcA : c == 'C' ? t.fcC : c == 'G' ? t.fcG : c == 'T' ? t.fcT : t.fcN, 255);
+    };
+    const float barW = binBp == 1 ? std::max(1.0f, (float)ppb - (ppb > 3.0 ? 1.0f : 0.0f)) : 1.0f;
+    dl->AddLine(ImVec2(p0.x, stripTop - 1.0f), ImVec2(p1.x, stripTop - 1.0f), Themes::UI::u32(pal.textMuted, 0.18f), 1.0f);
     for (const Bar& bar : bars) {
+        if (bar.x < p0.x - barW || bar.x > p1.x + barW) continue;
+        const auto& b = B[bar.bubble];
+        const float xl = std::floor(bar.x - barW * 0.5f), xr = xl + barW;
+        float y = stripTop;
+        for (size_t a = 1; a < b.alleles.size(); ++a) {
+            if (b.alleles[a].count == 0 || b.alleles[a].base == 0 || b.called == 0) continue;
+            const float h = std::max(2.0f, (float)b.alleles[a].count / (float)b.called * stripH);
+            dl->AddRectFilled(ImVec2(xl, y), ImVec2(xr, std::min(y + h, stripTop + stripH)), baseCol(b.alleles[a].base));
+            y += h;
+        }
+        if (bar.mine) dl->AddRectFilled(ImVec2(xl - 1.0f, stripTop + stripH + 2.0f), ImVec2(xr + 1.0f, stripTop + stripH + 5.0f), hapCol);
+    }
+    const float tickBase = yb - 2.0f;
+    for (const Bar& bar : ticks) {
         if (bar.x < p0.x - 1 || bar.x > p1.x + 1) continue;
         const auto& b = B[bar.bubble];
         ImU32 col = Themes::UI::u32(pal.textMuted, 0.85f);
-        if (bar.mine) col = accentCol;
-        else if (b.maxAltLen > b.refLen) col = skToU32(plot->opts.theme.fcIns, 215);  // longer: insertion
-        else if (b.maxAltLen < b.refLen) col = skToU32(plot->opts.theme.fcDel, 215);  // shorter: deletion
-        dl->AddLine(ImVec2(bar.x, stripTop), ImVec2(bar.x, stripTop + std::max(2.0f, bar.share * stripH)), col, 1.0f);
+        if (bar.mine) col = hapCol;
+        else if (b.maxAltLen > b.refLen) col = skToU32(plot->opts.theme.fcIns, 230);  // longer: insertion
+        else if (b.maxAltLen < b.refLen) col = skToU32(plot->opts.theme.fcDel, 230);  // shorter: deletion
+        dl->AddLine(ImVec2(bar.x, tickBase), ImVec2(bar.x, tickBase - 3.0f - bar.share * 7.0f), col, 1.0f);
     }
+
+    dl->AddLine(ImVec2(p0.x, yb), ImVec2(p1.x, yb), backboneCol, 2.0f);
 
     // Reference nodes of the big bubbles, then the alleles
     for (size_t i = 0; i < B.size(); ++i) {
@@ -459,35 +703,64 @@ static void drawCanvas(Manager::GwPlot* plot, bool& redraw) {
             continue;
         }
         if (b.refLen > 0 && x1 - x0 >= 1.0f) {
-            const float h = 3.5f + (b.level > 0 ? 0.0f : 1.0f);
+            const float h = 3.0f + (b.level > 0 ? 0.0f : 1.0f);
             dl->AddRectFilled(ImVec2(x0, yb - h), ImVec2(std::max(x1, x0 + 2.0f), yb + h), backboneCol, 2.0f);
             s.items.push_back({(int)i, 0, ImVec2(x0, yb - h - 2), ImVec2(std::max(x1, x0 + 2.0f), yb + h + 2)});
         }
     }
-    auto drawAllele = [&](const Draw& d, ImU32 edgeCol, float thick, ImU32 fillCol, bool fill) {
-        const float y = laneY(d.lane);
-        if (d.arc) {
-            const float cy = yb - (yb - y) * 4.0f / 3.0f;
-            dl->AddBezierCubic(ImVec2(d.x0, yb), ImVec2(d.x0, cy), ImVec2(d.x1, cy), ImVec2(d.x1, yb), edgeCol, thick);
+    // h: the node's height
+    auto drawAllele = [&](const Draw& d, ImU32 edgeCol, float thick, ImU32 fillCol, float h) {
+        if (d.arc) {  // under the bases it removes
+            const float y = delY(d.lane);
+            const float r = std::min(6.0f, (d.boxR - d.boxL) * 0.5f);
+            dl->PathLineTo(ImVec2(d.boxL, yb));
+            dl->PathBezierCubicCurveTo(ImVec2(d.boxL, y), ImVec2(d.boxL, y), ImVec2(d.boxL + r, y));
+            dl->PathLineTo(ImVec2(d.boxR - r, y));
+            dl->PathBezierCubicCurveTo(ImVec2(d.boxR, y), ImVec2(d.boxR, y), ImVec2(d.boxR, yb));
+            dl->PathStroke(edgeCol, 0, thick);
             return;
         }
+        const float y = laneY(d.lane);
         dl->AddBezierCubic(ImVec2(d.x0, yb), ImVec2(d.x0, y), ImVec2(d.x0, y), ImVec2(d.boxL, y), edgeCol, thick);
         dl->AddBezierCubic(ImVec2(d.boxR, y), ImVec2(d.x1, y), ImVec2(d.x1, y), ImVec2(d.x1, yb), edgeCol, thick);
-        const ImVec2 a(d.boxL, y - boxH * 0.5f), b(d.boxR, y + boxH * 0.5f);
-        if (fill) dl->AddRectFilled(a, b, fillCol, 3.0f);
-        else dl->AddRect(a, b, edgeCol, 3.0f, 0, thick);
+        dl->AddRectFilled(ImVec2(d.boxL, y - h * 0.5f), ImVec2(d.boxR, y + h * 0.5f), fillCol, 3.0f);
     };
+    auto isHap = [&](const Draw& d) { return s.hap >= 0 && s.hap < (int)B[d.bi].gt.size() && B[d.bi].gt[s.hap] == d.ai; };
     for (const auto& d : draws) {
-        const float y = laneY(d.lane);
-        const float alpha = 0.35f + 0.65f * d.share;
-        drawAllele(d, Themes::UI::u32(pal.textMuted, alpha), 1.0f + 2.0f * d.share, Themes::UI::u32(pal.textMuted, alpha), true);
-        if (d.arc) s.items.push_back({d.bi, d.ai, ImVec2(d.x0 - 3, y - 4), ImVec2(std::max(d.x1, d.x0 + 6.0f) + 3, y + 4)});
-        else s.items.push_back({d.bi, d.ai, ImVec2(d.boxL - 2, y - boxH * 0.5f - 2), ImVec2(d.boxR + 2, y + boxH * 0.5f + 2)});
+        if (d.arc) {
+            const float y = delY(d.lane);
+            drawAllele(d, Themes::UI::u32(pal.text, 0.45f + 0.5f * d.share), 1.5f + 1.5f * d.share, 0, 0);
+            s.items.push_back({d.bi, d.ai, ImVec2(d.boxL - 3, yb + 2), ImVec2(d.boxR + 3, y + 4)});
+        } else {
+            const float y = laneY(d.lane);
+            const float alpha = 0.35f + 0.65f * d.share;
+            drawAllele(d, Themes::UI::u32(pal.textMuted, alpha), 1.0f + 2.0f * d.share, Themes::UI::u32(pal.textMuted, alpha), boxH);
+            s.items.push_back({d.bi, d.ai, ImVec2(d.boxL - 2, y - boxH * 0.5f - 2), ImVec2(d.boxR + 2, y + boxH * 0.5f + 2)});
+        }
     }
 
-    // What the reads support: their alleles filled and outlined in the sample's colour with the
-    // read count beside them, and a line just above the backbone that leaves it where no read
-    // fits the reference
+    // The selected haplotype: along the backbone where it takes the reference, through its
+    // allele where it does not, and left out where it has no allele
+    if (s.hap >= 0) {
+        std::vector<std::pair<float, float>> off;
+        for (size_t i = 0; i < B.size(); ++i) {
+            if (!big[i] || openedHere[i] || B[i].level != 0 || s.hap >= (int)B[i].gt.size() || B[i].gt[s.hap] == 0) continue;
+            off.emplace_back(X(B[i].pos), std::max(X(B[i].end()), X(B[i].pos)));
+        }
+        std::sort(off.begin(), off.end());
+        float x = p0.x;
+        for (const auto& o : off) {
+            if (o.first > x) dl->AddLine(ImVec2(x, yb), ImVec2(o.first, yb), hapCol, 3.0f);
+            x = std::max(x, o.second);
+        }
+        if (x < p1.x) dl->AddLine(ImVec2(x, yb), ImVec2(p1.x, yb), hapCol, 3.0f);
+        for (const auto& d : draws)
+            if (isHap(d)) drawAllele(d, hapCol, 2.5f, hapCol, boxH + 2.0f);
+    }
+
+    // What the reads support: their alleles in the sample's colour, the read count in bright
+    // text at the middle of each, and a line just above the backbone that leaves it where no
+    // read fits the reference
     if (s.showSupport && nReads > 0) {
         std::vector<std::pair<float, float>> off;
         for (size_t i = 0; i < B.size(); ++i) {
@@ -504,17 +777,25 @@ static void drawCanvas(Manager::GwPlot* plot, bool& redraw) {
             x = std::max(x, o.second);
         }
         if (x < p1.x) dl->AddLine(ImVec2(x, y), ImVec2(p1.x, y), sampleCol, 2.0f);
+        ImFont* font = ImGui::GetFont();
         for (const auto& d : draws) {
             const Support* sp = supportOf(d.bi);
             if (!sp || !sp->counted || sp->reads[d.ai] == 0) continue;
             const float frac = (float)sp->reads[d.ai] / (float)sp->spanning;
-            const ImU32 fill = (sampleCol & 0x00FFFFFF) | ((ImU32)(255 * (0.35f + 0.6f * frac)) << 24);
-            drawAllele(d, sampleCol, 1.5f + 2.0f * frac, fill, true);
+            const bool hap = isHap(d);
+            const float cy = d.arc ? delY(d.lane) : laneY(d.lane);
+            drawAllele(d, hap ? hapCol : sampleCol, 1.5f + 1.5f * frac, sampleFill, supH);
+            if (hap && !d.arc)  // both: the haplotype's colour along the foot of the node
+                dl->AddRectFilled(ImVec2(d.boxL, cy + supH * 0.5f - 2.0f), ImVec2(d.boxR, cy + supH * 0.5f), hapCol, 2.0f);
+            // The count on a pill of its own where the node is too narrow, and kept in view
             char label[16];
             snprintf(label, sizeof(label), "%d", sp->reads[d.ai]);
-            const float ly = laneY(d.lane) - fontH * 0.5f;
-            if (d.arc) dl->AddText(ImVec2((d.x0 + d.x1) * 0.5f + 4.0f, ly - 2.0f), sampleCol, label);
-            else dl->AddText(ImVec2(d.boxR + 4.0f, ly), sampleCol, label);
+            const ImVec2 ts = font->CalcTextSizeA(labelSize, FLT_MAX, 0.0f, label);
+            const float hw = ts.x * 0.5f + 3.0f;
+            const float lo = std::max(d.boxL, p0.x) + hw, hi = std::min(d.boxR, p1.x) - hw;
+            const float cx = lo <= hi ? std::clamp((d.boxL + d.boxR) * 0.5f, lo, hi) : (d.boxL + d.boxR) * 0.5f;
+            dl->AddRectFilled(ImVec2(cx - hw, cy - supH * 0.5f), ImVec2(cx + hw, cy + supH * 0.5f), sampleFill, 3.0f);
+            dl->AddText(font, labelSize, ImVec2(cx - ts.x * 0.5f, cy - ts.y * 0.5f), countCol, label);
         }
         // Legend
         const float lx = p0.x + 6.0f, lyy = p0.y + 4.0f, sq = fontH * 0.6f;
@@ -522,26 +803,38 @@ static void drawCanvas(Manager::GwPlot* plot, bool& redraw) {
         dl->AddText(ImVec2(lx + sq + 5.0f, lyy), textCol, "alleles the reads fit, with read counts");
     }
 
-    // The selected haplotype: along the backbone where it takes the reference, through its
-    // allele where it does not, and left out where it has no allele
-    if (s.hap >= 0) {
-        std::vector<std::pair<float, float>> off;
-        for (size_t i = 0; i < B.size(); ++i) {
-            if (!big[i] || openedHere[i] || B[i].level != 0 || s.hap >= (int)B[i].gt.size() || B[i].gt[s.hap] == 0) continue;
-            off.emplace_back(X(B[i].pos), std::max(X(B[i].end()), X(B[i].pos)));
+    // The alignment view's line tools, carried through this window at the same x
+    {
+        const ImU32 lineCol = skToU32(plot->opts.theme.lcJoins, 255);
+        if (plot->opts.centre_line && plot->mode == Manager::SINGLE) {
+            const float cx = X((rs + re) * 0.5);
+            dl->AddLine(ImVec2(cx, p0.y), ImVec2(cx, p1.y), lineCol, 1.0f);
         }
-        std::sort(off.begin(), off.end());
-        float x = p0.x;
-        for (const auto& o : off) {
-            if (o.first > x) dl->AddLine(ImVec2(x, yb), ImVec2(o.first, yb), accentCol, 3.0f);
-            x = std::max(x, o.second);
+        if (plot->selectedBasePos >= rs && plot->selectedBasePos < re && plot->selectedBaseChrom == rgn.chrom) {
+            const ImU32 col = skToU32(plot->opts.theme.lcSelectedBase, 140);
+            if (ppb < 4.0) {
+                const float cx = X(plot->selectedBasePos + 0.5);
+                dl->AddLine(ImVec2(cx, p0.y), ImVec2(cx, p1.y), col, 1.0f);
+            } else {
+                for (int k = 0; k < 2; ++k) {
+                    const float cx = X(plot->selectedBasePos + k);
+                    dl->AddLine(ImVec2(cx, p0.y), ImVec2(cx, p1.y), col, 1.0f);
+                }
+            }
         }
-        if (x < p1.x) dl->AddLine(ImVec2(x, yb), ImVec2(p1.x, yb), accentCol, 3.0f);
-        for (const auto& d : draws)
-            if (s.hap < (int)B[d.bi].gt.size() && B[d.bi].gt[s.hap] == d.ai) drawAllele(d, accentCol, 2.5f, 0, false);
+        // The line at the pointer ('line'): over the reads it is drawn down to here, and over
+        // this window, up through the reads as well
+        if (plot->drawLine && ImGui::IsMousePosValid(&io.MousePos) && (hovered || !io.WantCaptureMouse) &&
+            io.MousePos.x >= p0.x && io.MousePos.x <= p1.x) {
+            const float lw = std::max(1.0f, plot->opts.theme.lcJoins.getStrokeWidth() / ms);
+            dl->AddLine(ImVec2(io.MousePos.x, p0.y), ImVec2(io.MousePos.x, p1.y), lineCol, lw);
+            if (hovered)
+                ImGui::GetBackgroundDrawList()->AddLine(ImVec2(io.MousePos.x, plot->refSpace / ms),
+                                                        ImVec2(io.MousePos.x, (plot->fb_height - plot->sliderSpace) / ms), lineCol, lw);
+        }
     }
 
-    s.scrollMax = std::max(0.0f, (s.lanes + 1) * laneH - (p1.y - stripH - 12.0f - top));
+    s.scrollMax = std::max(0.0f, (s.lanes + 1) * laneH - (p1.y - below - top));
     if (s.scrollY < s.scrollMax) {  // more above
         const char* t = "more above: scroll";
         dl->AddText(ImVec2(p1.x - ImGui::CalcTextSize(t).x - 6.0f, p0.y + 4.0f), textCol, t);
@@ -552,9 +845,9 @@ static void drawCanvas(Manager::GwPlot* plot, bool& redraw) {
     }
     dl->PopClipRect();
 
-    // Hover and clicks: an allele or reference node, else the small-variant strip
+    // Hover and clicks: an allele or reference node, else a bar or tick of the small ones
     if (!hovered) return;
-    const ImVec2 m = ImGui::GetIO().MousePos;
+    const ImVec2 m = io.MousePos;
     int hb = -1, ha = 0;
     for (auto it = s.items.rbegin(); it != s.items.rend(); ++it) {
         if (m.x >= it->min.x && m.x <= it->max.x && m.y >= it->min.y && m.y <= it->max.y) {
@@ -564,25 +857,36 @@ static void drawCanvas(Manager::GwPlot* plot, bool& redraw) {
             break;
         }
     }
-    if (hb < 0 && m.y >= stripTop - 2 && m.y <= stripTop + stripH + 2) {
-        float best = 3.0f;
-        for (const Bar& bar : bars)
-            if (std::fabs(bar.x - m.x) <= best) { best = std::fabs(bar.x - m.x); hb = bar.bubble; }
-        if (hb >= 0 && B[hb].alleles.size() == 2) ha = 1;
+    if (hb < 0) {
+        const std::vector<Bar>* near = nullptr;
+        if (m.y >= stripTop - 2 && m.y <= stripTop + stripH + 2) near = &bars;
+        else if (m.y >= tickBase - 12 && m.y <= tickBase + 1) near = &ticks;
+        if (near) {
+            float best = std::max(3.0f, barW * 0.5f);
+            for (const Bar& bar : *near)
+                if (std::fabs(bar.x - m.x) <= best) { best = std::fabs(bar.x - m.x); hb = bar.bubble; }
+            if (hb >= 0 && B[hb].alleles.size() == 2) ha = 1;
+        }
     }
-    if (hb < 0) return;
+    if (hb < 0) {
+        if (clicked) s.hap = -1;  // a click off the alleles lets go of the haplotype
+        return;
+    }
     tooltip(s, w, hb, ha, supportOf(hb));
     const auto& b = B[hb];
-    {   // where the bubble lies in the alignment view: a band over the reads at the same x
+    {   // where the bubble lies in the alignment view: a band over the reads at the same x,
+        // stopping above the ideogram and the command box
         const float bx0 = X(b.pos), bx1 = std::max(X(b.end()), bx0 + 2.0f);
-        ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(bx0, plot->refSpace / ms), ImVec2(bx1, ImGui::GetIO().DisplaySize.y),
+        ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(bx0, plot->refSpace / ms),
+                                                      ImVec2(bx1, (plot->fb_height - plot->sliderSpace) / ms),
                                                       Themes::UI::u32(pal.accent, 0.16f));
     }
     if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+        s.dragged = true;  // its release is not a click
         const int pad = std::max(50, std::max(b.refLen, b.maxAltLen));
         execCommand(plot, "goto " + w.chrom + ":" + std::to_string(std::max(1, b.pos - pad)) + "-" + std::to_string(b.end() + pad), redraw);
     } else if (clicked && ha > 0) {
-        if (ImGui::GetIO().KeyShift && b.alleles[ha].len > b.refLen) {
+        if (io.KeyShift && b.alleles[ha].len > b.refLen) {
             plot->toggleExpandedInsertion(rgn.chrom, b.pos);
             redraw = true;
         } else {
@@ -659,7 +963,7 @@ void drawImGuiPangenome(Manager::GwPlot* plot, bool& redraw) {
     ImGuiIO& io = ImGui::GetIO();
     // Opens across the bottom of the alignment view; x inside it is the view's own (drawCanvas)
     const float dw = plot->drawingWidth() / plot->monitorScale;
-    const float h = std::min(300.0f, io.DisplaySize.y * 0.45f);
+    const float h = std::min(260.0f, io.DisplaySize.y * 0.4f);
     ImGui::SetNextWindowPos(ImVec2(0, io.DisplaySize.y - h - 70.0f), ImGuiCond_Appearing);
     ImGui::SetNextWindowSize(ImVec2(dw, h), ImGuiCond_Appearing);
     ImGui::SetNextWindowSizeConstraints(ImVec2(260, 140), ImVec2(io.DisplaySize.x, io.DisplaySize.y));
@@ -677,7 +981,7 @@ void drawImGuiPangenome(Manager::GwPlot* plot, bool& redraw) {
             ImGui::EndCombo();
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
-            ImGui::SetTooltip("Haplotype whose path through the bubbles is drawn in the accent colour");
+            ImGui::SetTooltip("Haplotype whose path through the bubbles is drawn in the accent colour.\nClick an allele to pick one that takes it; click off the alleles for none");
         ImGui::SameLine();
         ImGui::SetNextItemWidth(ImGui::CalcTextSize("00 alleles").x + style.FramePadding.x * 2 + 110.0f);
         ImGui::SliderInt("##pangenome_alleles", &s.maxAlleles, 1, 12, s.maxAlleles == 1 ? "%d allele" : "%d alleles");
@@ -688,6 +992,27 @@ void drawImGuiPangenome(Manager::GwPlot* plot, bool& redraw) {
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
             ImGui::SetTooltip("Count the loaded reads on the alleles of each bubble, by the length of\n"
                               "their insertions and deletions across it, and draw the alleles they support");
+        ImGui::SameLine();
+        {
+            const bool can = !plot->regions.empty() && plot->mode == Manager::SINGLE;
+            const int sel = can && plot->regionSelection >= 0 && plot->regionSelection < (int)plot->regions.size() ? plot->regionSelection : 0;
+            bool sorted = can && Utils::sortGroup(plot->regions[sel].sortOption) == Utils::SortType::PANGENOME;
+            ImGui::BeginDisabled(!can);
+            if (ImGui::Checkbox("Sort reads", &sorted)) execCommand(plot, sorted ? "sort pangenome" : "sort none", redraw);
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort | ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("Group the reads by the path they take through the bubbles where they split\n"
+                                  "('sort pangenome'). Unticking resets the view, including filters");
+            // Paths are made from the reads loaded: make them again once the view has left those
+            if (sorted && s.window && !s.job && s.window->chrom == plot->regions[sel].chrom &&
+                (s.pathsChrom != plot->regions[sel].chrom || plot->regions[sel].start >= s.pathsEnd || plot->regions[sel].end <= s.pathsStart)) {
+                const std::string key = plot->regions[sel].chrom + ":" + std::to_string(plot->regions[sel].start);
+                if (key != s.pathsTried) {
+                    s.pathsTried = key;
+                    execCommand(plot, "sort pangenome", redraw);
+                }
+            }
+        }
         std::string status;
         if (s.window) status = Utils::formatNum(s.drawnBubbles) + " bubbles, " + Utils::formatNum(s.smallBubbles) + " small sites  |  ";
         status += s.name;

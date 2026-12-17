@@ -133,6 +133,7 @@ namespace Utils {
         SUPPLEMENTARY = 64,
         DUP_FLAG = 80,       // not DUPLICATE: that is a macro in the Windows headers (nb30.h)
         SPLIT = 96,          // has an SA tag or is supplementary
+        PANGENOME = 112,     // path through the pangenome bubbles the read fits (Pangenome window)
     };
 
     inline SortType sortGroup(SortType s) { return static_cast<SortType>(s & ~POS); }

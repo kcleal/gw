@@ -263,6 +263,7 @@ namespace Utils {
             {SUPPLEMENTARY, "supplementary", "Supplementary"},
             {DUP_FLAG, "duplicate", "Duplicate"},
             {SPLIT, "split", "Split read"},
+            {PANGENOME, "pangenome", "Pangenome path"},
         };
         return groups;
     }
@@ -281,6 +282,7 @@ namespace Utils {
             case SUPPLEMENTARY: return category == 0 ? "Not supplementary" : "Supplementary";
             case DUP_FLAG: return category == 0 ? "Not duplicate" : "Duplicate";
             case SPLIT: return category == 0 ? "Not split" : "Split";
+            case PANGENOME: return category == 0 ? "No path" : "Path " + std::to_string(category);
             default: return "";
         }
     }

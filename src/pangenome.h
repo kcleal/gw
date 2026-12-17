@@ -20,6 +20,7 @@ namespace Pangenome {
     struct Allele {
         int len{0};     // bases, after the anchor base shared by all alleles is removed
         int count{0};   // haplotypes taking this allele
+        char base{0};   // the base, for an allele one base long
     };
 
     struct Bubble {

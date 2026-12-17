@@ -3384,6 +3384,24 @@ namespace Manager {
         clickedIdx = -1;
     }
 
+    void GwPlot::panRegionBy(int regionIdx, int bases) {
+        if (bases == 0 || regionIdx < 0 || regionIdx >= (int)regions.size()) return;
+        Utils::Region &region = regions[regionIdx];
+        const int span = region.end - region.start;
+        const int start = std::max(0, region.start + bases);
+        if (start == region.start) return;
+        const bool left = start < region.start;
+        region.start = start;
+        region.end = start + span;
+        fetchRefSeq(region);
+        if (span >= opts.low_memory || regionIdx != regionSelection) {
+            processed = false;
+            redraw = true;
+        } else {
+            updateRegionReads(left);
+        }
+    }
+
     void GwPlot::updateRegionReads(bool lt_last) {
         processed = true;
         redraw = true;

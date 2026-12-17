@@ -3477,6 +3477,11 @@ namespace Commands {
         if (group == Utils::SortType::NONE && (pos == -1 || parts.size() == 3)) {
             return Err::OPTION_NOT_SUPPORTED;
         }
+        if (group == Utils::SortType::PANGENOME &&
+            (p->mode == Manager::Show::TILED || !Menu::PangenomeView::computePaths(p))) {
+            out << termcolor::red << "Error:" << termcolor::reset << " " << Menu::PangenomeView::state().sortNote << "\n";
+            return Err::SILENT;
+        }
         if (p->mode == Manager::Show::TILED) {
             // Tiles take their regions from the variant file, so the sort is kept on the
             // plot and applied to each tile as it is drawn (the tile cache is cleared below)
