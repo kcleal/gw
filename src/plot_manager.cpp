@@ -2845,6 +2845,22 @@ namespace Manager {
         return opts.tab_track_height / std::max((double)tracks.size(), 1.0);
     }
 
+    int GwPlot::bamCovMax(int bamIdx) const {
+        if (bamIdx < 0 || bamIdx >= (int)bam_paths.size()) return 0;
+        auto it = bam_cov_max.find(bam_paths[bamIdx]);
+        return it == bam_cov_max.end() ? 0 : it->second;
+    }
+
+    void GwPlot::setBamCovMax(int bamIdx, int value) {
+        if (bamIdx < 0 || bamIdx >= (int)bam_paths.size()) return;
+        if (value > 0) bam_cov_max[bam_paths[bamIdx]] = value;
+        else bam_cov_max.erase(bam_paths[bamIdx]);
+        for (auto &cl : collections) cl.resetDrawState();
+        imageCache.clear();
+        imageCacheQueue.clear();
+        redraw = true;
+    }
+
     float GwPlot::tracksTop() const {
         // Below the panes: at the foot of the page, which is pageExtra below the window's
         return std::fmax((float)fb_height - sliderSpace + pageExtra - pageScroll - totalTabixY, refSpace - pageScroll);
@@ -3825,6 +3841,7 @@ namespace Manager {
         ctx.linkOp = opts.link_op;
         ctx.totalTabixY = totalTabixY;
         ctx.tracksTop = tracksTop();
+        ctx.covMax = &bam_cov_max;
         ctx.pointSlop = pointSlop;
         ctx.textDrop = textDrop;
         ctx.pH = pH;

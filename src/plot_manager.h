@@ -415,6 +415,11 @@ namespace Manager {
         // file, not per read collection, so names follow files when panes are added.
         std::map<std::string, std::string> bam_labels;
         std::string bamLabel(int bamIdx) const;  // the name, or the file name if unset
+        // The top of each file's coverage scale, keyed by bam_paths entry like bam_labels; absent =
+        // the deepest coverage in view. Set by clicking the number at the top of the coverage
+        std::map<std::string, int> bam_cov_max;
+        int bamCovMax(int bamIdx) const;           // 0 when the scale follows the data
+        void setBamCovMax(int bamIdx, int value);  // value <= 0 goes back to following the data
         std::vector<htsFile* > bams;
         std::vector<sam_hdr_t* > headers;
         std::vector<hts_idx_t* > indexes;

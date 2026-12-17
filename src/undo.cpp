@@ -117,8 +117,10 @@ namespace Undo {
             std::string label;
             float height{1};  // pane height weight
             bool fit{false};  // reads fitted to the pane
+            int covMax{0};    // coverage scale the user set; 0 follows the data
             bool operator==(const BamRec& o) const {
-                return header == o.header && hidden == o.hidden && label == o.label && height == o.height && fit == o.fit;
+                return header == o.header && hidden == o.hidden && label == o.label && height == o.height && fit == o.fit &&
+                       covMax == o.covMax;
             }
         };
 
@@ -206,7 +208,7 @@ namespace Undo {
             for (size_t i = 0; i < p.bams.size(); ++i) {
                 auto it = p.bam_labels.find(p.bam_paths[i]);
                 s.bams.push_back({p.headers[i], p.bamHidden((int)i), it == p.bam_labels.end() ? "" : it->second,
-                                  p.bamHeightWeight((int)i), p.bamFit((int)i)});
+                                  p.bamHeightWeight((int)i), p.bamFit((int)i), p.bamCovMax((int)i)});
             }
             for (auto& t : p.tracks) {
                 s.tracks.push_back({trackId(t), t.hidden, t.height_fraction, t.name,
@@ -594,6 +596,7 @@ namespace Undo {
                 if (b.height == 1.0f) p.bam_height_weights.erase(p.bam_paths[i]);
                 else p.bam_height_weights[p.bam_paths[i]] = b.height;
                 p.setBamFit(i, b.fit);
+                if (p.bamCovMax(i) != b.covMax) p.setBamCovMax(i, b.covMax);
                 p.setBamHidden(i, b.hidden);
             }
         }

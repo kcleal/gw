@@ -992,6 +992,53 @@ static void testPlotPick() {
     std::cout<<"Plot pick: ok\n";
 }
 
+// The number at the top of a coverage track sets that file's coverage scale: click it, type, Enter.
+// A higher top draws the same coverage lower; empty goes back to following the data
+static void testCoverageMaxLabel() {
+    Themes::IniOptions options;options.threads=1;options.theme=Themes::IgvTheme();options.theme.setAlphas();
+    std::vector<std::string> bams{"test/test.bam"},trk;
+    std::string reg="chr1:21000-23000";std::vector<Utils::Region> regions{Utils::parseRegion(reg)};
+    Manager::GwPlot g("test/test.fa",bams,options,regions,trk);
+    g.terminalOutput=false;g.resizeCanvas(1000,600);g.showUIOverlay=true;g.processed=false;g.drawScreen();
+    ImGui::CreateContext();
+    auto& io=ImGui::GetIO();
+    io.IniFilename=nullptr;io.DisplaySize={1000,600};io.DeltaTime=1.0f/60;
+    unsigned char* pixels;int w,h;io.Fonts->GetTexDataAsRGBA32(&pixels,&w,&h);
+    const float ms=std::max(1.0f,g.monitorScale);
+    auto frame=[&]{ImGui::NewFrame();bool redraw=false;Menu::drawImGuiDataLabels(&g,g.gap,g.fonts.overlayHeight,redraw);ImGui::Render();};
+    // How much of the coverage band is filled with the coverage colour: less when the scale is higher
+    const auto& cl0=g.collections[0];
+    auto covArea=[&]{
+        g.processed=false;g.drawScreen();
+        const SkColor cc=g.opts.theme.fcCoverage.getColor();
+        int n=0;
+        for(int y=(int)cl0.paneTop;y<(int)(cl0.paneTop+cl0.covH);++y)
+            for(int x=(int)cl0.xOffset;x<(int)(cl0.xOffset+cl0.regionPixels);++x){
+                const auto*px=(const unsigned char*)&g.pixelMemory[((size_t)y*g.fb_width+x)*4];
+                if(px[0]==SkColorGetB(cc)&&px[1]==SkColorGetG(cc)&&px[2]==SkColorGetR(cc)) ++n;}
+        return n;};
+    const int autoArea=covArea();
+    assert(autoArea>0 && g.bamCovMax(0)==0);
+    // Click the number, type 200, Enter
+    const float baseline=cl0.paneTop+cl0.covH*0.95f*0.3f+g.fonts.overlayHeight;
+    const ImVec2 at((cl0.xOffset+10*ms)/ms,(baseline-g.fonts.overlayHeight*0.5f)/ms);
+    io.AddMousePosEvent(at.x,at.y);frame();frame();
+    io.AddMouseButtonEvent(0,true);frame();io.AddMouseButtonEvent(0,false);frame();frame();frame();
+    io.AddInputCharactersUTF8("200");frame();
+    io.AddKeyEvent(ImGuiKey_Enter,true);frame();io.AddKeyEvent(ImGuiKey_Enter,false);frame();
+    assert(g.bamCovMax(0)==200);
+    const int fixedArea=covArea();
+    assert(fixedArea>0 && fixedArea*2<autoArea);  // a scale of 200 over a peak of 38: much lower
+    // Empty goes back to the data's scale
+    io.AddMousePosEvent(at.x,at.y);frame();frame();
+    io.AddMouseButtonEvent(0,true);frame();io.AddMouseButtonEvent(0,false);frame();frame();frame();
+    for(int k=0;k<4;++k){io.AddKeyEvent(ImGuiKey_Backspace,true);frame();io.AddKeyEvent(ImGuiKey_Backspace,false);frame();}
+    io.AddKeyEvent(ImGuiKey_Enter,true);frame();io.AddKeyEvent(ImGuiKey_Enter,false);frame();
+    assert(g.bamCovMax(0)==0 && covArea()==autoArea);
+    ImGui::DestroyContext();
+    std::cout<<"Coverage max label: ok\n";
+}
+
 static void testTranslationFrames() {
     Themes::IniOptions options;options.threads=1;
     std::vector<std::string> paths{"test/test.bam"},tracks;
@@ -1764,6 +1811,7 @@ int main() {
     testPageFootTab();
     testWheelScroll();
     testPlotPick();
+    testCoverageMaxLabel();
     testTranslationFrames();
     testHiddenMismatchPrefix();
     testLeftClipDrawingPastRightEdge();

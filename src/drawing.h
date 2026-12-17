@@ -56,6 +56,7 @@ namespace Drawing {
         int linkOp;
         float totalTabixY;
         float tracksTop{0};  // canvas y of the first annotation track (GwPlot::tracksTop())
+        const std::map<std::string, int> *covMax{nullptr};  // GwPlot::bam_cov_max: a fixed coverage scale by file
         float pointSlop;
         float textDrop;
         float pH;

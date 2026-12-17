@@ -97,6 +97,12 @@ namespace Drawing {
 
             float xScaling = cl.xScaling;
             float xOffset = cl.xOffset;
+            // A scale the user set for this file, or 0 to follow the deepest coverage in view
+            int fixedMax = 0;
+            if (ctx.covMax && cl.bamIdx < (int)bam_paths.size()) {
+                auto fm = ctx.covMax->find(bam_paths[cl.bamIdx]);
+                if (fm != ctx.covMax->end()) fixedMax = fm->second;
+            }
             bool draw_mismatch_info = (opts.snp_threshold > (int) cl.covArr.size()) && !cl.mmVector.empty();
             bool draw_reference_info = (draw_mismatch_info && opts.soft_clip_threshold > (int) cl.covArr.size());
             std::vector<Segs::Mismatches> &mmVector = cl.mmVector;
@@ -109,7 +115,8 @@ namespace Drawing {
                 float peak = 10;
                 for (float v : cl.sampledCov) peak = std::max(peak, v);
                 cl.maxCoverage = (int)peak;
-                float top = opts.log2_cov ? std::log2(peak) : std::min(peak, (float)std::max(1, opts.max_coverage));
+                float top = fixedMax > 0 ? (opts.log2_cov ? std::log2((float)std::max(2, fixedMax)) : (float)fixedMax)
+                          : opts.log2_cov ? std::log2(peak) : std::min(peak, (float)std::max(1, opts.max_coverage));
                 if (top <= 0) top = 1;
                 const float bottom = yOffsetAll + covY;
                 const float binW = cl.regionPixels / (float)cl.sampledCov.size();
@@ -126,7 +133,8 @@ namespace Drawing {
                 path.lineTo(xOffset + cl.regionPixels, bottom);
                 path.close();
                 canvas->drawPath(path.snapshot(), paint);
-                std::snprintf(indelChars, sizeof(indelChars), "~%d", (int)peak);  // approximate: sampled
+                if (fixedMax > 0) std::snprintf(indelChars, sizeof(indelChars), "%d", fixedMax);
+                else std::snprintf(indelChars, sizeof(indelChars), "~%d", (int)peak);  // approximate: sampled
                 canvas->drawTextBlob(SkTextBlob::MakeFromString(indelChars, fonts.overlay),
                                      xOffset + 8 * monitorScale, covY_f + yOffsetAll + fonts.overlayHeight, theme.tcDel);
                 path.reset();
@@ -174,11 +182,14 @@ namespace Drawing {
             cl.collection_processed = true;
             cl.maxCoverage = cMaxi;
 
+            if (fixedMax > 0) {  // the user's scale: deeper coverage is drawn at the top
+                cMaxi = fixedMax;
+            }
             if (opts.log2_cov) {
                 for (size_t i = 0; i < c.size(); ++i) {
                     if (c[i] > 0) { c[i] = std::log2(c[i]); }
                 }
-                cMax = std::log2(cMaxi);
+                cMax = std::log2((float)std::max(2, cMaxi));
             } else if (cMaxi < opts.max_coverage) {
                 cMax = cMaxi;
             } else {

@@ -302,6 +302,87 @@ void drawImGuiDataLabels(Manager::GwPlot* plot,
     }
 
     // ---------------------------------------------------------------------
+    // Coverage scale: the number at the top of each coverage track. Click it to type the
+    // top of the scale for that file (every region); empty or 0 follows the data again
+    // ---------------------------------------------------------------------
+
+    static int covEditing = -1;  // collection index being edited, or -1
+    static bool covJustOpened = false;
+    static char covBuf[16] = {};
+    if (!labels || plot->opts.max_coverage == 0) covEditing = -1;
+    for (size_t ci = 0; labels && plot->opts.max_coverage != 0 && ci < plot->collections.size(); ++ci) {
+        auto& cl = plot->collections[ci];
+        if (cl.bamIdx < 0 || cl.covH <= 0 || (cl.covArr.empty() && cl.sampledCov.empty())) continue;
+        const int fixed = plot->bamCovMax(cl.bamIdx);
+        // Where drawCoverage() writes it: 8 px in, its baseline a line below 30% of the coverage
+        int autoMax = std::max(10, cl.maxCoverage);
+        if (!plot->opts.log2_cov && plot->opts.max_coverage > 0) autoMax = std::min(autoMax, plot->opts.max_coverage);
+        const std::string shown = fixed > 0 ? std::to_string(fixed)
+                                : (cl.sampledCov.empty() ? std::to_string(autoMax) : "~" + std::to_string(cl.maxCoverage));
+        const float baseline = cl.paneTop + cl.covH * 0.95f * 0.3f + plot->fonts.overlayHeight;
+        const float lx = cl.xOffset + 4 * ms;
+        const float ly = baseline - plot->fonts.overlayHeight - 3 * ms;
+        const float lw = plot->fonts.overlay.measureText(shown.c_str(), shown.size(), SkTextEncoding::kUTF8) + 8 * ms;
+        const float lh = plot->fonts.overlayHeight + 6 * ms;
+        if (!inPageView(ly, lh)) {
+            if (covEditing == (int)ci) covEditing = -1;  // scrolled away
+            continue;
+        }
+        const float sx = lx / ms, sy = ly / ms, sw = lw / ms, sh = lh / ms;
+        char winLabel[64];
+        std::snprintf(winLabel, sizeof(winLabel), "##datalabel_cov%d", (int)ci);
+        if (covEditing == (int)ci) {
+            // ── Editing mode, as for the file names ───────────────────
+            ImGui::SetNextWindowPos(ImVec2(sx, sy), ImGuiCond_Always);
+            ImGui::SetNextWindowSize(ImVec2(std::max(sw, 80.0f), sh + 4), ImGuiCond_Always);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+            ImGui::PushStyleColor(ImGuiCol_FrameBg, editBg);
+            ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, editBg);
+            ImGui::PushStyleColor(ImGuiCol_FrameBgActive, editBg);
+            ImGui::Begin(winLabel, nullptr,
+                         (flags & ~ImGuiWindowFlags_NoBringToFrontOnFocus) & ~ImGuiWindowFlags_NoBackground);
+            ImGui::SetCursorPos(ImVec2(0, 0));
+            ImGui::PushItemWidth(std::max(sw, 80.0f));
+            if (covJustOpened) {
+                ImGui::SetKeyboardFocusHere();
+                covJustOpened = false;
+            }
+            if (ImGui::InputTextWithHint("##edit", "auto", covBuf, sizeof(covBuf),
+                                         ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CharsDecimal)) {
+                int v = 0;
+                try { v = std::stoi(covBuf); } catch (...) { v = 0; }
+                plot->setBamCovMax(cl.bamIdx, v);
+                covEditing = -1;
+                redraw = true;
+                plot->processed = false;
+            }
+            if (ImGui::IsItemDeactivated() && covEditing == (int)ci) covEditing = -1;
+            ImGui::PopItemWidth();
+            ImGui::End();
+            ImGui::PopStyleColor(3);
+            ImGui::PopStyleVar();
+        } else {
+            // ── Invisible click area over the number ─────────────────
+            ImGui::SetNextWindowPos(ImVec2(sx, sy), ImGuiCond_Always);
+            ImGui::SetNextWindowSize(ImVec2(sw, sh), ImGuiCond_Always);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+            ImGui::Begin(winLabel, nullptr, flags);
+            ImGui::SetCursorPos(ImVec2(0, 0));
+            if (ImGui::InvisibleButton("##click", ImVec2(sw, sh))) {
+                covEditing = (int)ci;
+                covJustOpened = true;
+                std::snprintf(covBuf, sizeof(covBuf), "%s", fixed > 0 ? std::to_string(fixed).c_str() : "");
+            }
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+                if (fixed > 0) ImGui::SetTooltip("Coverage scale fixed at %d. Click to change; leave it empty to follow the data", fixed);
+                else ImGui::SetTooltip("Click to set the top of the coverage scale");
+            }
+            ImGui::End();
+            ImGui::PopStyleVar();
+        }
+    }
+
+    // ---------------------------------------------------------------------
     // Track labels
     // ---------------------------------------------------------------------
 

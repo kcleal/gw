@@ -21,14 +21,17 @@ The command bar and the command line are optional shortcuts to the same actions.
 | **3** | Region box | Shows the locus in view. Click it, type a locus or feature name and press `Enter` to go there |
 | **4** | Region buttons | `+` adds a copy of the region as a new column; `x` closes the region |
 | **5** | Scale bar and reference | Drag along the scale bar to zoom to a selection. Bases are drawn when zoomed in |
-| **6** | Coverage | Read depth; the number on the left is the maximum. Click for per-base counts |
+| **6** | Coverage | Read depth; the number on the left is the top of the scale. Click it to set the scale for that file, or click the coverage for per-base counts |
 | **7** | Alignments | One row of reads per level. Click a read for its details |
 | **8** | Scrollbar | Scroll through the read rows when they do not all fit |
 | **9** | Tracks | Annotation tracks. Click a feature for its details; drag the line above to resize |
 | **10** | Ideogram | Position on the chromosome. Click the chromosome name to pick another |
 | **11** | [Command bar](#command-bar) | Shows the position under the pointer; press `/` to type a command |
 
-File-name labels (for example `demo1.bam`) can be clicked to rename them.
+File-name labels (for example `demo1.bam`) can be clicked to rename them. In the same way, click the number at
+the top of a file's coverage to type the top of its scale (for example `200`) and press `Enter`: deeper coverage
+is drawn at the top, and the scale stays put as you move. It applies to that file in every region. Clear the box
+and press `Enter` to follow the data again.
 
 ## Moving around
 
