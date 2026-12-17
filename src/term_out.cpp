@@ -46,6 +46,7 @@ namespace Term {
         out << termcolor::green << "sync-regions     on/off?         " << termcolor::reset << "Pan and zoom all regions together\n";
         out << termcolor::green << "count            expression?     " << termcolor::reset << "Count reads. See filter for example expressions'\n";
         out << termcolor::green << "cov              value?          " << termcolor::reset << "Change max coverage value. Use 'cov' to toggle coverage\n";
+        out << termcolor::green << "dock             on/off?         " << termcolor::reset << "Dock Tools, Variants, Circos and info popups on the right,\n                                 or float them\n";
         out << termcolor::green << "edges                            " << termcolor::reset << "Toggle edges\n";
         out << termcolor::green << "expand-tracks                    " << termcolor::reset << "Toggle showing expanded tracks\n";
         out << termcolor::green << "filter           expression      " << termcolor::reset << "Examples 'filter mapq > 0', 'filter soft-clips >= 30'\n                                 'filter sa at chr1:1-20000'\n";
@@ -508,10 +509,17 @@ namespace Term {
                    "        expand-ins clear          # close them all\n\n";
         } else if (s == "centre-line" || s == "center-line") {
             out << "    Toggle a line down the middle of each region view. Zoomed in far enough to see\n"
-                   "        bases, two lines frame the centre base.\n"
+                   "        bases, two lines frame the centre base. For this session only; the tick box\n"
+                   "        in the display menu also saves it.\n"
                    "    Examples:\n"
                    "        centre-line\n"
                    "        centre-line on\n\n";
+        } else if (s == "dock") {
+            out << "    Dock Tools, the Variants table, the Circos plot and the info popups on the right of\n"
+                   "        the window, or float them. Like the dock_windows setting, for this session only.\n"
+                   "    Examples:\n"
+                   "        dock\n"
+                   "        dock on\n\n";
         } else if (s == "circos") {
             out << "    Open or close the Circos plot of the current variant file.\n"
                    "        It docks under the Variants table and follows the table's filters.\n"

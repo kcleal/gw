@@ -91,8 +91,8 @@ bam-height equal
 - ## centre-line, center-line
 
 Draw a line down the middle of each region. When zoomed in far enough to see bases, two lines
-frame the centre base instead. Also a tick box in the display menu (the second button at the
-top left).
+frame the centre base instead. The command applies to this session only; the tick box in the
+display menu (the second button at the top left) also saves it as your default.
 
 ```shell
 centre-line           # switch it on or off
@@ -231,6 +231,19 @@ count flag & proper-pair
 - ## cov
 
 Toggles the coverage track, turning it off/on. Use `cov NUMBER` to cap the coverage scale.
+<br>
+
+- ## dock
+
+Dock Tools, the Variants table, the Circos plot and the info popups down the right of the window,
+or float them. It does what the `dock_windows` setting does, for this session only. Each window
+also has a **D** button in its title bar to dock or float it on its own.
+
+```shell
+dock         # switch between docked and floating
+dock on
+dock off
+```
 <br>
 
 - ## edges

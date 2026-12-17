@@ -3004,14 +3004,34 @@ namespace Commands {
                 return Err::SILENT;
             }
         }
+        // For this session only: startup commands (e.g. the web demo's) must not change the saved
+        // setting. The display menu's tick box saves it as well
         p->opts.centre_line = on;
-        p->opts.myIni["general"]["centre_line"] = on ? "true" : "false";
         p->redraw = true;
         return Err::NONE;
     }
 
     // max-view [size | off]: beyond this region length, show sampled coverage and no reads
     // circos [on|off]; circos chroms chr1,chr2 | all | main | autosomes | variants | default;
+    // dock [on|off]: docks or floats Tools, Variants, Circos and the info popups, as the
+    // 'dock_windows' setting does, for this session only
+    Err dock_command(Plot* p, const std::vector<std::string>& parts, std::ostream& out) {
+        bool on = !p->labelTableDocked;
+        if (parts.size() > 1) {
+            std::string v = parts[1];
+            std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) { return std::tolower(c); });
+            if (v == "on" || v == "true" || v == "1") on = true;
+            else if (v == "off" || v == "false" || v == "0") on = false;
+            else {
+                out << termcolor::red << "Error:" << termcolor::reset << " expected 'on' or 'off'\n";
+                return Err::SILENT;
+            }
+        }
+        p->setAllDocked(on);
+        p->redraw = true;
+        return Err::NONE;
+    }
+
     // circos clusters on | off | size (kb unless given, e.g. 500kb, 2mb); circos coverage on|off
     Err circos_command(Plot* p, const std::vector<std::string>& parts, std::ostream& out) {
         auto& s = Menu::Circos::state();
@@ -3648,6 +3668,7 @@ namespace Commands {
                 {"center-line", PARAMS { return set_centre_line(p, parts, out); }},
                 {"max-view", PARAMS { return set_max_view(p, parts, out); }},
                 {"circos",   PARAMS { return circos_command(p, parts, out); }},
+                {"dock",     PARAMS { return dock_command(p, parts, out); }},
                 {"track-labels", PARAMS { return set_track_labels(p, parts, out); }},
                 {"track-scroll", PARAMS { return set_track_scroll(p, parts, out); }},
                 {"sort",     PARAMS { return sort_command(p, command, parts, out); }},

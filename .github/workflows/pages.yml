@@ -108,12 +108,13 @@ jobs:
           # index.html starts GW empty: a reference comes from the Online genomes
           # button, Open, or a dropped BAM/VCF (its matching reference opens with it).
           # demo.html loads the bundled example: hg19 chr1:1-120,000 with simulated reads, genes and
-          # RepeatMasker (made by test/make_demo_data.py), and the hg19 ideogram. It also opens a small VCF
-          # of variants in five hotspots (test/make_demo_variants.py) with the Circos plot cut down
-          # to its clusters; 'load' moves the view to the first variant, so 'goto' puts it back. The WASM build mounts
+          # RepeatMasker (made by test/make_demo_data.py), and the hg19 ideogram. It also opens the variants
+          # simulated into those reads (test/make_demo_variants.py: 4 SVs, SNVs and indels) in the Variants
+          # table and the Circos plot with its coverage ring, both docked, with the centre line off.
+          # 'load' moves the view to the first variant, so 'goto' puts it back. The WASM build mounts
           # http(s) genome URLs over HTTP range reads at startup.
           sed $COMMON -e "s|<script async src=|<script>window.GW_ARGS=[];</script><script async src=|" gw.html > "$GITHUB_WORKSPACE/app/index.html"
-          sed $COMMON -e "s|<script async src=|<script>window.GW_ARGS=['/test.fa','-b','/test.bam','-r','chr1:19000-27000','--track','/demo_genes.gff3.gz','--track','/demo_rmsk.bed.gz','--ideogram','/hg19.cytoBand.bed','-c','load /demo_variants.vcf','-c','circos chroms chr1','-c','circos clusters 5kb','-c','goto chr1:19000-27000'];</script><script async src=|" gw.html > "$GITHUB_WORKSPACE/app/demo.html"
+          sed $COMMON -e "s|<script async src=|<script>window.GW_ARGS=['/test.fa','-b','/test.bam','-r','chr1:19000-27000','--track','/demo_genes.gff3.gz','--track','/demo_rmsk.bed.gz','--ideogram','/hg19.cytoBand.bed','-c','load /demo_variants.vcf','-c','dock on','-c','centre-line off','-c','circos chroms chr1','-c','circos coverage on','-c','goto chr1:19000-27000'];</script><script async src=|" gw.html > "$GITHUB_WORKSPACE/app/demo.html"
           # Visit counts on the published app pages only (Cloudflare Web Analytics: no cookies).
           # The token is public: it is in the pages' source
           CF_BEACON="<script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{\"token\": \"98be2ea1432e4c5da8555a0e6bfc2be7\"}'></script>"

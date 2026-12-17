@@ -8,6 +8,7 @@ Writes, in this folder:
                                 structural variants (see VARIANTS below)
   demo_rmsk.bed.gz (+ .tbi)     UCSC RepeatMasker for the same span
   demo_genes.gff3.gz (+ .tbi)   NCBI RefSeq genes for the same span, as GFF3
+The matching truth VCF, demo_variants.vcf, is written by make_demo_variants.py.
 
 Sequence, RepeatMasker and RefSeq rows come from UCSC's public API (api.genome.ucsc.edu).
 Simulated reads are named sim_*, so re-running replaces them rather than adding more.
@@ -99,8 +100,9 @@ def write_genes():
     pysam.tabix_index(path, preset="gff", force=True)
 
 
-def haplotypes(ref):
-    """Two haplotypes as lists of (base, origin): origin is (refPos, strand) or None for novel bases."""
+def small_variants(ref):
+    """SNPs {pos: (alt, haplotypes)} and indels {pos: (kind, length or bases, haplotypes)}, 0-based.
+    Draws from the seeded random stream, so it must run first (make_demo_variants.py replays it)."""
     sv_spans = [(s - 300, (s + l if k == "insertion" else l) + 300) for k, (s, l) in VARIANTS.items()]
     near_sv = lambda p: any(a <= p < b for a, b in sv_spans)
     snps, indels = {}, {}
@@ -116,6 +118,12 @@ def haplotypes(ref):
             indels[p] = ("del", random.randint(1, 12), which)
         else:
             indels[p] = ("ins", "".join(random.choice("ACGT") for _ in range(random.randint(1, 10))), which)
+    return snps, indels
+
+
+def haplotypes(ref):
+    """Two haplotypes as lists of (base, origin): origin is (refPos, strand) or None for novel bases."""
+    snps, indels = small_variants(ref)
 
     def build(hap):
         out, i = [], SIM_START - 1000

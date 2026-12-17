@@ -17,10 +17,11 @@ as a local file. Stop the server with Ctrl-C. GW starts with nothing loaded; to 
 bundled demo reference, BAM, gene and RepeatMasker tracks, set
 `window.GW_ARGS=['/test.fa','-b','/test.bam','-r','chr1:19000-27000','--track','/demo_genes.gff3.gz','--track','/demo_rmsk.bed.gz','--ideogram','/hg19.cytoBand.bed']`
 before `gw.js` loads. The demo data covers hg19 chr1:1-120,000 and is made by
-`test/make_demo_data.py`. The published `demo.html` also opens `/demo_variants.vcf`, a small VCF
-of variants in five hotspots made by `test/make_demo_variants.py`, with the Circos plot cut down to
-its clusters: it adds
-`'-c','load /demo_variants.vcf','-c','circos chroms chr1','-c','circos clusters 5kb','-c','goto chr1:19000-27000'`.
+`test/make_demo_data.py`. The published `demo.html` also opens `/demo_variants.vcf`, the variants
+simulated into the demo reads (4 SVs plus SNVs and small indels, written by
+`test/make_demo_variants.py`), in the Variants table and the Circos plot, both docked, with the
+centre line off: it adds
+`'-c','load /demo_variants.vcf','-c','dock on','-c','centre-line off','-c','circos chroms chr1','-c','circos coverage on','-c','goto chr1:19000-27000'`.
 
 ## Rebuild GW using existing WASM dependencies
 

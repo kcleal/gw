@@ -65,8 +65,8 @@ namespace Menu {
                                                             "grid", "font-size", "find", "filter", "expand-tracks", "edges", "cov",  "count", "alignments", "add", "min-junction-reads", "strand"};
 
     // Every command offered by the command bar, in the order listed
-    constexpr std::array<const char*, 75> commandList = {
-        "add", "alignments", "bam-fit", "bam-height", "centre-line", "circos", "clear-markers", "clear-roi", "colour", "colour-by", "count", "cov", "edges", "expand-ins", "expand-tracks", "filter",
+    constexpr std::array<const char*, 76> commandList = {
+        "add", "alignments", "bam-fit", "bam-height", "centre-line", "circos", "clear-markers", "clear-roi", "colour", "colour-by", "count", "cov", "dock", "edges", "expand-ins", "expand-tracks", "filter",
         "find", "font-size", "goto", "grid", "header", "help", "hide", "ideogram", "indel-length", "indels", "introns",
         "labels", "line", "link", "load", "log2-cov", "marker", "mate", "mate add", "max-view", "min-junction-reads", "mismatches",
         "mods", "move-bam", "move-track", "name", "online", "quit", "redo", "refresh", "region-width", "remove", "remove-filter", "remove-marker",
