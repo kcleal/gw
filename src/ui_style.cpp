@@ -214,7 +214,8 @@ namespace Themes {
             c[ImGuiCol_WindowBg]             = p.panel;
             c[ImGuiCol_ChildBg]              = clear;
             c[ImGuiCol_PopupBg]              = p.popup;
-            c[ImGuiCol_Border]               = p.border;
+            // Window outlines need more weight than dividers to show on a light canvas
+            c[ImGuiCol_Border]               = p.light ? mix(p.border, p.text, 0.2f) : p.border;
             c[ImGuiCol_BorderShadow]         = clear;
             c[ImGuiCol_FrameBg]              = p.card;
             c[ImGuiCol_FrameBgHovered]       = p.hover;
