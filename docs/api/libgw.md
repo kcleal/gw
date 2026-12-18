@@ -66,7 +66,7 @@ int main() {
     if (opts.readIni()) {              // use the user's .gw.ini if there is one
         opts.getOptionsFromIni();
     }
-    opts.theme_str = "slate";          // igv, dark, slate, tide or frost
+    opts.theme_str = "slate";          // igv, dark, slate, tide, frost, okabe or okabe-light
     opts.setTheme(opts.theme_str);
     opts.dimensions = {1200, 600};     // image size in pixels
     opts.no_show = true;

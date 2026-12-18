@@ -368,6 +368,8 @@ namespace Themes {
         else if (theme_name == "slate") applyImGuiTheme(SlateTheme());
         else if (theme_name == "tide") applyImGuiTheme(TideTheme());
         else if (theme_name == "frost") applyImGuiTheme(FrostTheme());
+        else if (theme_name == "okabe") applyImGuiTheme(OkabeTheme());
+        else if (theme_name == "okabe-light") applyImGuiTheme(OkabeLightTheme());
         else applyImGuiTheme(DarkTheme());
     }
 }
