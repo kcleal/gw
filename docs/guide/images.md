@@ -45,7 +45,7 @@ gw hg19 -b HG002.bwa.bam -v variants1.vcf -v variants2.vcf        # tiles from t
 bcftools view -r chr1:1-1000000 your.bcf | gw hg38 -b your.bam -v -
 ```
 
-Output options: `--dims`, `--theme` (`igv`, `dark`, `slate`, `tide`, `frost`), `--font-size`,
+Output options: `--dims`, `--theme` (`igv`, `dark`, `slate`, `tide`, `frost`, `okabe`, `okabe-light`), `--font-size`,
 `--ylim`, `--cov`, `--ideogram`, `--fmt`, `-f`/`--outdir`.
 
 The `snapshot` command (alias `s`) saves a PNG of the current view.

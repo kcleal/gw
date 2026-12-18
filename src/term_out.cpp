@@ -90,7 +90,7 @@ namespace Term {
         out << termcolor::green << "strand           +/-?            " << termcolor::reset << "Toggle or set the strand shown: on - the reference is\n                                 complemented and the - strand translated (or click the triangle)\n";
         out << termcolor::green << "tab-track-height number          " << termcolor::reset << "Fraction of the window used by all tabix tracks\n";
         out << termcolor::green << "tags                             " << termcolor::reset << "Print selected sam tags\n";
-        out << termcolor::green << "theme            name            " << termcolor::reset << "Switch color theme: igv, dark, slate, tide or frost\n";
+        out << termcolor::green << "theme            name            " << termcolor::reset << "Switch color theme: igv, dark, slate, tide, frost, okabe or okabe-light (both colour-blind safe)\n";
         out << termcolor::green << "translate        on/off/frame/   " << termcolor::reset << "Toggle translation track. 'translate frame 1-3',\n";
         out << termcolor::green << "                 strand/code     " << termcolor::reset << "'translate strand +/-', 'translate code N'\n";
         out << termcolor::green << "tiles            on/off?         " << termcolor::reset << "Switch between tiled variant images and the alignment view\n";
@@ -600,7 +600,7 @@ namespace Term {
                    "        track-scroll 0               # switch track 0 between fit and scroll\n"
                    "        track-scroll genes scroll    # match a track by name\n\n";
         } else if (s == "theme") {
-            out << "    Switch the theme.\n        Currently 'igv', 'dark', 'slate', 'tide' or 'frost' themes are supported.\n\n";
+            out << "    Switch the theme.\n        Currently 'igv', 'dark', 'slate', 'tide', 'frost', 'okabe' or 'okabe-light' themes are supported.\n        'okabe' (dark) and 'okabe-light' use colours chosen for colour-blind users.\n\n";
         } else if (s == "translate") {
             out << "    Toggle the translation track.\n"
                    "        Shows a compact 3-frame translation track below the reference.\n"

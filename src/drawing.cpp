@@ -3552,7 +3552,7 @@ namespace Drawing {
 
         light_paint = opts.theme.lcLightJoins;
 
-        line.setColor((opts.theme_str == "dark" || opts.theme_str == "tide") ? SK_ColorGRAY : SK_ColorBLACK);
+        line.setColor((opts.theme_str == "dark" || opts.theme_str == "tide" || opts.theme_str == "okabe") ? SK_ColorGRAY : SK_ColorBLACK);
         line.setStrokeWidth(monitorScale);
         line.setStyle(SkPaint::kStroke_Style);
         SkRect rect{};

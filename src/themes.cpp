@@ -696,13 +696,119 @@ namespace Themes {
         ecSplit.setStrokeWidth(1);
     }
 
+    EXPORT OkabeTheme::OkabeTheme() {
+        name = "okabe";
+        // Colours that have to be told apart were tuned for protanopia, deuteranopia and tritanopia
+        fcAccent.setARGB(255, 80, 160, 255);
+        fcCoverage.setARGB(255, 96, 104, 116);
+        fcTrack.setARGB(220, 206, 214, 224);
+        bgPaint.setARGB(255, 15, 17, 21);
+        bgPaintTiled.setARGB(255, 26, 29, 35);
+        bgMenu.setARGB(255, 21, 24, 29);
+        fcNormal.setARGB(255, 74, 80, 90);
+        fcDel.setARGB(255, 250, 118, 20);
+        fcIns.setARGB(255, 186, 96, 200);
+        fcDup.setARGB(255, 40, 112, 246);
+        fcInvF.setARGB(255, 60, 176, 104);
+        fcInvR.setARGB(255, 250, 240, 80);
+        fcTra.setARGB(255, 232, 122, 170);
+        fcSoftClip.setARGB(255, 110, 232, 240);
+        fcA.setARGB(255, 20, 214, 124);
+        fcT.setARGB(255, 214, 72, 28);
+        fcC.setARGB(255, 52, 140, 255);
+        fcG.setARGB(255, 255, 206, 60);
+        fcN.setARGB(255, 186, 196, 204);
+        fc5mc.setARGB(227, 40, 220, 255);
+        fc5hmc.setARGB(227, 255, 190, 50);
+        fcUnmod.setARGB(227, 150, 160, 170);  // neutral grey, so only the modified bases carry a hue
+        lcJoins.setARGB(255, 150, 158, 170);
+        lcLightJoins.setARGB(255, 84, 90, 102);
+        lcGTFJoins.setARGB(255, 130, 150, 180);
+        lcLabel.setARGB(255, 184, 192, 202);
+        lcBright.setARGB(255, 240, 243, 247);
+        fcDelDot.setARGB(255, 235, 238, 242);
+        lcGap.setARGB(255, 74, 80, 90);
+        tcDel.setARGB(255, 240, 243, 247);
+        tcLabels.setARGB(255, 240, 243, 247);
+        tcIns.setARGB(255, 255, 255, 255);
+        tcBackground.setARGB(255, 15, 17, 21);
+        fcMarkers.setARGB(255, 220, 226, 234);
+        fcCodonStart.setARGB(255, 40, 130, 220);
+        fcCodonStop.setARGB(255, 226, 110, 30);
+        fcCodonOther.setARGB(255, 74, 80, 90);
+        bgCodonSelected.setARGB(255, 48, 54, 64);
+        fcSelectedBase.setARGB(60, 255, 255, 255);
+        fcSelectedCodon.setARGB(80, 255, 255, 255);
+        lcSelectedBase.setARGB(255, 240, 243, 247);
+        lcCodonTick.setARGB(100, 255, 255, 255);
+        ecSelected.setARGB(255, 255, 255, 255);  // white: no read colour is white
+        ecSelected.setStyle(SkPaint::kStroke_Style);
+        ecSelected.setStrokeWidth(2);
+        ecSplit.setARGB(255, 130, 190, 255);
+        ecSplit.setStyle(SkPaint::kStroke_Style);
+        ecSplit.setStrokeWidth(1);
+    }
+
+    EXPORT OkabeLightTheme::OkabeLightTheme() {
+        name = "okabe-light";
+        // Light counterpart of okabe, tuned the same way for protanopia, deuteranopia and tritanopia
+        fcAccent.setARGB(255, 28, 84, 200);
+        fcCoverage.setARGB(255, 176, 182, 192);
+        fcTrack.setARGB(225, 40, 44, 54);
+        bgPaint.setARGB(255, 250, 250, 251);
+        bgPaintTiled.setARGB(255, 238, 240, 243);
+        bgMenu.setARGB(255, 244, 245, 247);
+        fcNormal.setARGB(255, 198, 203, 210);
+        fcDel.setARGB(255, 216, 88, 6);
+        fcIns.setARGB(255, 100, 14, 166);
+        fcDup.setARGB(255, 28, 60, 240);
+        fcInvF.setARGB(255, 20, 110, 66);
+        fcInvR.setARGB(255, 245, 180, 0);
+        fcTra.setARGB(255, 184, 70, 160);
+        fcSoftClip.setARGB(255, 0, 176, 246);
+        fcA.setARGB(255, 36, 176, 92);
+        fcT.setARGB(255, 170, 20, 20);
+        fcC.setARGB(255, 40, 90, 245);
+        fcG.setARGB(255, 245, 176, 20);
+        fcN.setARGB(255, 108, 104, 112);
+        fc5mc.setARGB(255, 0, 160, 220);
+        fc5hmc.setARGB(255, 226, 130, 0);
+        fcUnmod.setARGB(255, 130, 136, 146);  // neutral grey, so only the modified bases carry a hue
+        lcJoins.setARGB(255, 92, 98, 110);
+        lcLightJoins.setARGB(255, 160, 166, 176);
+        lcGTFJoins.setARGB(255, 110, 130, 170);
+        lcLabel.setARGB(255, 78, 84, 96);
+        lcBright.setARGB(255, 20, 22, 28);
+        fcDelDot.setARGB(255, 40, 44, 52);
+        lcGap.setARGB(255, 198, 203, 210);
+        tcDel.setARGB(255, 40, 44, 52);
+        tcLabels.setARGB(255, 20, 22, 28);
+        tcIns.setARGB(255, 255, 255, 255);
+        tcBackground.setARGB(255, 250, 250, 251);
+        fcMarkers.setARGB(255, 20, 22, 28);
+        fcCodonStart.setARGB(255, 40, 110, 230);
+        fcCodonStop.setARGB(255, 222, 110, 30);
+        fcCodonOther.setARGB(255, 214, 218, 224);
+        bgCodonSelected.setARGB(255, 230, 233, 238);
+        fcSelectedBase.setARGB(60, 20, 22, 28);
+        fcSelectedCodon.setARGB(80, 20, 22, 28);
+        lcSelectedBase.setARGB(255, 20, 22, 28);
+        lcCodonTick.setARGB(100, 20, 22, 28);
+        ecSelected.setARGB(255, 20, 22, 28);  // near-black: no read colour is black
+        ecSelected.setStyle(SkPaint::kStroke_Style);
+        ecSelected.setStrokeWidth(2);
+        ecSplit.setARGB(255, 40, 90, 245);
+        ecSplit.setStyle(SkPaint::kStroke_Style);
+        ecSplit.setStrokeWidth(1);
+    }
+
     const std::vector<std::string>& baseThemeNames() {
-        static const std::vector<std::string> names = {"dark", "igv", "slate", "tide", "frost"};
+        static const std::vector<std::string> names = {"dark", "igv", "slate", "tide", "frost", "okabe", "okabe-light"};
         return names;
     }
 
     bool isLightTheme(const std::string& name) {
-        return name == "igv" || name == "frost";
+        return name == "igv" || name == "frost" || name == "okabe-light";
     }
 
     bool isBaseTheme(const std::string& name) {
@@ -779,7 +885,7 @@ namespace Themes {
 
     void IniOptions::setTheme(std::string &name) {
         if (!isBaseTheme(name)) {
-            std::cerr << "theme must be dark, igv, slate, tide, or frost\n";
+            std::cerr << "theme must be dark, igv, slate, tide, frost, okabe, or okabe-light\n";
             return;
         }
         theme_str = name;

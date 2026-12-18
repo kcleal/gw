@@ -177,10 +177,25 @@ namespace Themes {
         ~FrostTheme() = default;
     };
 
+    // Colour-blind-safe dark theme: neutral near-black background, read and base colours
+    // that stay apart under protanopia, deuteranopia and tritanopia
+    class EXPORT OkabeTheme: public BaseTheme {
+    public:
+        OkabeTheme();
+        ~OkabeTheme() = default;
+    };
+
+    // Colour-blind-safe light theme, the counterpart of okabe
+    class EXPORT OkabeLightTheme: public BaseTheme {
+    public:
+        OkabeLightTheme();
+        ~OkabeLightTheme() = default;
+    };
+
     // Built-in base themes, in menu order
     EXPORT const std::vector<std::string>& baseThemeNames();
     EXPORT bool isBaseTheme(const std::string& name);
-    // Base themes with a light background (igv, frost)
+    // Base themes with a light background (igv, frost, okabe-light)
     EXPORT bool isLightTheme(const std::string& name);
 
     struct CustomTheme {
@@ -308,7 +323,7 @@ namespace Themes {
 
     // Styles the ImGui menus and dialogs from the theme's colours (see ui_style.h)
     void applyImGuiTheme(const BaseTheme &theme);
-    // As above, for a built-in theme by name (dark, igv, slate, tide, frost)
+    // As above, for a built-in theme by name (dark, igv, slate, tide, frost, okabe, okabe-light)
     void applyImGuiTheme(const std::string &theme_name);
 
     void readIdeogramFile(const std::string &file_path, std::unordered_map<std::string, std::vector<Ideo::Band>> &ideogram,

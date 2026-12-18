@@ -72,6 +72,8 @@ namespace Themes {
         else if (theme_str == "slate") theme = SlateTheme();
         else if (theme_str == "tide") theme = TideTheme();
         else if (theme_str == "frost") theme = FrostTheme();
+        else if (theme_str == "okabe") theme = OkabeTheme();
+        else if (theme_str == "okabe-light") theme = OkabeLightTheme();
         else { theme_str = "dark"; theme = DarkTheme(); }
         if (custom_theme_enabled) theme.colorOverrides = custom_theme_colors;
         theme.setAlphas();
@@ -233,7 +235,7 @@ namespace Themes {
                     throw std::runtime_error("Unknown theme field: " + field.first);
             const auto& name = value.at("name"); const auto& base = value.at("base");
             if (name.type != JsonValue::String || base.type != JsonValue::String || !validBase(base.text))
-                throw std::runtime_error("Theme requires a name and a dark, igv, slate, tide, or frost base");
+                throw std::runtime_error("Theme requires a name and a dark, igv, slate, tide, frost, okabe, or okabe-light base");
             return {themeName(name.text), base.text, readColors(value.at("colors"))};
         }
     }

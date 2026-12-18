@@ -908,7 +908,7 @@ Alternatively supply a list of tags to print out:
 
 Switch the theme.
 
-Choose `igv`, `dark`, `slate`, `tide`, `frost`, or a named theme from `.gw.theme.json` beside
+Choose `igv`, `dark`, `slate`, `tide`, `frost`, `okabe` or `okabe-light` (colour-blind safe, dark and light), or a named theme from `.gw.theme.json` beside
 `.gw.ini`. Names with spaces can be entered directly or quoted. Run `theme`
 without a name to list available themes.
 
