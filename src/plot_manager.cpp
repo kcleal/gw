@@ -1135,6 +1135,7 @@ namespace Manager {
         line.setAntiAlias(false);
         const float top = gapBandTop(), bottom = gapBandBottom() - gap;
         const float lw = std::max(1.0f, monitorScale);
+        const float dashOn = std::round(4 * lw), dashOff = std::round(3 * lw);
         // Vertical spans the line covers: the reference row, each alignment pane, and in the tracks
         // only the feature blocks, so it crosses no label and none of the gaps between panes or tracks
         auto spansFor = [&](int r) {
@@ -1191,15 +1192,21 @@ namespace Manager {
             const float bx = left + (float)(centre - rgn.start) * xs;
             canvas->save();
             canvas->clipRect(SkRect::MakeLTRB(left, top, left + width, bottom));
+            // Dashed, each span starting on a dash, so a short track block still gets one
+            auto dashed = [&](float x, float y0, float y1) {
+                for (float y = y0; y < y1; y += dashOn + dashOff) {
+                    canvas->drawRect(SkRect::MakeLTRB(x, y, x + lw, std::min(y + dashOn, y1)), line);
+                }
+            };
             for (const auto &[y0, y1] : spansFor(r)) {
                 if (y1 <= y0) continue;
                 if (xs >= 4 * monitorScale) {
                     const float l = gapLinearToScreen(bx, r), rr = gapLinearToScreen(bx + xs, r);
-                    canvas->drawRect(SkRect::MakeXYWH(std::floor(l), y0, lw, y1 - y0), line);
-                    canvas->drawRect(SkRect::MakeXYWH(std::floor(rr) - lw, y0, lw, y1 - y0), line);
+                    dashed(std::floor(l), y0, y1);
+                    dashed(std::floor(rr) - lw, y0, y1);
                 } else {
                     const float x = gapLinearToScreen(left + width * 0.5f, r);
-                    canvas->drawRect(SkRect::MakeXYWH(std::floor(x), y0, lw, y1 - y0), line);
+                    dashed(std::floor(x), y0, y1);
                 }
             }
             canvas->restore();
