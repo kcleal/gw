@@ -30,6 +30,7 @@
 #include "glob_cpp.hpp"
 #include "natsort.hpp"
 #include "drawing.h"
+#include "introns.h"
 #include "segments.h"
 #include "themes.h"
 #include "hts_funcs.h"
@@ -51,6 +52,57 @@ namespace {
                 insertion = std::strlen(alt) > std::strlen(record->d.allele[0]);
         }
         return insertion;
+    }
+
+    // SNP, INDEL, ... of a record. A site mixing types (e.g. ALT=T,AC) takes the larger kind of change
+    static const char* vcfTypeName(bcf1_t *v, const char *none) {
+        const int t = bcf_get_variant_types(v);
+        if (t == VCF_REF) return none;
+        if (t & VCF_BND) return "BND";
+        if (t & VCF_OTHER) return "OTHER";
+        if (t & VCF_INDEL) return "INDEL";
+        if (t & VCF_MNP) return "MNP";
+        if (t & VCF_SNP) return "SNP";
+        if (t & VCF_OVERLAP) return "OVERLAP";
+        return "NA";
+    }
+
+    // The mate of a breakend ALT such as "N[chr2:1234[": its chromosome and 0-based position
+    static bool vcfBreakendMate(const char *alt, std::string &chrom, long &pos) {
+        const char *open = std::strpbrk(alt, "[]");
+        if (!open) return false;
+        const char *close = std::strchr(open + 1, *open);
+        if (!close) return false;
+        const std::string mate(open + 1, close);
+        const size_t colon = mate.rfind(':');
+        if (colon == std::string::npos || colon == 0) return false;
+        char *end = nullptr;
+        const long p = std::strtol(mate.c_str() + colon + 1, &end, 10);
+        if (end == mate.c_str() + colon + 1 || *end != '\0') return false;
+        chrom = mate.substr(0, colon);
+        if (chrom.size() > 2 && chrom.front() == '<' && chrom.back() == '>') return false;  // an assembly contig, not in the reference
+        pos = std::max(0L, p - 1);
+        return true;
+    }
+
+    // Utils::alleleKey() of a record
+    static std::string vcfAlleles(bcf1_t *v) {
+        bcf_unpack(v, BCF_UN_STR);
+        if (v->n_allele == 0) return "";
+        std::string alt;
+        for (int i = 1; i < v->n_allele; ++i) {
+            if (i > 1) alt += ',';
+            alt += v->d.allele[i];
+        }
+        return Utils::alleleKey(v->d.allele[0], alt);
+    }
+
+    // Whether this is the record a label was made from
+    static bool vcfRecordIs(bcf_hdr_t *hdr, bcf1_t *v, const Utils::Label &want) {
+        if (v->pos != want.pos) return false;
+        bcf_unpack(v, BCF_UN_STR);
+        return want.variantId == v->d.id && want.chrom == bcf_hdr_id2name(hdr, v->rid)
+               && (want.alleles.empty() || want.alleles == vcfAlleles(v));
     }
 
     int vcfReferenceEnd(bcf_hdr_t* header, bcf1_t* record) {
@@ -144,10 +196,9 @@ namespace {
         return false;
     }
 
-    std::string makeVariantSearchKey(const std::string &chrom, long start, const std::string &chrom2,
-                                     long stop, const std::string &rid) {
+    std::string makeVariantSearchKey(const std::string &chrom, long start, const std::string &rid, const std::string &alleles) {
         std::ostringstream ss;
-        ss << chrom << '\t' << start << '\t' << chrom2 << '\t' << stop << '\t' << rid;
+        ss << chrom << '\t' << start << '\t' << rid << '\t' << alleles;
         return ss.str();
     }
 
@@ -912,241 +963,87 @@ namespace HGW {
         col.collection_processed = false;
     }
 
-    // WIP, still running in to segfaults strlen? Not sure what is causing it
-
-//    void iterDrawParallel(Segs::ReadCollection &col,
-//                          htsFile *b,
-//                          sam_hdr_t *hdr_ptr,
-//                          hts_idx_t *index,
-//                          int threads,
-//                          Utils::Region *region,
-//                          bool coverage,
-//                          std::vector<Parse::Parser> &filters,
-//                          Themes::IniOptions &opts,
-//                          SkCanvas *canvas,
-//                          float trackY,
-//                          float yScaling,
-//                          Themes::Fonts &fonts,
-//                          float refSpace,
-//                          BS::thread_pool &pool,
-//                          float pointSlop,
-//                          float textDrop,
-//                          float pH) {
-//
-//        int step = (region->end - region->start) / threads;
-//        std::vector<Utils::Region> tmpRegions;
-//        tmpRegions.resize(threads);
-//        int start = region->start;
-//        int end = start + step;
-//
-//        std::vector<htsFile* > bams;
-//        std::vector<sam_hdr_t* > headers;
-//        std::vector<hts_idx_t* > indexes;
-////        std::vector<sk_sp<SkSurface>> surfaces;
-////        std::vector<SkCanvas*> canvases;
-//
-//        bams.reserve(threads);
-//        headers.reserve(threads);
-//        indexes.reserve(threads);
-////        surfaces.reserve(threads);
-////        canvases.reserve(threads);
-//        for (int i=0; i < threads; ++i) {
-//            // todo monitorScale
-//
-////            surfaces.emplace_back(SkSurface::MakeRasterN32Premul(opts.dimensions.x * 2, opts.dimensions.y * 2));
-////            canvases.push_back(surfaces[i]->getCanvas());
-//
-//            htsFile* f = sam_open("HG002.bam", "r");
-////            hts_set_fai_filename(f, "/Users/sbi8kc2/Documents/data/db/hg19/ucsc.hg19.fa");
-//            hts_set_threads(f, 1);
-//            bams.push_back(f);
-//            sam_hdr_t *hdr_ptr = sam_hdr_read(f);
-//            headers.push_back(hdr_ptr);
-//            hts_idx_t* idx = sam_index_load(f, "HG002.bam");
-//            indexes.push_back(idx);
-//
-//            tmpRegions[i].chrom = col.region->chrom;
-//            tmpRegions[i].start = start;
-//            tmpRegions[i].end = end;
-//            start += step;
-//            end += step;
-//        }
-//
-//        std::vector<Segs::ReadCollection> collections;
-//        collections.resize(threads);
-//        std::vector<std::future<void>> jobs;
-//        float offset = 0;
-//
-//        std::vector<sk_sp<SkImage>> images;
-//        images.resize(threads);
-//
-//        for (int idx=0; idx < threads; ++idx) {
-//            collections[idx] = col;
-//            Segs::ReadCollection &tCol = collections[idx];
-//            tCol.readQueue.clear();
-//            tCol.xOffset += offset;
-//            offset += 300;
-//            tCol.region = &tmpRegions[idx];
-//            if (opts.max_coverage) {
-//                tCol.covArr.resize(tmpRegions[idx].end - tmpRegions[idx].start, 0);
-//                if (opts.snp_threshold > tmpRegions[idx].end - tmpRegions[idx].start) {
-//                    // todo not allowed
-////                    std::cerr << " ERROR \n";
-//                }
-//            }
-//            std::future<void> my_future = pool.submit(
-//                    [&]
-//                    {
-//                        sk_sp<SkSurface> surface = SkSurface::MakeRasterN32Premul(opts.dimensions.x * 2, opts.dimensions.y * 2);
-//                        SkCanvas * canv = surface->getCanvas();
-//
-//                        iterDraw(tCol, bams[idx], headers[idx],
-//                                          indexes[idx], &tmpRegions[idx],
-//                                          coverage,
-//                                          filters, opts, canv,
-//                                          trackY, yScaling, fonts, refSpace,
-//                                          pointSlop, textDrop, pH);
-//
-//                        canv->flush();
-//                        surface->flush();
-////                        images[idx] = surface->makeImageSnapshot();
-////                        Manager::imageToPng(images[idx], "test.png");
-//
-//                    });
-////            my_future.get();
-//            jobs.push_back(std::move(my_future));
-//        }
-//        for (auto &f: jobs) {
-//            f.get();
-//        }
-//        for (auto &im : images) {
-//            canvas->drawImage(im, 0, 0);
-//        }
-//
-//        for (auto &bm : bams) {
-//            hts_close(bm);
-//        }
-//        for (auto &hd: headers) {
-//            bam_hdr_destroy(hd);
-//        }
-//        for (auto &idx: indexes) {
-//            hts_idx_destroy(idx);
-//        }
-//        std::cerr << " got here\n";
-//
-//    }
-
-
-    void iterDrawParallel(Segs::ReadCollection &col,
-                          htsFile *b,
-                          sam_hdr_t *hdr_ptr,
-                          hts_idx_t *index,
-                          int threads,
-                          Utils::Region *region,
-                          bool coverage,
-                          std::vector<Parse::Parser> &filters,
-                          Themes::IniOptions &opts,
-                          SkCanvas *canvas,
-                          Themes::Fonts &fonts,
-                          BS::thread_pool &pool,
-                          std::vector<std::string> &bam_paths,
-                          const Drawing::drawContext& ctx) {
-        const int BATCH = 1500;
-        bam1_t *src;
-        hts_itr_t *iter_q;
+    // Reads the region in batches, drawing each and then letting it go, so a view of any size or
+    // depth uses little memory. 'pool' is null to work on this thread only
+    static void streamReads(Segs::ReadCollection &col, htsFile *b, sam_hdr_t *hdr_ptr, hts_idx_t *index, int threads,
+                            Utils::Region *region, bool coverage, std::vector<Parse::Parser> &filters,
+                            Themes::IniOptions &opts, SkCanvas *canvas, Themes::Fonts &fonts, BS::thread_pool *pool,
+                            std::vector<std::string> &bam_paths, const Drawing::drawContext& ctx) {
         if (!b || !hdr_ptr || !index || !region) return;
-        int tid = bamContigId(hdr_ptr, region->chrom);
+        assert (opts.link_op == 0);
+        const int tid = bamContigId(hdr_ptr, region->chrom);
         if (tid < 0) {
-            std::cerr << "\nError: unknown sequence " << region->chrom << " in iterDrawParallel" << std::endl;
+            std::cerr << "\nError: unknown sequence " << region->chrom << " in " << (col.name.empty() ? "alignment file" : col.name) << std::endl;
             return;
         }
-        std::vector<Segs::Align>& readQueue = col.readQueue;
-
+        hts_itr_t *iter_q = sam_itr_queryi(index, tid, region->start, region->end);
+        if (iter_q == nullptr) {
+            std::cerr << "\nError: Null iterator when trying to fetch from HTS file " << region->chrom << " " << region->start << " " << region->end << std::endl;
+            return;
+        }
         if (col.levelsStart.empty()) {
             col.levelsStart.resize(col.rowLimit(opts.ylim) + col.vScroll, Segs::EMPTY_LEVEL_START);
             col.levelsEnd.resize(col.rowLimit(opts.ylim) + col.vScroll, Segs::EMPTY_LEVEL_END);
         }
+        std::vector<Segs::Align>& readQueue = col.readQueue;
+        for (auto &item: readQueue) {
+            bam_destroy1(item.delegate);
+        }
+        readQueue.clear();
+        col.introns.clear();
 
-        if (!readQueue.empty()) {
-            for (auto &item: readQueue) {
-                bam_destroy1(item.delegate);
-            }
-            readQueue.clear();
-        }
-        readQueue.reserve(BATCH);
-        for (int i=0; i < BATCH; ++i) {
-            readQueue.emplace_back(bam_init1());
-        }
-        iter_q = sam_itr_queryi(index, tid, region->start, region->end);
-        if (iter_q == nullptr) {
-            std::cerr << "\nError: Null iterator when trying to fetch from HTS file in collectReadsAndCoverage " << region->chrom << " " << region->start << " " << region->end << std::endl;
-//            throw std::runtime_error("");
-            return;
-        }
-        bool filter = !filters.empty();
-
+        const size_t batch = pool ? 1500 : 256;
         const int parse_mods_threshold = (opts.parse_mods) ? opts.mods_qual_threshold : 0;
-        const bool add_soft_clip_space = opts.soft_clip_threshold > 0;
+        const bool add_clip_space = opts.soft_clip_threshold > 0;
+        const bool draw = col.readH > 0;  // no read rows: only the coverage is wanted
+        const bool mismatches = coverage && !col.mmVector.empty();
 
-        int j = 0;
-        while (sam_itr_next(b, iter_q, readQueue[j].delegate) >= 0) {
-            src = readQueue[j].delegate;
-            if (src->core.flag & 4 || src->core.n_cigar == 0) {
-                continue;
+        // Records are used again for the next batch
+        std::vector<bam1_t*> records(batch);
+        for (auto &r : records) r = bam_init1();
+        readQueue.reserve(batch);
+        bool more = true;
+        while (more) {
+            while (readQueue.size() < batch) {
+                bam1_t *src = records[readQueue.size()];
+                if (sam_itr_next(b, iter_q, src) < 0) {
+                    more = false;
+                    break;
+                }
+                if (src->core.flag & 4 || src->core.n_cigar == 0) continue;
+                readQueue.emplace_back(src);
             }
-            j += 1;
-            if (j < BATCH) {
-                continue;
+            if (readQueue.empty()) break;
+            if (pool) {
+                Segs::init_parallel(readQueue, threads, *pool, parse_mods_threshold, add_clip_space);
+            } else {
+                for (auto &aln : readQueue) Segs::align_init(&aln, parse_mods_threshold, add_clip_space);
             }
-            // No specialised sorting here
-            Segs::init_parallel(readQueue, threads, pool, parse_mods_threshold, add_soft_clip_space);
-            if (filter) {
+            if (!filters.empty()) {
                 applyFilters_noDelete(filters, readQueue, hdr_ptr, col.bamIdx, col.regionIdx);
             }
-            if (coverage) {
-                for (int i=0; i < BATCH; ++ i) {
-                    if (readQueue[i].y != -2) {
-                        Segs::addToCovArray(col.covArr, readQueue[i], region->start, region->end);
-                    }
-                }
+            for (const auto &aln : readQueue) {
+                if (aln.y == -2) continue;
+                if (coverage) Segs::addToCovArray(col.covArr, aln, region->start, region->end);
+                if (col.keepIntrons) Intron::addReadIntrons(aln, region->start, region->end, col.introns);
             }
-            assert (opts.link_op == 0);
-
-            Segs::findYNoSortForward(readQueue, col.levelsStart, col.levelsEnd, col.vScroll);
-
-            if (opts.alignments) {
-                Drawing::drawCollection(opts, col, canvas, fonts, bam_paths, ctx);
-            }
-
-            for (int i=0; i < BATCH; ++ i) {
-                Segs::align_clear(&readQueue[i]);
-            }
-            j = 0;
-        }
-
-        if (j < BATCH) {
-            readQueue.erase(readQueue.begin() + j, readQueue.end());
-            if (!readQueue.empty()) {
-                Segs::init_parallel(readQueue, threads, pool, parse_mods_threshold, add_soft_clip_space);
-                if (!filters.empty()) {
-                    applyFilters_noDelete(filters, readQueue, hdr_ptr, col.bamIdx, col.regionIdx);
-                }
-                if (coverage) {
-                    for (int i=0; i < BATCH; ++ i) {
-                        if (readQueue[i].y != -2) {
-                            Segs::addToCovArray(col.covArr, readQueue[i], region->start, region->end);
-                        }
-                    }
-                }
+            if (draw) {
                 Segs::findYNoSortForward(readQueue, col.levelsStart, col.levelsEnd, col.vScroll);
-                Drawing::drawCollection(opts, col, canvas, fonts, bam_paths, ctx);
-
-                for (int i=0; i < BATCH; ++ i) {
-                    Segs::align_clear(&readQueue[i]);
-                }
+                Drawing::drawCollection(opts, col, canvas, fonts, bam_paths, ctx, false);
             }
+            if (mismatches) Segs::findMismatches(opts, col);  // of the reads without a row on screen
+            readQueue.clear();
         }
+        if (draw) Drawing::drawCollectionName(opts, col, canvas, fonts, bam_paths, ctx);
+        for (auto &r : records) bam_destroy1(r);
         hts_itr_destroy(iter_q);
+    }
+
+    void iterDrawParallel(Segs::ReadCollection &col, htsFile *b, sam_hdr_t *hdr_ptr, hts_idx_t *index, int threads,
+                          Utils::Region *region, bool coverage, std::vector<Parse::Parser> &filters,
+                          Themes::IniOptions &opts, SkCanvas *canvas, Themes::Fonts &fonts, BS::thread_pool &pool,
+                          std::vector<std::string> &bam_paths, const Drawing::drawContext& ctx) {
+        streamReads(col, b, hdr_ptr, index, threads, region, coverage, filters, opts, canvas, fonts, &pool, bam_paths, ctx);
     }
 
     void iterDraw(Segs::ReadCollection &col, htsFile *b, sam_hdr_t *hdr_ptr,
@@ -1155,58 +1052,7 @@ namespace HGW {
                   std::vector<Parse::Parser> &filters, Themes::IniOptions &opts, SkCanvas *canvas,
                   Themes::Fonts &fonts,
                   std::vector<std::string> &bam_paths, const Drawing::drawContext& ctx) {
-
-        bam1_t *src;
-        hts_itr_t *iter_q;
-        if (!b || !hdr_ptr || !index || !region) return;
-        int tid = bamContigId(hdr_ptr, region->chrom);
-        if (tid < 0) {
-            std::cerr << "\nError: unknown sequence " << region->chrom << " in iterDraw" << std::endl;
-            return;
-        }
-        if (col.levelsStart.empty()) {
-            col.levelsStart.resize(col.rowLimit(opts.ylim) + col.vScroll, Segs::EMPTY_LEVEL_START);
-            col.levelsEnd.resize(col.rowLimit(opts.ylim) + col.vScroll, Segs::EMPTY_LEVEL_END);
-        }
-        std::vector<Segs::Align>& readQueue = col.readQueue;
-        if (!readQueue.empty()) {
-            for (auto &item: readQueue) {
-                bam_destroy1(item.delegate);
-            }
-            readQueue.clear();
-        }
-        readQueue.emplace_back(bam_init1());
-        iter_q = sam_itr_queryi(index, tid, region->start, region->end);
-        if (iter_q == nullptr) {
-            std::cerr << "\nError: Null iterator when trying to fetch from HTS file in collectReadsAndCoverage " << region->chrom << " " << region->start << " " << region->end << std::endl;
-            return;
-        }
-        bool filter = !filters.empty();
-        const int parse_mods_threshold = (opts.parse_mods) ? opts.mods_qual_threshold : 0;
-        const bool add_clip_space = opts.soft_clip_threshold > 0;
-        Segs::LevelIndex levelIndex;  // keeps stacking fast when scrolled far down
-        if ((int)col.levelsEnd.size() >= Segs::LevelIndex::minRows) levelIndex.build(col.levelsEnd, true);
-        while (sam_itr_next(b, iter_q, readQueue.back().delegate) >= 0) {
-            src = readQueue.back().delegate;
-            if (src->core.flag & 4 || src->core.n_cigar == 0) {
-                continue;
-            }
-            Segs::align_init(&readQueue.back(), parse_mods_threshold, add_clip_space);
-            if (filter) {
-                applyFilters_noDelete(filters, readQueue, hdr_ptr, col.bamIdx, col.regionIdx);
-                if (readQueue.back().y == -2) {
-                    Segs::align_clear(&readQueue.back());
-                    continue;
-                }
-            }
-            if (coverage) {
-                Segs::addToCovArray(col.covArr, readQueue.back(), region->start, region->end);
-            }
-            Segs::alignFindYForward(readQueue.back(), col.levelsStart, col.levelsEnd, col.vScroll, &levelIndex);
-            Drawing::drawCollection(opts, col, canvas, fonts, bam_paths, ctx);
-            Segs::align_clear(&readQueue.back());
-        }
-        hts_itr_destroy(iter_q);
+        streamReads(col, b, hdr_ptr, index, 1, region, coverage, filters, opts, canvas, fonts, nullptr, bam_paths, ctx);
     }
 
 
@@ -1639,15 +1485,14 @@ namespace HGW {
             case VcfCondition::ID: out.emplace_back(v->d.id ? v->d.id : "."); return;
             case VcfCondition::QUAL: if (!bcf_float_is_missing(v->qual)) num(v->qual); return;
             case VcfCondition::TYPE: {
-                switch (bcf_get_variant_types(v)) {
-                    case VCF_SNP: out.emplace_back("SNP"); break;
-                    case VCF_INDEL: out.emplace_back("INDEL"); break;
-                    case VCF_MNP: out.emplace_back("MNP"); break;
-                    case VCF_BND: out.emplace_back("BND"); break;
-                    case VCF_REF: out.emplace_back("REF"); break;
-                    case VCF_OVERLAP: out.emplace_back("OVERLAP"); break;
-                    default: out.emplace_back("OTHER"); break;
-                }
+                const int t = bcf_get_variant_types(v);
+                if (t == VCF_REF) out.emplace_back("REF");
+                if (t & VCF_SNP) out.emplace_back("SNP");
+                if (t & VCF_INDEL) out.emplace_back("INDEL");
+                if (t & VCF_MNP) out.emplace_back("MNP");
+                if (t & VCF_BND) out.emplace_back("BND");
+                if (t & VCF_OVERLAP) out.emplace_back("OVERLAP");
+                if (t & VCF_OTHER) out.emplace_back("OTHER");
                 return;
             }
             case VcfCondition::FILTER: {
@@ -1757,11 +1602,12 @@ namespace HGW {
             }
             if (res == -1 || vcfRecordPasses(conditions, hdr, v)) break;
         }
+        if (res == -1) {
+            done = true;  // v holds no record: leave the fields as they were
+            return;
+        }
         if (cacheStdin) {
             lines.push_back(bcf_dup(v));
-        }
-        if (res == -1) {
-            done = true;
         }
         bcf_unpack(v, BCF_UN_INFO);
 
@@ -1769,51 +1615,27 @@ namespace HGW {
         stop = vcfReferenceEnd(hdr, v);
         chrom = bcf_hdr_id2name(hdr, v->rid);
         rid = v->d.id;
+        alleles = vcfAlleles(v);
 
-        int variant_type = bcf_get_variant_types(v);
         char *strmem = nullptr;
         int *intmem = nullptr;
         int mem = 0;
         int imem = 0;
         bcf_info_t *info_field;
 
-        switch (variant_type) {
-            case VCF_SNP: vartype = "SNP"; break;
-            case VCF_INDEL: vartype = "INDEL"; break;
-            case VCF_OVERLAP: vartype = "OVERLAP"; break;
-            case VCF_BND: vartype = "BND"; break;
-            case VCF_REF: vartype = "REF"; break;
-            case VCF_OTHER: vartype = "OTHER"; break;
-            case VCF_MNP: vartype = "MNP"; break;
-            default: vartype = "NA"; break;
-        }
-
-        if (variant_type == VCF_SNP || variant_type == VCF_INDEL || variant_type == VCF_OVERLAP) {
-            chrom2 = chrom;
-        } else {  // variant type is VCF_REF or VCF_OTHER or VCF_BND
-            if (variant_type == VCF_BND) {
-                chrom2 = chrom;  // todo deal with BND types here
-            } else {
-                info_field = bcf_get_info(hdr, v, "CHR2");  // try and find chrom2 in info
-                if (info_field != nullptr) {
-                    int resc = bcf_get_info_string(hdr,v,"CHR2",&strmem,&mem);
-                    if (resc < 0) {
-                        std::cerr << "Error: could not parse CHR2 field, error was " << resc << std::endl;
-                        throw std::runtime_error("");
-                    }
-                    chrom2 = strmem;
-                } else {
-                    chrom2 = chrom;  // todo deal should this raise an error?
-                }
-                info_field = bcf_get_info(hdr, v, "CHR2_POS");  // try and find chrom2 in info
-                if (info_field != nullptr && !vcfIsInsertion(hdr, v)) {
-                    int resc = bcf_get_info_int32(hdr, v, "CHR2_POS", &intmem, &imem);
-                    if (resc < 0) {
-                        std::cerr << "Error: could not parse CHR2 field, error was " << resc << std::endl;
-                        throw std::runtime_error("");
-                    }
-                    stop = *intmem;
-                }
+        vartype = vcfTypeName(v, "REF");
+        chrom2 = chrom;
+        if (vartype == "BND") {
+            for (int i = 1; i < v->n_allele; ++i) {
+                if (vcfBreakendMate(v->d.allele[i], chrom2, stop)) break;
+            }
+        } else if (vartype == "REF" || vartype == "OTHER") {
+            // Where the other side of the variant is, when the caller says so
+            if (bcf_get_info_string(hdr, v, "CHR2", &strmem, &mem) > 0 && strmem && *strmem && std::strcmp(strmem, ".") != 0) {
+                chrom2 = strmem;
+            }
+            if (!vcfIsInsertion(hdr, v) && bcf_get_info_int32(hdr, v, "CHR2_POS", &intmem, &imem) > 0 && *intmem >= 0) {
+                stop = *intmem;
             }
         }
 
@@ -1845,34 +1667,34 @@ namespace HGW {
                 if (v->d.n_flt == 0) {
                     label = "PASS";
                 } else {
-                    label = hdr->id[BCF_DT_ID][*v->d.flt].key;  // does this work for multiple filters?
+                    for (int i = 0; i < v->d.n_flt; ++i) {
+                        if (i) label += ';';
+                        label += bcf_hdr_int2id(hdr, BCF_DT_ID, v->d.flt[i]);
+                    }
                 }
                 break;
             case 7:
+                // A record without the tag keeps an empty label
                 switch (info_field_type) {
                     case BCF_HT_INT:
                         resw = bcf_get_info_int32(hdr,v,tag.c_str(),&ires,&mem2);
-                        label = std::to_string(*ires);
+                        if (resw > 0 && *ires != bcf_int32_missing) label = std::to_string(*ires);
                         break;
                     case BCF_HT_REAL:
                         resw = bcf_get_info_float(hdr,v,tag.c_str(),&fres,&mem2);
-                        label = std::to_string(*fres);
-                        break;
-                    case BCF_HT_STR:
-                        resw = bcf_get_info_string(hdr,v,tag.c_str(),&strmem2,&mem2);
-                        label = strmem2;
+                        if (resw > 0 && !bcf_float_is_missing(*fres)) label = std::to_string(*fres);
                         break;
                     case BCF_HT_FLAG:
-                        resw = bcf_get_info_flag(hdr,v,tag.c_str(),0,0);
+                        resw = bcf_get_info_flag(hdr,v,tag.c_str(),nullptr,nullptr);
+                        if (resw == 1) label = tag;
                         break;
                     default:
                         resw = bcf_get_info_string(hdr,v,tag.c_str(),&strmem2,&mem2);
-                        label = strmem2;
+                        if (resw > 0 && strmem2) label = strmem2;
                         break;
                 }
                 if (resw == -1) {
-                    std::cerr << "Error: could not parse tag " << tag << " from info field" << std::endl;
-                    throw std::runtime_error("");
+                    throw std::runtime_error("could not parse tag " + tag + " from the INFO field: it is not in the header");
                 }
                 break;
             case 8: {  // the record's benchmark decision across the TRUTH and QUERY samples: FN or FP over TP
@@ -1909,40 +1731,31 @@ namespace HGW {
         }
     }
 
-	void VCFfile::printTargetRecord(std::string &id_str, std::string &chrom, int pos) {
+	void VCFfile::printTargetRecord(const Utils::Label &want) {
         if (kind == BCF_IDX) {
             // A details lookup must not seek the sequential reader used by list prefetch.
             htsFile* detailFile = bcf_open(path.c_str(), "r");
             if (!detailFile) return;
             bcf_hdr_t* detailHeader = bcf_hdr_read(detailFile);
             if (detailHeader) {
-                print_BCF_IDX(idx_v, detailHeader, chrom, pos, detailFile, id_str, variantString);
+                print_BCF_IDX(idx_v, detailHeader, want, detailFile, variantString);
                 bcf_hdr_destroy(detailHeader);
             }
             bcf_close(detailFile);
-            return;
-        }
-        else if (kind == VCF_NOI) {
-            return print_VCF_NOI(path, id_str, variantString);
-        }
-        else if (kind == VCF_IDX) {
-            return print_VCF_IDX(path, id_str, chrom, pos, variantString);
-        }
-        else if (kind == STDIN || cacheStdin) {
-            kstring_t kstr = {0,0,0};
-            std::string tmp_id;
+        } else if (kind == VCF_NOI) {
+            print_VCF_NOI(path, want, variantString);
+        } else if (kind == VCF_IDX) {
+            print_VCF_IDX(path, want, variantString);
+        } else if (kind == STDIN || cacheStdin) {
             for (auto &it : lines) {
+                if (!vcfRecordIs(hdr, it, want)) continue;
+                kstring_t kstr = {0,0,0};
                 bcf_unpack(it, BCF_UN_ALL);
-                tmp_id = it->d.id;
-                if (tmp_id == id_str) {
-                    vcf_format(hdr, it, &kstr);
-					variantString = kstr.s;
-					break;
-                } else if (pos < it->pos) {
-                    break;
-                }
+                vcf_format(hdr, it, &kstr);
+                variantString = kstr.s;
+                free(kstr.s);
+                break;
             }
-            if (kstr.s) free(kstr.s);
         }
     }
 
@@ -1998,100 +1811,71 @@ namespace HGW {
 		}
 	}
 
-    void print_BCF_IDX(hts_idx_t *idx_v, bcf_hdr_t *hdr, std::string &chrom, int pos, htsFile *fp, std::string &id_str, std::string &variantString) {
-        htsFile *fp2 = fp;
-        kstring_t kstr = {0,0,0};
+    void print_BCF_IDX(hts_idx_t *idx_v, bcf_hdr_t *hdr, const Utils::Label &want, htsFile *fp, std::string &variantString) {
         bcf1_t *tv = bcf_init1();
-        std::string tmp_id;
-        hts_itr_t *iter_q = bcf_itr_queryi(idx_v, bcf_hdr_name2id(hdr, chrom.c_str()), pos-10, pos+10);
-        while (true) {
-            int res = bcf_itr_next(fp, iter_q, tv);
-            if (res < 0) {
-                if (res < -1) {
-                    std::cerr << "Error: iterating bcf file returned " << res << std::endl;
-                }
-                break;
-            }
-            bcf_unpack(tv, BCF_UN_STR);
-            tmp_id = tv->d.id;
-            if (tmp_id == id_str) {
-                vcf_format1(hdr, tv, &kstr);
-				variantString = kstr.s;
-                break;
-            }
+        hts_itr_t *iter_q = bcf_itr_queryi(idx_v, bcf_hdr_name2id(hdr, want.chrom.c_str()), want.pos, want.pos + 1);
+        while (iter_q) {
+            const int res = bcf_itr_next(fp, iter_q, tv);
+            if (res < -1) std::cerr << "Error: iterating bcf file returned " << res << std::endl;
+            if (res < 0) break;
+            if (!vcfRecordIs(hdr, tv, want)) continue;
+            kstring_t kstr = {0,0,0};
+            vcf_format1(hdr, tv, &kstr);
+            variantString = kstr.s;
+            free(kstr.s);
+            break;
         }
-        hts_itr_destroy(iter_q);
+        if (iter_q) hts_itr_destroy(iter_q);
         bcf_destroy1(tv);
-        if (kstr.s) free(kstr.s);
-        fp = fp2;
     }
 
-    void print_VCF_NOI(std::string &path, std::string &id_str, std::string &variantString) {
-        kstring_t kstr = {0,0,0};
-        bcf1_t *tv = bcf_init1();
-        std::string tmp_id;
+    void print_VCF_NOI(std::string &path, const Utils::Label &want, std::string &variantString) {
         htsFile *_fp = bcf_open(path.c_str(), "r");
         bcf_hdr_t *_hdr = _fp ? bcf_hdr_read(_fp) : nullptr;
         if (!_hdr) {
             if (_fp) bcf_close(_fp);
-            bcf_destroy1(tv);
             return;
         }
+        bcf1_t *tv = bcf_init1();
         while (bcf_read(_fp, _hdr, tv) == 0) {
-            bcf_unpack(tv, BCF_UN_STR);
-            tmp_id = tv->d.id;
-            if (tmp_id == id_str) {
-                vcf_format1(_hdr, tv, &kstr);
-				variantString = kstr.s;
-                break;
-            }
+            if (!vcfRecordIs(_hdr, tv, want)) continue;
+            kstring_t kstr = {0,0,0};
+            vcf_format1(_hdr, tv, &kstr);
+            variantString = kstr.s;
+            free(kstr.s);
+            break;
         }
+        bcf_destroy1(tv);
         bcf_hdr_destroy(_hdr);
         bcf_close(_fp);
-        bcf_destroy1(tv);
-        if (kstr.s) free(kstr.s);
     }
 
-    void print_VCF_IDX(std::string &path, std::string &id_str, std::string &chrom, int pos, std::string &variantString) {
-        kstring_t kstr = {0,0,0};
-        bcf1_t *tv = bcf_init1();
-        std::string tmp_id;
+    void print_VCF_IDX(std::string &path, const Utils::Label &want, std::string &variantString) {
         htsFile *_fp = bcf_open(path.c_str(), "r");
         bcf_hdr_t *_hdr = _fp ? bcf_hdr_read(_fp) : nullptr;
         tbx_t *_idx_t = _hdr ? tbx_index_load2(path.c_str(), Online::indexPath(path)) : nullptr;
-        if (!_idx_t) {
-            if (_hdr) bcf_hdr_destroy(_hdr);
-            if (_fp) bcf_close(_fp);
-            bcf_destroy1(tv);
-            return;
-        }
-        hts_itr_t *_iter_q = tbx_itr_queryi(_idx_t, tbx_name2id(_idx_t, chrom.c_str()), pos-10, pos+10);
-        while (true) {
-            int res = tbx_itr_next(_fp, _idx_t, _iter_q, &kstr);
-            if (res < 0) {
-                if (res < -1) {
-                    std::cerr << "Error: iterating vcf file returned " << res << std::endl;
+        if (_idx_t) {
+            kstring_t kstr = {0,0,0};
+            bcf1_t *tv = bcf_init1();
+            hts_itr_t *_iter_q = tbx_itr_queryi(_idx_t, tbx_name2id(_idx_t, want.chrom.c_str()), want.pos, want.pos + 1);
+            while (_iter_q) {
+                const int res = tbx_itr_next(_fp, _idx_t, _iter_q, &kstr);
+                if (res < -1) std::cerr << "Error: iterating vcf file returned " << res << std::endl;
+                if (res < 0) break;
+                std::string l = kstr.s;  // vcf_parse writes into its buffer
+                if (vcf_parse(&kstr, _hdr, tv) < 0) continue;
+                if (vcfRecordIs(_hdr, tv, want)) {
+                    variantString = l;
+                    break;
                 }
-                break;
             }
-            std::string l = kstr.s;
-            res = vcf_parse(&kstr, _hdr, tv);
-            if (res < 0) {
-                std::cerr << "Error: parsing vcf record returned " << res << std::endl;
-            }
-            bcf_unpack(tv, BCF_UN_STR);
-            tmp_id = tv->d.id;
-            if (tmp_id == id_str) {
-				variantString = l;
-                break;
-            }
+            if (_iter_q) hts_itr_destroy(_iter_q);
+            bcf_destroy1(tv);
+            free(kstr.s);
+            tbx_destroy(_idx_t);
         }
-        hts_itr_destroy(_iter_q);
-        if (_idx_t) tbx_destroy(_idx_t);
-        bcf_hdr_destroy(_hdr);
-        bcf_close(_fp);
-        bcf_destroy1(tv);
-        if (kstr.s) free(kstr.s);
+        if (_hdr) bcf_hdr_destroy(_hdr);
+        if (_fp) bcf_close(_fp);
     }
 
 	void print_BED_IDX(std::string &path, std::string &chrom, int pos, std::string &variantString) {
@@ -2160,46 +1944,77 @@ namespace HGW {
 	}
 
 
-    GwTrack::~GwTrack() {
-        // these cause segfaults?
-//        if (fp != nullptr) {
-//            hts_close(fp);
-//        }
-//        if (idx_v != nullptr) {
-//            hts_idx_destroy(idx_v);
-//        }
-//        if (hdr != nullptr) {
-//            bcf_hdr_destroy(hdr);
-//        }
-//        if (v != nullptr) {
-//            bcf_destroy1(v);
-//        }
-//        if (t != nullptr) {
-//            tbx_destroy(t);
-//        }
-    }
+    struct TrackHandles {
+        htsFile *fp{nullptr};
+        tbx_t *idx_t{nullptr};
+        hts_idx_t *idx_v{nullptr};
+        bcf_hdr_t *hdr{nullptr};
+        bcf1_t *v{nullptr};
+        hts_itr_t *itr{nullptr};
+        bigWigFile_t *bw{nullptr};
+        std::string url;  // the address libBigWig reads (it keeps a pointer to it): gs:// and s3:// as https
+        bwOverlappingIntervals_t *signal{nullptr};
+        bbOverlappingEntries_t *entries{nullptr};
+
+        TrackHandles() = default;
+        TrackHandles(const TrackHandles&) = delete;
+        TrackHandles& operator=(const TrackHandles&) = delete;
+        ~TrackHandles() {
+            if (itr) hts_itr_destroy(itr);
+            if (signal) bwDestroyOverlappingIntervals(signal);
+            if (entries) bbDestroyOverlappingEntries(entries);
+            if (v) bcf_destroy1(v);
+            if (idx_t) tbx_destroy(idx_t);
+            if (idx_v) hts_idx_destroy(idx_v);
+            if (hdr) bcf_hdr_destroy(hdr);
+            if (fp) hts_close(fp);
+            if (bw) bwClose(bw);
+        }
+    };
+
+    GwTrack::~GwTrack() = default;
 
     void GwTrack::close() {
-        if (kind == BEDGRAPH) {
-            bwDestroyOverlappingIntervals(bigWig_intervals);
-            bigWig_intervals = nullptr;
-            if (signalIndexed) {
-                tbx_destroy(idx_t);
-                hts_close(fp);
-                signalIndexed = false;
-            }
+        handles.reset();
+        fp = nullptr;
+        idx_t = nullptr;
+        idx_v = nullptr;
+        hdr = nullptr;
+        v = nullptr;
+        iter_q = nullptr;
+        bigWig_fp = nullptr;
+        bigWig_intervals = nullptr;
+        bigBed_entries = nullptr;
+        signalIndexed = false;
+        fpu.reset();
+        done = true;
+    }
+
+    // Replaces the iterator over the previous region
+    void GwTrack::setIterator(hts_itr_t *it) {
+        if (handles) {
+            if (handles->itr) hts_itr_destroy(handles->itr);
+            handles->itr = it;
         }
-        if ((kind == BIGWIG || kind == BIGBED) && bigWig_fp) {
-            bwClose(bigWig_fp);
-            if (kind == BIGWIG) {
-                bwDestroyOverlappingIntervals(bigWig_intervals);
-                bigWig_intervals = nullptr;
-            } else {
-                bbDestroyOverlappingEntries(bigBed_entries);
-                bigBed_entries = nullptr;
-            }
-            bigWig_fp = nullptr;
-        }
+        iter_q = it;
+    }
+
+    // Files name chromosomes with or without 'chr'. Gives the name for which has(name) is true, or
+    // 'chrom' itself when there is none
+    template<typename F>
+    static std::string nameInFile(const std::string &chrom, F has) {
+        if (chrom.empty() || has(chrom)) return chrom;
+        const std::string alias = Utils::startsWith(chrom, "chr") ? chrom.substr(3) : "chr" + chrom;
+        return !alias.empty() && has(alias) ? alias : chrom;
+    }
+
+    SuperIntervals<int, Utils::TrackBlock>* GwTrack::blocksFor(const std::string &chrom) {
+        auto it = allBlocks.find(nameInFile(chrom, [&](const std::string &n) { return allBlocks.contains(n); }));
+        return it == allBlocks.end() ? nullptr : &it->second;
+    }
+
+    static int tabixId(tbx_t *idx, const std::string &chrom) {
+        return tbx_name2id(idx, nameInFile(chrom, [&](const std::string &n) { return tbx_name2id(idx, n.c_str()) >= 0; }).c_str());
     }
 
     void GwTrack::clear() {
@@ -2207,25 +2022,26 @@ namespace HGW {
         allBlocks.clear();
     }
 
+    // The record's text. Samples are left out of files with more than are drawn: with thousands of them
+    // the text would be most of the work of drawing the track. A click reads the whole record
+    static void formatForTrack(bcf_hdr_t *hdr, bcf1_t *v, bool samples, kstring_t &out) {
+        const uint32_t n = v->n_sample;
+        if (!samples) v->n_sample = 0;
+        vcf_format(hdr, v, &out);
+        v->n_sample = n;
+    }
+
     void GwTrack::parseVcfRecord(Utils::TrackBlock &b) {
         kstring_t kstr = {0,0,0};
         bcf_unpack(v, BCF_UN_INFO);
-        vcf_format(hdr, v, &kstr);
+        formatForTrack(hdr, v, !sampleNames.empty(), kstr);
         b.line = kstr.s;
         b.chrom = bcf_hdr_id2name(hdr, v->rid);
         b.start = (int)v->pos;
         b.end = vcfReferenceEnd(hdr, v);
         b.name = v->d.id;
         if (!sampleNames.empty()) b.genotypes = vcfGenotypeString(hdr, v, VCFfile::maxGenotypeSamples);
-        switch (bcf_get_variant_types(v)) {
-            case VCF_SNP: b.vartype = "SNP"; break;
-            case VCF_INDEL: b.vartype = "INDEL"; break;
-            case VCF_OVERLAP: b.vartype = "OVERLAP"; break;
-            case VCF_BND: b.vartype = "BND"; break;
-            case VCF_OTHER: b.vartype = "OTHER"; break;
-            case VCF_MNP: b.vartype = "MNP"; break;
-            default: b.vartype = "REF";
-        }
+        b.vartype = vcfTypeName(v, "REF");
         bcf_info_t * info_field = bcf_get_info(hdr, v, "SVTYPE");  // try and find chrom2 in info
         if (info_field != nullptr) {
             char *svtmem = nullptr;
@@ -2244,7 +2060,7 @@ namespace HGW {
 //        bcf_unpack(v, BCF_UN_INFO);
         kstring_t kstr = {0,0,0};
         bcf_unpack(v, BCF_UN_INFO);
-        vcf_format(hdr, v, &kstr);
+        formatForTrack(hdr, v, !sampleNames.empty(), kstr);
         variantString = kstr.s;
 
         chrom = bcf_hdr_id2name(hdr, v->rid);
@@ -2253,15 +2069,7 @@ namespace HGW {
         rid = v->d.id;
         if (!sampleNames.empty()) genotypes = vcfGenotypeString(hdr, v, VCFfile::maxGenotypeSamples);
         else genotypes.clear();
-        switch (bcf_get_variant_types(v)) {
-            case VCF_SNP: vartype = "SNP"; break;
-            case VCF_INDEL: vartype = "INDEL"; break;
-            case VCF_OVERLAP: vartype = "OVERLAP"; break;
-            case VCF_BND: vartype = "BND"; break;
-            case VCF_OTHER: vartype = "OTHER"; break;
-            case VCF_MNP: vartype = "MNP"; break;
-            default: vartype = "REF";
-        }
+        vartype = vcfTypeName(v, "REF");
         bcf_info_t * info_field = bcf_get_info(hdr, v, "SVTYPE");  // try and find chrom2 in info
         if (info_field != nullptr) {
             char *svtmem = nullptr;
@@ -2492,7 +2300,73 @@ namespace HGW {
     }
 
     static bool skippableLine(const std::string &line) {
-        return line.empty() || line[0] == '#' || Utils::startsWith(line, "track") || Utils::startsWith(line, "browser");
+        auto word = [&](const char *w, size_t n) {
+            return line.compare(0, n, w) == 0 && (line.size() == n || std::isspace((unsigned char)line[n]));
+        };
+        return line.empty() || line[0] == '#' || line == "\r" || word("track", 5) || word("browser", 7);
+    }
+
+    // A BED itemRgb column (r,g,b) as an opaque colour; 0 when there is none. 0,0,0 is what
+    // many tools write for "no colour", so it is left to the theme
+    static uint32_t itemRgb(const std::string &s) {
+        int r = 0, g = 0, b = 0;
+        char after = 0;
+        const int n = std::sscanf(s.c_str(), "%d,%d,%d%c", &r, &g, &b, &after);
+        if (n < 3 || (n == 4 && after != ',') || r < 0 || g < 0 || b < 0 || r > 255 || g > 255 || b > 255) return 0;
+        if (r == 0 && g == 0 && b == 0) return 0;
+        return 0xFF000000u | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+    }
+
+    static int strandOf(const std::string &s) {
+        return s == "+" ? 1 : s == "-" ? 2 : 0;
+    }
+
+    // Reads a BED, label or PAF file into allBlocks
+    void GwTrack::readTextBlocks() {
+        std::vector<std::string> cols;
+        size_t nBad = 0, nRows = 0;
+        readTextLines(path, [&](const std::string &raw) {
+            std::string line = raw;
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (skippableLine(line)) return;
+            splitColumns(line, cols);
+            Utils::TrackBlock b;
+            bool ok;
+            if (kind == PAF_NOI) {
+                ok = cols.size() >= 9 && parseIntField(cols[7], b.start) && parseIntField(cols[8], b.end);
+                if (ok) {
+                    b.name = cols[0];
+                    b.chrom = cols[5];
+                    b.strand = cols[4] == "+" ? 1 : 2;
+                }
+            } else {
+                ok = cols.size() >= (kind == BED_NOI ? 3u : 2u) && parseIntField(cols[1], b.start);
+                if (ok && kind == BED_NOI) {
+                    ok = parseIntField(cols[2], b.end);
+                    b.name = cols.size() > 3 ? cols[3] : std::to_string(fileIndex++);
+                    if (cols.size() > 5) b.strand = strandOf(cols[5]);
+                    if (cols.size() > 8) b.colour = itemRgb(cols[8]);
+                } else if (ok) {  // a GW label file
+                    b.end = b.start + 1;
+                }
+                if (ok) b.chrom = cols[0];
+            }
+            ++nRows;
+            if (!ok) {
+                if (nRows > 1) ++nBad;  // the first may be a header
+                return;
+            }
+            b.line = std::move(line);
+            allBlocks[b.chrom].add(b.start, b.end, b);
+        });
+        for (auto &item : allBlocks) {
+            item.second.index();
+        }
+        if (nRows > 0 && allBlocks.empty()) throw std::runtime_error("no features could be read from " + path);
+        if (nBad > 0) {
+            std::cerr << "Warning: skipped " << nBad << " malformed line" << (nBad == 1 ? "" : "s") << " in " << path << std::endl;
+        }
+        done = true;
     }
 
     void GwTrack::openTextTrack(const std::string &path_lower) {
@@ -2575,6 +2449,7 @@ namespace HGW {
         for (auto &item : allBlocks) {
             item.second.index();
         }
+        if (nBad > 0 && allBlocks.empty()) throw std::runtime_error("no features could be read from " + path);
         if (nBad > 0) {
             std::cerr << "Warning: skipped " << nBad << " malformed line" << (nBad == 1 ? "" : "s") << " in " << path << std::endl;
         }
@@ -2583,14 +2458,17 @@ namespace HGW {
 
     // BEDGRAPH: the intervals overlapping the region, as the bigWig drawer expects them
     void GwTrack::fetchBedGraph(const Utils::Region *rgn) {
-        bwDestroyOverlappingIntervals(bigWig_intervals);
+        if (handles && handles->signal) {
+            bwDestroyOverlappingIntervals(handles->signal);
+            handles->signal = nullptr;
+        }
         bigWig_intervals = nullptr;
         done = true;
-        if (rgn == nullptr) return;
+        if (rgn == nullptr || !handles) return;
         struct Iv { uint32_t s, e; float v; };
         std::vector<Iv> ivs;
         if (signalIndexed) {
-            const int tid = tbx_name2id(idx_t, rgn->chrom.c_str());
+            const int tid = tabixId(idx_t, rgn->chrom);
             hts_itr_t *itr = tid >= 0 ? tbx_itr_queryi(idx_t, tid, std::max(0, rgn->start), rgn->end) : nullptr;
             if (itr) {
                 kstring_t s = {0, 0, nullptr};
@@ -2606,9 +2484,9 @@ namespace HGW {
                 free(s.s);
                 tbx_itr_destroy(itr);
             }
-        } else if (allBlocks.contains(rgn->chrom)) {
+        } else if (auto *held = blocksFor(rgn->chrom)) {
             overlappingBlocks.clear();
-            allBlocks[rgn->chrom].findOverlaps(rgn->start, rgn->end, overlappingBlocks);
+            held->findOverlaps(rgn->start, rgn->end, overlappingBlocks);
             for (const auto &b : overlappingBlocks) {
                 ivs.push_back({(uint32_t)std::max(0, b.start), (uint32_t)std::max(0, b.end), b.value});
             }
@@ -2630,10 +2508,89 @@ namespace HGW {
             o->end[i] = ivs[i].e;
             o->value[i] = ivs[i].v;
         }
-        bigWig_intervals = o;
+        handles->signal = bigWig_intervals = o;
+    }
+
+    // The values about the region as intervals. Wide views use the summaries bigWig files hold, so
+    // a whole chromosome is as quick as a gene
+    void GwTrack::fetchBigWig(const Utils::Region *rgn) {
+        if (handles && handles->signal) {
+            bwDestroyOverlappingIntervals(handles->signal);
+            handles->signal = nullptr;
+        }
+        bigWig_intervals = nullptr;
+        done = true;
+        if (rgn == nullptr || !handles || !bigWig_fp || !bigWig_fp->cl) return;
+        const std::string name = nameInFile(rgn->chrom, [&](const std::string &n) {
+            return bwGetTid(bigWig_fp, n.c_str()) != (uint32_t)-1;
+        });
+        const uint32_t tid = bwGetTid(bigWig_fp, name.c_str());
+        if (tid == (uint32_t)-1) return;
+        const int64_t chromLen = bigWig_fp->cl->len[tid];
+        const int64_t s = std::max<int64_t>(0, (int64_t)rgn->start - 100000);
+        const int64_t e = std::min<int64_t>(chromLen, (int64_t)rgn->end + 100000);
+        if (e <= s) return;
+        if ((int64_t)rgn->end - rgn->start < 2000000) {
+            handles->signal = bigWig_intervals = bwGetOverlappingIntervals(bigWig_fp, name.c_str(), (uint32_t)s, (uint32_t)e);
+            return;
+        }
+        const uint32_t n = 4000;
+        double *hi = bwStats(bigWig_fp, name.c_str(), (uint32_t)s, (uint32_t)e, n, bwStatsType::max);
+        double *lo = bwStats(bigWig_fp, name.c_str(), (uint32_t)s, (uint32_t)e, n, bwStatsType::min);
+        auto *o = (bwOverlappingIntervals_t *) calloc(1, sizeof(bwOverlappingIntervals_t));
+        if (hi && lo && o) {
+            o->start = (uint32_t *) malloc(sizeof(uint32_t) * n);
+            o->end = (uint32_t *) malloc(sizeof(uint32_t) * n);
+            o->value = (float *) malloc(sizeof(float) * n);
+            if (o->start && o->end && o->value) {
+                o->m = n;
+                for (uint32_t i = 0; i < n; ++i) {
+                    if (std::isnan(hi[i]) || std::isnan(lo[i])) continue;
+                    o->start[o->l] = (uint32_t)(s + (e - s) * i / n);
+                    o->end[o->l] = (uint32_t)(s + (e - s) * (i + 1) / n);
+                    o->value[o->l] = (float)(std::fabs(lo[i]) > std::fabs(hi[i]) ? lo[i] : hi[i]);  // the taller way
+                    ++o->l;
+                }
+                handles->signal = bigWig_intervals = o;
+                o = nullptr;
+            }
+        }
+        free(hi);
+        free(lo);
+        if (o) bwDestroyOverlappingIntervals(o);
     }
 
     void GwTrack::open(const std::string &p, bool add_to_dict=true) {
+        const std::string file = p;  // p may be this track's own path
+        close();
+        clear();
+        handles = std::make_shared<TrackHandles>();
+        auto own = [this]() {
+            handles->fp = fp;
+            handles->idx_t = idx_t;
+            handles->idx_v = idx_v;
+            handles->hdr = hdr;
+            handles->v = v;
+            handles->bw = bigWig_fp;
+        };
+        try {
+            openFile(file, add_to_dict);
+        } catch (...) {
+            own();
+            close();
+            throw;
+        }
+        own();
+        if (kind == VCF_NOI) done = true;
+    }
+
+    // The GTF rows that are drawn: genes and transcripts are the span of these
+    static bool gtfRowUsed(const char *type, size_t n) {
+        auto is = [&](const char *t) { return std::strlen(t) == n && std::memcmp(type, t, n) == 0; };
+        return is("exon") || is("CDS") || is("start_codon") || is("stop_codon");
+    }
+
+    void GwTrack::openFile(const std::string &p, bool add_to_dict) {
         fileIndex = 0;
         path = p;
         done = false;
@@ -2641,6 +2598,15 @@ namespace HGW {
         std::string path_lower = Online::typedName(p);
         std::transform(path_lower.begin(), path_lower.end(), path_lower.begin(),
                        [](unsigned char c) { return (char)std::tolower(c); });
+        if (Utils::endsWith(path_lower, ".bgz")) path_lower.replace(path_lower.size() - 4, 4, ".gz");  // blocked gzip
+        for (const char *peaks : {".narrowpeak", ".broadpeak", ".gappedpeak"}) {  // BED with more columns
+            for (const char *gz : {"", ".gz"}) {
+                const std::string ext = std::string(peaks) + gz;
+                if (Utils::endsWith(path_lower, ext)) {
+                    path_lower.replace(path_lower.size() - ext.size(), ext.size(), std::string(".bed") + gz);
+                }
+            }
+        }
         const auto explicitFormat=Online::formatFor(p);
         if(explicitFormat=="bigbed")kind=BIGBED;
         else if(explicitFormat=="bigwig")kind=BIGWIG;
@@ -2677,6 +2643,9 @@ namespace HGW {
             kind = PAF_NOI;
         } else {
             kind = GW_LABEL;
+            if (add_to_dict && !Utils::endsWith(path_lower, ".tsv") && !Utils::endsWith(path_lower, ".txt") && !Utils::endsWith(path_lower, ".labels")) {
+                std::cerr << "Warning: track type not recognised from its name, reading positions from the first two columns: " << path << std::endl;
+            }
         }
         if (kind == BEDGRAPH || kind == SEG || kind == BEDPE) {
             openTextTrack(path_lower);
@@ -2713,134 +2682,24 @@ namespace HGW {
             for (auto &item : allBlocks) {
                 item.second.index();
             }
-        } else if (kind == BED_NOI || kind == GW_LABEL) {
-
-#if !defined(__EMSCRIPTEN__)
-
-            if (Utils::isRemote(path)) {
-                std::string content = Utils::fetchOnlineFileContent(path);
-                fpu = std::make_shared<std::istringstream>(content);
-            } else {
-                auto file_stream = std::make_shared<std::ifstream>(path);
-                if (!file_stream->is_open()) {
-                    std::cerr << "Error: opening track file " << path << std::endl;
-                    throw std::runtime_error("Error opening file");
-                }
-                fpu = file_stream;
-            }
-#else
-            {
-                auto fs = std::make_shared<std::ifstream>(p);
-                if (!fs->is_open()) {
-                    std::cerr << "Error: opening track file " << path << std::endl;
-                    throw std::exception();
-                }
-                fpu = fs;
-            }
-#endif
-
-
-            if (!add_to_dict) {
+        } else if (kind == BED_NOI || kind == GW_LABEL || kind == PAF_NOI) {
+            if (add_to_dict) {
+                readTextBlocks();
                 return;
             }
-            while (true) {
-                auto got_line = (bool)getline(*fpu, tp);
-                if (!got_line) {
-                    done = true;
-                    break;
-                }
-                if (tp.empty() || tp[0] == '#') {
-                    continue;
-                }
-                std::vector<std::string> parts = Utils::split(tp, '\t');
-                if (parts.size() < 2) {
-                    std::cerr << "Warning: skipping malformed line in " << path << ": " << tp << std::endl;
-                    continue;
-                }
-                Utils::TrackBlock b;
-                b.line = tp;
-                b.chrom = parts[0];
-                b.start = std::stoi(parts[1]);
-                if (kind == BED_NOI) {  // bed
-                    if (parts.size() < 3) {
-                        std::cerr << "Warning: skipping malformed BED line in " << path << ": " << tp << std::endl;
-                        continue;
-                    }
-                    b.end = std::stoi(parts[2]);
-                    if (parts.size() > 3) {
-                        b.name = parts[3];
-                        if (parts.size() >= 6) {
-                            if (parts[5] == "+") {
-                                b.strand = 1;
-                            } else if (parts[5] == "-") {
-                                b.strand = 2;
-                            }
-                        }
-                    } else {
-                        b.name = std::to_string(fileIndex);
-                        fileIndex += 1;
-                    }
-                } else { // assume gw_label file
-                    b.end = b.start + 1;
-                }
-                allBlocks[b.chrom].add(b.start, b.end, b);
-            }
-            for (auto &item : allBlocks) {
-                item.second.index();
-            }
-        } else if (kind == PAF_NOI) {
+            // Read a line at a time by next()
 #if !defined(__EMSCRIPTEN__)
             if (Utils::isRemote(path)) {
-                std::string content = Utils::fetchOnlineFileContent(path);
-                fpu = std::make_shared<std::istringstream>(content);
-            } else {
-                auto file_stream = std::make_shared<std::ifstream>(path);
-                if (!file_stream->is_open()) {
-                    std::cerr << "Error: opening track file " << path << std::endl;
-                    throw std::runtime_error("Error opening file");
-                }
-                fpu = file_stream;
-            }
-#else
-            {
-                auto fs = std::make_shared<std::ifstream>(p);
-                if (!fs->is_open()) {
-                    std::cerr << "Error: opening track file " << path << std::endl;
-                    throw std::exception();
-                }
-                fpu = fs;
-            }
-#endif
-
-            if (!add_to_dict) {
+                fpu = std::make_shared<std::istringstream>(Utils::fetchOnlineFileContent(path));
                 return;
             }
-            while (true) {
-                auto got_line = (bool)getline(*fpu, tp);
-                if (!got_line) {
-                    done = true;
-                    break;
-                }
-                if (tp.empty() || tp[0] == '#') {
-                    continue;
-                }
-                std::vector<std::string> parts = Utils::split(tp, '\t');
-                if (parts.size() < 9) {
-                    std::cerr << "Warning: skipping malformed PAF line in " << path << ": " << tp << std::endl;
-                    continue;
-                }
-                Utils::TrackBlock b;
-                b.line = tp;
-                b.name = parts[0];
-                b.chrom = parts[5];
-                b.start = std::stoi(parts[7]);
-                b.strand = (parts[4] == "+") ? 1 : 2;
-                b.end = std::stoi(parts[8]);
-                allBlocks[b.chrom].add(b.start, b.end, b);
+#endif
+            auto file_stream = std::make_shared<std::ifstream>(path);
+            if (!file_stream->is_open()) {
+                std::cerr << "Error: opening track file " << path << std::endl;
+                throw std::runtime_error("Error opening file");
             }
-            for (auto &item : allBlocks) {
-                item.second.index();
-            }
+            fpu = file_stream;
         } else if (kind == GFF3_IDX || kind == GTF_IDX) {
             fp = hts_open(p.c_str(), "r");
             if (!fp) {
@@ -2908,23 +2767,14 @@ namespace HGW {
                     continue;
                 }
 
-                // GTF_NOI: only "exon" rows are kept. Check before any allocation.
-                if (kind == GTF_NOI) {
-                    size_t ts = colStart[2], te = colEnd[2];
-                    if (te - ts != 4 || std::memcmp(tp.data() + ts, "exon", 4) != 0) {
-                        continue;
-                    }
+                // Only the rows drawn are kept. Check before any allocation.
+                if (kind == GTF_NOI && !gtfRowUsed(tp.data() + colStart[2], colEnd[2] - colStart[2])) {
+                    continue;
                 }
 
                 Utils::TrackBlock b;
                 b.line = tp;
-                // Populate b.parts from the precomputed offsets — cheaper than a
-                // second Utils::split, but keeps b.parts available for downstream
-                // consumers (e.g. collectGFFTrackData reading parts[6]).
-                b.parts.resize(nCols);
-                for (int ci = 0; ci < nCols; ++ci) {
-                    b.parts[ci].assign(tp, colStart[ci], colEnd[ci] - colStart[ci]);
-                }
+                // next() splits b.line into columns for the features in view
                 b.chrom.assign(tp, colStart[0], colEnd[0] - colStart[0]);
                 b.vartype.assign(tp, colStart[2], colEnd[2] - colStart[2]);
                 // strtol on raw buffer beats std::stoi(temporary string).
@@ -2963,9 +2813,7 @@ namespace HGW {
                         else if (!transcriptId.empty()) b.name = std::move(transcriptId);
                     }
                 }
-                if (b.name.empty()) {
-                    continue;
-                }
+                if (b.name.empty()) b.name = !b.parent.empty() ? b.parent : b.vartype;  // e.g. an exon with a Parent only
                 allBlocks[b.chrom].add(b.start, b.end, b);
             }
             for (auto &item : allBlocks) {
@@ -2980,9 +2828,13 @@ namespace HGW {
                 throw std::exception();
             }
             idx_t = tbx_index_load2(p.c_str(), Online::indexPath(p));
-            if (!idx_t) {
-                std::cerr << "Error: could not open index of " << path << std::endl;
-                throw std::exception();
+            if (!idx_t && add_to_dict) {  // no index: hold the whole file instead
+                std::cerr << "No index for " << path << ", reading the whole file. 'tabix -p bed' makes one\n";
+                hts_close(fp);
+                fp = nullptr;
+                kind = BED_NOI;
+                readTextBlocks();
+                return;
             }
         } else if (kind == BCF_IDX) {
             fp = bcf_open(p.c_str(), "r");
@@ -3025,7 +2877,8 @@ namespace HGW {
                 std::cerr << "Error: bw init error from file: " << path << std::endl;
                 throw std::exception();
             }
-            bigWigUrl = Utils::httpUrlFor(path);
+            handles->url = Utils::httpUrlFor(path);
+            const std::string &bigWigUrl = handles->url;
 #if !defined(__EMSCRIPTEN__)
             g_bigWigOpening = bigWigUrl;
             bigWig_fp = bwOpen(bigWigUrl.c_str(), Utils::isRemote(bigWigUrl) ? bigWigCurlSetup : NULL, "r");
@@ -3041,7 +2894,8 @@ namespace HGW {
                 std::cerr << "Error: bw init error from file: " << path << std::endl;
                 throw std::exception();
             }
-            bigWigUrl = Utils::httpUrlFor(path);
+            handles->url = Utils::httpUrlFor(path);
+            const std::string &bigWigUrl = handles->url;
 #if !defined(__EMSCRIPTEN__)
             g_bigWigOpening = bigWigUrl;
             bigWig_fp = bbOpen(bigWigUrl.c_str(), Utils::isRemote(bigWigUrl) ? bigWigCurlSetup : NULL);
@@ -3074,46 +2928,41 @@ namespace HGW {
         }
     }
 
+    // A variant that starts and ends far outside the view, on both sides
+    bool GwTrack::spansView() const {
+        const int d = variant_distance ? *variant_distance : 100000;
+        return start < fetch_start - d && stop > fetch_end + d;
+    }
+
     void GwTrack::fetch(const Utils::Region *rgn) {
         if (kind == BEDGRAPH) {
             fetchBedGraph(rgn);
             return;
         }
+        fetch_chrom = rgn ? rgn->chrom : "";
         if (kind > BCF_IDX) {  // non-indexed
-            if (rgn == nullptr) {
-
-            } else {
-                if (allBlocks.contains(rgn->chrom)) {
-                    overlappingBlocks.clear();
-
-                    allBlocks[rgn->chrom].findOverlaps(rgn->start - 200000, rgn->end + 200000, overlappingBlocks);
-
-                    if (overlappingBlocks.empty()) {
-                        done = true;
-                        return;
-                    }
-                    done = false;
-                    // Superintervals return items in reverse order
-                    std::reverse(overlappingBlocks.begin(), overlappingBlocks.end());
-                    fetch_start = rgn->start;
-                    fetch_end = rgn->end;
-                    iter_blk = overlappingBlocks.begin();
-                    vals_end = overlappingBlocks.end();
-                } else {
-                    done = true;
-                }
-            }
+            if (rgn == nullptr) return;
+            overlappingBlocks.clear();
+            auto *held = blocksFor(rgn->chrom);
+            if (held) held->findOverlaps(rgn->start - 200000, rgn->end + 200000, overlappingBlocks);
+            // Superintervals return items in reverse order
+            std::reverse(overlappingBlocks.begin(), overlappingBlocks.end());
+            fetch_start = rgn->start;
+            fetch_end = rgn->end;
+            iter_blk = overlappingBlocks.begin();
+            vals_end = overlappingBlocks.end();
+            done = overlappingBlocks.empty();
         } else {
             if (kind == BED_IDX || kind == VCF_IDX || kind == GFF3_IDX || kind == GTF_IDX) {
                 if (rgn == nullptr) {
-                    iter_q = nullptr;
+                    setIterator(nullptr);
                     done = false;
                 } else {
-                    int tid = tbx_name2id(idx_t, rgn->chrom.c_str());
+                    int tid = tabixId(idx_t, rgn->chrom);
                     if (kind == GFF3_IDX || kind == GTF_IDX) {
-                        iter_q = tbx_itr_queryi(idx_t, tid, std::max(1, rgn->start - 100000), rgn->end + 100000);
+                        setIterator(tid < 0 ? nullptr : tbx_itr_queryi(idx_t, tid, std::max(1, rgn->start - 100000), rgn->end + 100000));
                     } else {
-                        iter_q = tbx_itr_queryi(idx_t, tid, rgn->start, rgn->end);
+                        setIterator(tid < 0 ? nullptr : tbx_itr_queryi(idx_t, tid, std::max(0, rgn->start), rgn->end));
                     }
                     if (iter_q == nullptr) {
                         done = true;
@@ -3125,12 +2974,13 @@ namespace HGW {
                 }
             } else if (kind == BCF_IDX) {
                 if (rgn == nullptr) {
-                    iter_q = nullptr;
+                    setIterator(nullptr);
                     done = true;
                     return;
                 }
-                int tid = bcf_hdr_name2id(hdr, rgn->chrom.c_str());
-                iter_q = bcf_itr_queryi(idx_v, tid, rgn->start, rgn->end);
+                const std::string name = nameInFile(rgn->chrom, [&](const std::string &n) { return bcf_hdr_name2id(hdr, n.c_str()) >= 0; });
+                const int tid = bcf_hdr_name2id(hdr, name.c_str());
+                setIterator(tid < 0 ? nullptr : bcf_itr_queryi(idx_v, tid, std::max(0, rgn->start), rgn->end));
                 if (iter_q == nullptr) {
                     done = true;
                 } else {
@@ -3139,12 +2989,18 @@ namespace HGW {
                     fetch_end = rgn->end;
                 }
             } else if (kind == BIGWIG) {
-                bwDestroyOverlappingIntervals(bigWig_intervals);  // the previous region's values
-                bigWig_intervals = bwGetValues(bigWig_fp, rgn->chrom.c_str(), (uint32_t)std::max(1, rgn->start - 100000), (uint32_t)rgn->end + 100000, 0);
-                done = true;
-
+                fetchBigWig(rgn);
             } else if (kind == BIGBED) {
-                bigBed_entries = bbGetOverlappingEntries(bigWig_fp, rgn->chrom.c_str(), (uint32_t)std::max(1, rgn->start), (uint32_t)rgn->end, 1);
+                if (handles && handles->entries) bbDestroyOverlappingEntries(handles->entries);
+                if (handles) handles->entries = nullptr;
+                bigBed_entries = nullptr;
+                done = true;
+                if (rgn == nullptr || !handles || !bigWig_fp) return;
+                const std::string name = nameInFile(rgn->chrom, [&](const std::string &n) {
+                    return bwGetTid(bigWig_fp, n.c_str()) != (uint32_t)-1;
+                });
+                if (bwGetTid(bigWig_fp, name.c_str()) == (uint32_t)-1) return;
+                handles->entries = bigBed_entries = bbGetOverlappingEntries(bigWig_fp, name.c_str(), (uint32_t)std::max(0, rgn->start), (uint32_t)rgn->end, 1);
                 chrom = rgn->chrom;
                 current_iter_index = 0;
                 done = false;
@@ -3174,19 +3030,19 @@ namespace HGW {
                         done = true;
                         return;
                     }
-                    if (tp.empty() || tp[0] == '#') {
+                    if (!tp.empty() && tp.back() == '\r') tp.pop_back();
+                    if (skippableLine(tp)) {
                         continue;
                     }
                     std::vector<std::string> parts = Utils::split_keep_empty_str(tp, '\t');
-                    if (parts.size() < 3) {
+                    if (parts.size() < 3) splitColumns(tp, parts);
+                    if (parts.size() < 3 || !parseIntField(parts[1], start) || (kind == BED_NOI && !parseIntField(parts[2], stop))) {
                         std::cerr << "Warning: skipping malformed line in " << path << ": " << tp << std::endl;
                         continue;
                     }
                     chrom = parts[0];
                     chrom2 = chrom;
-                    start = std::stoi(parts[1]);
                     if (kind == BED_NOI) {  // bed
-                        stop = std::stoi(parts[2]);
                         if (parts.size() > 3) {
                             rid = parts[3];
                             if (parts.size() >= 6) {
@@ -3216,7 +3072,7 @@ namespace HGW {
             else {
                 while (true) {
                     if (iter_blk != vals_end) {
-                        chrom = iter_blk->chrom;
+                        chrom = fetch_chrom.empty() ? iter_blk->chrom : fetch_chrom;
                         chrom2 = chrom;
                         start = iter_blk->start;
                         stop = iter_blk->end;
@@ -3227,10 +3083,13 @@ namespace HGW {
                         strand = iter_blk->strand;
                         variantString = iter_blk->line;
                         parts = iter_blk->parts;
+                        if (parts.empty() && (kind == GFF3_NOI || kind == GTF_NOI)) {
+                            splitInto(variantString.data(), variantString.size(), '\t', parts);
+                        }
                         genotypes = iter_blk->genotypes;
                         colour = iter_blk->colour;
                         ++iter_blk;
-                        if (kind == VCF_NOI && (start < fetch_start - *variant_distance && stop > fetch_end + *variant_distance)) {
+                        if (kind == VCF_NOI && spansView()) {
                             continue;
                         }
                         break;
@@ -3255,7 +3114,8 @@ namespace HGW {
                     return;
                 }
                 parseVcfRecord();
-                if (start < fetch_start - *variant_distance && stop > fetch_end + *variant_distance) {
+                if (!fetch_chrom.empty()) chrom = fetch_chrom;
+                if (spansView()) {
                     continue;
                 }
                 break;
@@ -3284,7 +3144,8 @@ namespace HGW {
                     return;
                 }
                 parseVcfRecord();
-                if (start < fetch_start - *variant_distance && stop > fetch_end + *variant_distance) {
+                if (!fetch_chrom.empty()) chrom = fetch_chrom;
+                if (spansView()) {
                     continue;
                 }
                 break;
@@ -3320,17 +3181,14 @@ namespace HGW {
                     }
                     chrom = parts[0];
                     chrom2 = chrom;
-                    start = std::stoi(parts[1]);
-                    stop = std::stoi(parts[2]);
+                    if (!parseIntField(parts[1], start) || !parseIntField(parts[2], stop)) {
+                        continue;  // a header
+                    }
+                    if (!fetch_chrom.empty()) chrom = chrom2 = fetch_chrom;
                     if (parts.size() > 3) {
                         rid = parts[3];
-                        if (parts.size() >= 6) {
-                            if (parts[5] == "+") {
-                                strand = 1;
-                            } else if (parts[5] == "-") {
-                                strand = 2;
-                            }
-                        }
+                        if (parts.size() > 5) strand = strandOf(parts[5]);
+                        if (parts.size() > 8) colour = itemRgb(parts[8]);
                     } else {
                         rid = std::to_string(fileIndex);
                         fileIndex += 1;
@@ -3346,18 +3204,17 @@ namespace HGW {
                 }
                 chrom = parts[0];
                 chrom2 = chrom;
-                start = std::stoi(parts[3]) - 1;
-                stop = std::stoi(parts[4]);
-                if (parts[6] == "+") {
-                    strand = 1;
-                } else {
-                    strand = 2;
+                if (!parseIntField(parts[3], start) || !parseIntField(parts[4], stop)) {
+                    continue;
                 }
+                start -= 1;
+                if (!fetch_chrom.empty()) chrom = chrom2 = fetch_chrom;
+                strand = strandOf(parts[6]);
                 vartype = parts[2];
                 rid.clear();
                 parent.clear();
                 unique_id.clear();
-                if (kind == GTF_IDX && vartype != "exon") {
+                if (kind == GTF_IDX && !gtfRowUsed(vartype.data(), vartype.size())) {
                     continue;
                 }
                 // Map-free attribute parsing; the label rule is resolved once per rules string, not per line
@@ -3408,6 +3265,7 @@ namespace HGW {
             } else {
                 variantString = chrom + "\t" + std::to_string(start) + "\t" + std::to_string(stop);
             }
+            if (parts.size() > 5) colour = itemRgb(parts[5]);  // BED column 9, less chrom, start and end
             current_iter_index += 1;
             chrom2 = chrom;
         }
@@ -3436,8 +3294,7 @@ namespace HGW {
                 }
                 if (rid == feature) {
                     region.chrom = parts[0];
-                    region.start = std::stoi(parts[1]);
-                    region.end = std::stoi(parts[2]);
+                    if (!parseIntField(parts[1], region.start) || !parseIntField(parts[2], region.end)) continue;
                     region.markers = {{region.start, region.end}};
                     found = true;
                     break;
@@ -3496,21 +3353,19 @@ namespace HGW {
         return false;
     }
 
-    void GwTrack::printTargetRecord(std::string &id_str, std::string &chrm, int pos) {
+    void GwTrack::printTargetRecord(const Utils::Label &want) {
+        std::string chrm = want.chrom;
         if (kind == BCF_IDX) {
-            return print_BCF_IDX(idx_v, hdr, chrm, pos, fp, id_str, variantString);
+            print_BCF_IDX(idx_v, hdr, want, fp, variantString);
         } else if (kind == VCF_NOI) {
-            return print_VCF_NOI(path, id_str, variantString);
+            print_VCF_NOI(path, want, variantString);
         } else if (kind == VCF_IDX) {
-            return print_VCF_IDX(path, id_str, chrm, pos, variantString);
+            print_VCF_IDX(path, want, variantString);
         } else if (kind == BED_IDX) {
-            return print_BED_IDX(path, chrm, pos, variantString);
-        } else {
-			if (allBlocks.contains(chrm)) {
-				return print_cached(overlappingBlocks, chrm, pos, false, variantString);
-			} else {
-			}
-		}
+            print_BED_IDX(path, chrm, want.pos, variantString);
+        } else if (blocksFor(chrm)) {
+            print_cached(overlappingBlocks, chrm, want.pos, false, variantString);
+        }
     }
 
     bool searchTracks(std::vector<GwTrack> &tracks, std::string &feature, Utils::Region &region) {
@@ -3535,140 +3390,120 @@ namespace HGW {
         variantFilename = fsp.filename();
     #endif
 
-        ankerl::unordered_dense::map< std::string, std::vector<std::string>> label_dict;
-        ankerl::unordered_dense::set<std::string> seen_labels;
+        if (Utils::samePath(input_vcf_path, output_vcf_path) || Utils::samePath(labels_path, output_vcf_path)) {
+            throw std::runtime_error("--out-vcf is one of the input files, choose another path: " + output_vcf_path);
+        }
+        // A FILTER name can not hold spaces, commas, semicolons, quotes or angle brackets, or be "0" or "."
+        auto filterName = [](std::string l) {
+            for (char &c : l) {
+                if (std::isspace((unsigned char)c) || c == ';' || c == ',' || c == '"' || c == '<' || c == '>' || c == '=') c = '_';
+            }
+            return (l == "0" || l == ".") ? "label_" + l : l;
+        };
 
-        std::shared_ptr<std::istream> fpu;
-#if !defined(__EMSCRIPTEN__)
+        Utils::LabelMap labels;
+        ankerl::unordered_dense::set<std::string> filterNames;
+        std::istringstream labelText;
         if (Utils::isRemote(labels_path)) {
-            std::string content = Utils::fetchOnlineFileContent(labels_path);
-            fpu = std::make_shared<std::istringstream>(content);
-        } else {
-            auto file_stream = std::make_shared<std::ifstream>(labels_path);
-            if (!file_stream->is_open()) {
-                std::cerr << "Error: opening track file " << labels_path << std::endl;
-                throw std::runtime_error("Error opening file");
-            }
-            fpu = file_stream;
-        }
-#else
-        {
-            auto fs = std::make_shared<std::ifstream>(labels_path);
-            if (!fs->is_open()) {
-                std::cerr << "Error: opening labels file " << labels_path << std::endl;
-                throw std::runtime_error("Error opening file");
-            }
-            fpu = fs;
-        }
+#if !defined(__EMSCRIPTEN__)
+            labelText.str(Utils::fetchOnlineFileContent(labels_path));
 #endif
-
-        std::string s;
-        while (std::getline(*fpu, s)) {
-            if (Utils::startsWith(s, "#")) {
-                continue;
-            }
+        } else {
+            std::ifstream in(labels_path, std::ios::binary);
+            if (!in) throw std::runtime_error("could not open the label file " + labels_path);
+            std::stringstream all;
+            all << in.rdbuf();
+            labelText.str(all.str());
+        }
+        std::string s, none;
+        std::vector<std::string> noChoices;
+        while (std::getline(labelText, s)) {
+            if (Utils::startsWith(s, "#")) continue;
             // empty fields are kept, so the columns line up when labelled_date is blank
-            std::vector<std::string> v = *Utils::split_keep_empty(s, '\t');
-            if (v.size() < 7) {
-                continue;
-            }
-            if (variantFilename == v[6]) {
-                label_dict[v[2]] = v;
-                if (v[3] != "PASS") {
-                    seen_labels.insert(v[3]);
-                }
-            }
+            std::vector<std::string> cols = *Utils::split_keep_empty(s, '\t');
+            if (cols.size() < 7 || (cols[6] != variantFilename && cols[6] != input_vcf_path)) continue;
+            char *end = nullptr;
+            const long pos = std::strtol(cols[1].c_str(), &end, 10);
+            if (cols[1].empty() || *end != '\0' || cols[3].empty()) continue;  // no position, or not labelled
+            Utils::Label l = Utils::makeLabel(cols[0], (int)pos, cols[3], noChoices, cols[2], cols[4], cols[5], false, false, none);
+            if (cols.size() > 8 && cols[8] != ".") l.alleles = cols[8];
+            labels.put(l);
+            filterNames.insert(filterName(cols[3]));
         }
 
         HGW::VCFfile input_vcf;
         input_vcf.open(input_vcf_path);
+        bcf_hdr_t *new_hdr = bcf_hdr_dup(input_vcf.hdr);
+        htsFile *fp_out = nullptr;
+        auto cleanUp = [&]() {
+            for (auto &rec : input_vcf.lines) bcf_destroy1(rec);
+            input_vcf.lines.clear();
+            bcf_destroy1(input_vcf.v);
+            bcf_hdr_destroy(input_vcf.hdr);
+            if (input_vcf.kind == BCF_IDX && input_vcf.idx_v) hts_idx_destroy(input_vcf.idx_v);
+            else if (input_vcf.kind == VCF_IDX && input_vcf.idx_t) tbx_destroy(input_vcf.idx_t);
+            input_vcf.idx_v = nullptr;
+            input_vcf.idx_t = nullptr;
+            bcf_close(input_vcf.fp);
+            input_vcf.fp = nullptr;
+            if (new_hdr) bcf_hdr_destroy(new_hdr);
+        };
+        auto fail = [&](const std::string &why) {
+            if (fp_out) bcf_close(fp_out);
+            cleanUp();
+            throw std::runtime_error(why);
+        };
+        if (!new_hdr || bcf_hdr_append(new_hdr, "##source=GW") < 0) fail("could not prepare the VCF header");
+        for (const auto &l: filterNames) {
+            if (bcf_hdr_idinfo_exists(new_hdr, BCF_HL_FLT, bcf_hdr_id2int(new_hdr, BCF_DT_ID, l.c_str()))) continue;
+            const std::string line = "##FILTER=<ID=" + l + ",Description=\"GW custom label\">";
+            if (bcf_hdr_append(new_hdr, line.c_str()) < 0) fail("could not add the label " + l + " to the VCF header");
+        }
+        bcf_hdr_append(new_hdr, "##INFO=<ID=GW_DATE,Number=1,Type=String,Description=\"Date of GW label\">");
+        bcf_hdr_append(new_hdr, "##INFO=<ID=GW_PREV,Number=1,Type=String,Description=\"FILTER before the GW label, several joined by |\">");
+        if (bcf_hdr_sync(new_hdr) < 0) fail("could not prepare the VCF header");
 
-        // prepare new header
-        bcf_hdr_t *new_hdr = bcf_hdr_init("w");
-        new_hdr = bcf_hdr_merge(new_hdr, input_vcf.hdr);
-        if (bcf_hdr_sync(new_hdr) < 0) {
-            throw std::runtime_error("bcf_hdr_sync(hdr2) after merge");
-        }
-        const char *lg = "##source=GW";
-        if (bcf_hdr_append(new_hdr, lg) < 0) {
-            throw std::runtime_error("Error: Unable to write new header line");
-        }
-        for (auto &l: seen_labels) {
-            if (l != "PASS") {
-                std::string str = "##FILTER=<ID=" + l + ",Description=\"GW custom label\">";
-                if (bcf_hdr_append(new_hdr, str.c_str()) < 0) {
-                    throw std::runtime_error("bcf_hdr_append(new_hdr) failed");
-                }
-            }
-        }
-        const char *l0 = "##INFO=<ID=GW_DATE,Number=1,Type=String,Description=\"Date of GW label\">";
-        const char *l1 = "##INFO=<ID=GW_PREV,Number=1,Type=String,Description=\"Previous GW label\">";
-        bcf_hdr_append(new_hdr, l0);
-        bcf_hdr_append(new_hdr, l1);
-
-        htsFile *fp_out = bcf_open(output_vcf_path.c_str(), "w");
-        if (bcf_hdr_write(fp_out, new_hdr) < 0) {
-            throw std::runtime_error("Error: Unable to write new header");
-        }
+        // The format follows the file name, as bcftools does
+        const char *outMode = Utils::endsWith(output_vcf_path, ".bcf") ? "wb"
+                            : Utils::endsWith(output_vcf_path, ".gz") || Utils::endsWith(output_vcf_path, ".bgz") ? "wz" : "w";
+        fp_out = bcf_open(output_vcf_path.c_str(), outMode);
+        if (!fp_out) fail("could not write " + output_vcf_path);
+        if (bcf_hdr_write(fp_out, new_hdr) < 0) fail("could not write the VCF header to " + output_vcf_path);
 
         while (true) {
             input_vcf.next();
-            if (input_vcf.done) {
-                break;
-            }
-            if (label_dict.contains(input_vcf.rid)) {
-                std::vector<std::string> &label_parts =  label_dict[input_vcf.rid];
-                const char *prev_label = new_hdr->id[BCF_DT_ID][*input_vcf.v->d.flt].key;
-                std::string prev_label_str = prev_label;
-                if (prev_label_str != label_parts[3]) {
-                    int filter_id = bcf_hdr_id2int(new_hdr, BCF_DT_ID, label_parts[3].c_str());
-                    if (bcf_update_filter(new_hdr, input_vcf.v, &filter_id, 1) < 0) {
-                        std::cerr << "Error: Failed to update filter, id " << input_vcf.v->rid << std::endl;
-                    }
+            if (input_vcf.done) break;
+            bcf1_t *rec = input_vcf.v;
+            const Utils::Label *l = labels.find(input_vcf.chrom, input_vcf.start, input_vcf.rid, input_vcf.alleles);
+            if (l) {
+                const std::string name = filterName(l->current());
+                std::string previous;
+                for (int i = 0; i < rec->d.n_flt; ++i) {
+                    if (i) previous += '|';
+                    previous += bcf_hdr_int2id(input_vcf.hdr, BCF_DT_ID, rec->d.flt[i]);
                 }
-                if (!label_parts[5].empty()) {  // saveDate was set
-                    if (bcf_update_info_string(new_hdr, input_vcf.v, "GW_PREV", prev_label) < 0) {
-                        std::cerr << "Error: Updating GW_PREV failed, id " << input_vcf.v->rid << std::endl;
-                    }
-                    if (bcf_update_info_string(new_hdr, input_vcf.v, "GW_DATE", label_parts[5].c_str()) < 0) {
-                        std::cerr << "Error: Updating GW_DATE failed, id " << input_vcf.v->rid << std::endl;
-                    }
+                if (previous.empty()) previous = ".";
+                if (previous != name) {
+                    int filter_id = bcf_hdr_id2int(new_hdr, BCF_DT_ID, name.c_str());
+                    if (bcf_update_filter(new_hdr, rec, &filter_id, 1) < 0) fail("could not set the FILTER of " + input_vcf.rid);
                 }
-                if (bcf_write(fp_out, new_hdr, input_vcf.v) < 0) {
-                    std::cerr << "Error: Writing new vcf record failed, id " << input_vcf.v->rid << std::endl;
-                    throw std::runtime_error("");
-                }
-
-            } else {
-                if (bcf_write(fp_out, new_hdr, input_vcf.v) < 0) {
-                    std::cerr << "Error: Writing new vcf record failed, id " << input_vcf.v->rid << std::endl;
-                    throw std::runtime_error("");
+                if (!l->savedDate.empty()
+                    && (bcf_update_info_string(new_hdr, rec, "GW_PREV", previous.c_str()) < 0
+                        || bcf_update_info_string(new_hdr, rec, "GW_DATE", l->savedDate.c_str()) < 0)) {
+                    fail("could not add GW_PREV and GW_DATE to " + input_vcf.rid);
                 }
             }
+            if (bcf_write(fp_out, new_hdr, rec) < 0) fail("could not write a record to " + output_vcf_path);
         }
-        for (auto &rec : input_vcf.lines) {
-            bcf_destroy1(rec);
-        }
-        input_vcf.lines.clear();
-        bcf_destroy1(input_vcf.v);
-        bcf_hdr_destroy(input_vcf.hdr);
-        if (input_vcf.kind == BCF_IDX && input_vcf.idx_v) {
-            hts_idx_destroy(input_vcf.idx_v);
-            input_vcf.idx_v = nullptr;
-        } else if (input_vcf.kind == VCF_IDX && input_vcf.idx_t) {
-            tbx_destroy(input_vcf.idx_t);
-            input_vcf.idx_t = nullptr;
-        }
-        bcf_close(input_vcf.fp);
-        input_vcf.fp = nullptr;
-
-        bcf_hdr_destroy(new_hdr);
-        bcf_close(fp_out);
+        const bool closed = bcf_close(fp_out) == 0;
+        fp_out = nullptr;
+        cleanUp();
+        if (!closed) throw std::runtime_error("could not finish writing " + output_vcf_path);
     }
 
     GwVariantTrack::GwVariantTrack(std::string &path, bool cacheStdin, Themes::IniOptions *t_opts, int endIndex,
                                    std::vector<std::string> &t_labelChoices,
-                                   std::shared_ptr< ankerl::unordered_dense::map< std::string, Utils::Label>>  t_inputLabels,
+                                   std::shared_ptr<Utils::LabelMap> t_inputLabels,
                                    std::shared_ptr< ankerl::unordered_dense::set<std::string>> t_seenLabels) {
 
         labelChoices = t_labelChoices;
@@ -3689,6 +3524,7 @@ namespace HGW {
 
         if (cacheStdin || Utils::endsWith(Online::typedName(path), ".vcf") ||
             Utils::endsWith(Online::typedName(path), ".vcf.gz") ||
+            Utils::endsWith(Online::typedName(path), ".vcf.bgz") ||
             Utils::endsWith(Online::typedName(path), ".bcf")) {
             variantTrack.done = true;
             vcf.done = false;
@@ -3698,7 +3534,6 @@ namespace HGW {
             vcf.label_to_parse = m_opts->parse_label.c_str();
             vcf.filters = m_opts->vcf_filters;
             vcf.open(path);
-            trackDone = &vcf.done;
             if (endIndex > 0) {
                 nextN(endIndex);
             }
@@ -3711,12 +3546,14 @@ namespace HGW {
             }
 
         } else {  // bed file or labels file, or some other tsv
-            type =  GW_TRACK;
+            type = GW_TRACK;
             vcf.done = true;
             variantTrack.done = false;
             variantTrack.track_label_parser_rules = m_opts->track_label_parser_rules;
             variantTrack.open(path, false);
-            trackDone = &variantTrack.done;
+            if (variantTrack.kind != BED_NOI && variantTrack.kind != BED_IDX && variantTrack.kind != GW_LABEL) {
+                throw std::runtime_error("only VCF, BCF, BED, label and .png files can be opened as variants: " + path);
+            }
             variantTrack.fetch(nullptr);  // initialize iterators
             if (endIndex > 0) {
                 nextN(endIndex);
@@ -3735,23 +3572,18 @@ namespace HGW {
         if (number == 0 || type == IMAGES) {
             return;
         }
-        if (type == VCF) {
-            trackDone = &vcf.done;
-        } else if (type == GW_TRACK) {
-            trackDone = &variantTrack.done;
-        }
-        while (!(*trackDone)) {
+        while (!trackDone()) {
             for (int i=0; i < number; ++i) {
                 if (type == VCF) {
                     vcf.next();
-                    if (*trackDone) {
+                    if (trackDone()) {
                         break;
                     }
                     this->appendVariantSite(vcf.chrom, vcf.start, vcf.chrom2, vcf.stop, vcf.rid, vcf.label, vcf.vartype,
-                                            vcf.genotypeString(maxGenotypeSamples));
+                                            vcf.alleles, vcf.genotypeString(maxGenotypeSamples));
                 } else {
                     variantTrack.next();
-                    if (*trackDone) {
+                    if (trackDone()) {
                         break;
                     }
                     std::string label;
@@ -3786,8 +3618,8 @@ namespace HGW {
             Utils::FileNameInfo info = Utils::parseFilenameInfo(image_glob[i]);
             std::string key = (info.rid.empty()) ? info.fileName : info.rid;
             std::string label;
-            if (inputLabels->contains(key)) {
-                multiLabels.push_back((*inputLabels)[key]);
+            if (const Utils::Label *saved = inputLabels->find(info.chrom, info.pos, key, "")) {
+                multiLabels.push_back(*saved);
             } else {
                 multiLabels.push_back(Utils::makeLabel(info.chrom, info.pos, label, labelChoices, key, info.varType, "", false, false, empty_comment));
             }
@@ -3807,12 +3639,9 @@ namespace HGW {
 
         std::unordered_set<std::string> seen;
         seen.reserve(multiLabels.size() + 32);
-        for (size_t i = 0; i < multiLabels.size() && i < multiRegions.size(); ++i) {
-            const auto &regions = multiRegions[i];
+        for (size_t i = 0; i < multiLabels.size(); ++i) {
             const auto &lbl = multiLabels[i];
-            std::string chrom2 = regions.size() > 1 ? regions[1].chrom : lbl.chrom;
-            long stop = regions.size() > 1 ? regions[1].markers[0].first : (regions.empty() ? lbl.pos : regions[0].markers[0].second);
-            seen.insert(makeVariantSearchKey(lbl.chrom, lbl.pos, chrom2, stop, lbl.variantId));
+            seen.insert(makeVariantSearchKey(lbl.chrom, lbl.pos, lbl.variantId, lbl.alleles));
         }
 
         std::optional<Utils::Region> queryRegion;
@@ -3846,13 +3675,13 @@ namespace HGW {
             if (!keep) {
                 return;
             }
-            std::string key = makeVariantSearchKey(chrom, start, chrom2, stop, rid);
+            std::string key = makeVariantSearchKey(chrom, start, rid, genotypeSource ? genotypeSource->alleles : "");
             if (seen.find(key) != seen.end()) {
                 return;
             }
             seen.insert(key);
             appendVariantSite(chrom, start, chrom2, stop, rid, label, vartype,
-                              genotypeSource ? genotypeSource->genotypeString(maxGenotypeSamples) : "");
+                              genotypeSource ? genotypeSource->alleles : "", genotypeSource ? genotypeSource->genotypeString(maxGenotypeSamples) : "");
         };
 
         if (type == VCF) {
@@ -3888,8 +3717,9 @@ namespace HGW {
         }
     }
 
-    void GwVariantTrack::appendVariantSite(std::string &chrom, long start, std::string &chrom2, long stop, std::string &rid, std::string &label, std::string &vartype, const std::string &genotypes) {
-        long rlen = stop - start;
+    void GwVariantTrack::appendVariantSite(std::string &chrom, long start, std::string &chrom2, long stop, std::string &rid, std::string &label, std::string &vartype,
+                                           const std::string &alleles, const std::string &genotypes) {
+        const long rlen = std::abs(stop - start);  // the mate of a breakend may come first
         std::vector<Utils::Region> v;
         bool isTrans = chrom != chrom2;
         Utils::Region* r1; Utils::Region* r2;
@@ -3898,9 +3728,10 @@ namespace HGW {
             v.resize(1);
             r1 = & v[0];
             r1->chrom = chrom;
-            r1->start = (1 > start - m_opts->pad) ? 1 : start - m_opts->pad;
-            r1->end = stop + m_opts->pad;
-            r1->markers = {{start, stop}};
+            const long first = std::min(start, stop), last = std::max(start, stop);
+            r1->start = (1 > first - m_opts->pad) ? 1 : first - m_opts->pad;
+            r1->end = last + m_opts->pad;
+            r1->markers = {{first, last}};
         } else {
             v.resize(2);
             r1 = &v[0];
@@ -3915,11 +3746,12 @@ namespace HGW {
             r2->markers = {{stop, stop}};
         }
         multiRegions.push_back(v);
-        if (inputLabels->contains(rid)) {
-            multiLabels.push_back((*inputLabels)[rid]);
+        if (const Utils::Label *saved = inputLabels->find(chrom, start, rid, alleles)) {
+            multiLabels.push_back(*saved);
         } else {
             multiLabels.push_back(Utils::makeLabel(chrom, start, label, labelChoices, rid, vartype, "", false, false, empty_comment));
         }
+        multiLabels.back().alleles = alleles;
         multiLabels.back().genotypes = genotypes;
     }
 
@@ -3927,12 +3759,32 @@ namespace HGW {
         // For GFF convert all child features into TrackBlocks
         ankerl::unordered_dense::map< std::string, std::vector< std::shared_ptr<Utils::GFFTrackBlock> > > gffParentMap;
         std::vector< std::shared_ptr<Utils::GFFTrackBlock> > gffBlocks;
+        std::vector<Utils::TrackBlock> alone;  // features with no parent
         while (true) {
             trk.next();
             if (trk.done) {
                 break;
             }
             if (trk.parent.empty()) {
+                // Drawn itself if nothing in view belongs to it. Records of whole sequences are not
+                if (trk.vartype != "region" && trk.vartype != "chromosome" && trk.vartype != "contig" &&
+                    trk.vartype != "scaffold" && trk.vartype != "supercontig") {
+                    Utils::TrackBlock b;
+                    b.chrom = trk.chrom;
+                    b.start = trk.start;
+                    b.end = trk.stop;
+                    b.name = !trk.rid.empty() ? trk.rid : trk.vartype;
+                    b.unique_id = trk.unique_id;
+                    b.vartype = trk.vartype;
+                    b.strand = trk.strand;
+                    b.parts = trk.parts;
+                    b.parts.push_back("\n");
+                    b.s = {b.start};
+                    b.e = {b.end};
+                    b.drawThickness = {2};
+                    b.anyToDraw = true;
+                    alone.push_back(std::move(b));
+                }
                 continue;
             }
             gffBlocks.push_back(std::make_shared<Utils::GFFTrackBlock>());
@@ -3946,10 +3798,18 @@ namespace HGW {
                g->name = trk.parent;
             }
             g->vartype = trk.vartype;
-            g->strand = (trk.parts.size() > 6 && trk.parts[6] == "-") ? 2 : 1; // assume all on same strand
+            g->strand = trk.strand;  // assume all on same strand
             g->parts = std::move(trk.parts);  // iterator scratch, refilled by next()
             trk.parts.clear();
-            gffParentMap[trk.parent].push_back(std::move(g));
+            if (trk.parent.find(',') != std::string::npos) {  // shared by several, e.g. Parent=t1,t2
+                for (const auto &one : Utils::split(trk.parent, ',')) {
+                    auto copy = std::make_shared<Utils::GFFTrackBlock>(*g);
+                    if (copy->name == trk.parent) copy->name = one;
+                    gffParentMap[one].push_back(std::move(copy));
+                }
+            } else {
+                gffParentMap[trk.parent].push_back(std::move(g));
+            }
         }
         
         features.resize(gffParentMap.size());
@@ -4041,7 +3901,11 @@ namespace HGW {
             }
             i += 1;
         }
+        for (auto &b : alone) {
+            if (b.unique_id.empty() || !gffParentMap.contains(b.unique_id)) features.push_back(std::move(b));
+        }
     }
+
     void collectTrackData(HGW::GwTrack &trk, std::vector<Utils::TrackBlock> &features) {
         bool isVCF = trk.kind == HGW::VCF_NOI || trk.kind == HGW::BCF_IDX || trk.kind == HGW::VCF_IDX;
         std::vector<std::string> lens, starts;  // reused across features

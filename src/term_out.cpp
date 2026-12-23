@@ -39,6 +39,8 @@ namespace Term {
         out << termcolor::green << "[locus]                          " << termcolor::reset << "e.g. 'chr1' or 'chr1:1-20000'\n";
         out << termcolor::green << "add              region(s)       " << termcolor::reset << "Add one or more regions e.g. 'add chr1:1-20000'\n";
         out << termcolor::green << "alignments                       " << termcolor::reset << "Turn display alignments on or off\n";
+        out << termcolor::green << "back, forward                    " << termcolor::reset << "Go back or forward through the places visited\n";
+        out << termcolor::green << "clear-markers, clear-roi         " << termcolor::reset << "Remove all markers, or all regions of interest\n";
         out << termcolor::green << "circos           on/off/chroms?  " << termcolor::reset << "Circos plot of the variant file e.g. 'circos', 'circos chroms chr1',\n                                 'circos clusters 500kb'\n";
         out << termcolor::green << "colour           name + ARGB     " << termcolor::reset << "Set a colour for a plot component\n";
         out << termcolor::green << "colour-by        tag             " << termcolor::reset << "Colour reads by a tag e.g. 'colour-by HP', 'colour-by off'\n";
@@ -60,20 +62,28 @@ namespace Term {
         out << termcolor::green << "indel-length     int             " << termcolor::reset << "Label indels >= length\n";
         out << termcolor::green << "indels, ins                      " << termcolor::reset << "Toggle small indels\n";
         out << termcolor::green << "introns          bam_index?      " << termcolor::reset << "Toggle splice-junction track for a BAM e.g. 'introns 0'\n";
-        out << termcolor::green << "label                            " << termcolor::reset << "Toggle data labels\n";
+        out << termcolor::green << "labels                           " << termcolor::reset << "Toggle data labels\n";
         out << termcolor::green << "line                             " << termcolor::reset << "Toggle mouse position vertical line\n";
         out << termcolor::green << "link             none/sv/all     " << termcolor::reset << "Switch read-linking 'link all'\n";
         out << termcolor::green << "load             type? file      " << termcolor::reset << "Load bams, tracks, tiles, session file or ideogram\n";
         out << termcolor::green << "log2-cov                         " << termcolor::reset << "Toggle scale coverage by log2\n";
+        out << termcolor::green << "marker           region          " << termcolor::reset << "Mark a position or region e.g. 'marker chr1:15000-20000'\n";
         out << termcolor::green << "mate             add?            " << termcolor::reset << "Use 'mate' to navigate to mate-pair, or 'mate add' \n                                 to add a new region with mate \n";
         out << termcolor::green << "mods             on/off?         " << termcolor::reset << "Toggle base modifications (MM/ML tags), or set 'mods on'\n";
         out << termcolor::green << "mismatches, mm                   " << termcolor::reset << "Toggle mismatches\n";
+        out << termcolor::green << "motif            sequence        " << termcolor::reset << "Find a sequence in the reference e.g. 'motif GAATTC',\n                                 'motif next', 'motif prev', 'motif off'\n";
+        out << termcolor::green << "move-bam         from to         " << termcolor::reset << "Change the order of alignment files e.g. 'move-bam 1 0'\n";
+        out << termcolor::green << "move-track       from to         " << termcolor::reset << "Change the order of tracks e.g. 'move-track 1 0'\n";
         out << termcolor::green << "name             bam0/track0 text" << termcolor::reset << "Name a file's data label e.g. 'name bam1 Father'.\n                                 Use 'name' alone to list the current names\n";
+        out << termcolor::green << "next-feature     track?          " << termcolor::reset << "Go to the next feature of a track; 'prev-feature' goes back\n";
         out << termcolor::green << "online                           " << termcolor::reset << "Show links to online genome browsers\n";
         out << termcolor::green << "quit, q          -               " << termcolor::reset << "Quit GW\n";
         out << termcolor::green << "redo                             " << termcolor::reset << "Redo the last undone change\n";
         out << termcolor::green << "refresh, r       -               " << termcolor::reset << "Refresh and re-draw the window\n";
         out << termcolor::green << "remove, rm       index           " << termcolor::reset << "Remove a region by index e.g. 'rm 1'. To remove a bam \n                                 use the bam index 'rm bam1', or track 'rm track1'\n";
+        out << termcolor::green << "remove-filter    expression      " << termcolor::reset << "Remove one filter e.g. 'remove-filter mapq > 0'\n";
+        out << termcolor::green << "remove-marker    chrom:pos       " << termcolor::reset << "Remove one marker\n";
+        out << termcolor::green << "remove-roi       region          " << termcolor::reset << "Remove one region of interest\n";
         out << termcolor::green << "roi              region? name?   " << termcolor::reset << "Add a region of interest, with an optional #RRGGBB colour last\n";
         out << termcolor::green << "sam                              " << termcolor::reset << "Print selected read to screen or save to file\n";
         out << termcolor::green << "save             filename        " << termcolor::reset << "Save reads (bam/cram), snapshot (png/pdf/svg), session (ini), or labels (tsv)\n";
@@ -107,8 +117,8 @@ namespace Term {
         out << termcolor::underline << "\nHot keys                      \n" << termcolor::reset;
         out << "scroll left          " << termcolor::bright_yellow; Term::printKeyFromValue(opts.scroll_left, out); out << "\n" << termcolor::reset;
         out << "scroll right         " << termcolor::bright_yellow; Term::printKeyFromValue(opts.scroll_right, out); out << "\n" << termcolor::reset;
-        out << "scroll down          " << termcolor::bright_yellow; Term::printKeyFromValue(opts.scroll_down, out); out << ", CTRL + [\n" << termcolor::reset;
-        out << "scroll up            " << termcolor::bright_yellow; Term::printKeyFromValue(opts.scroll_up, out); out << ", CTRL + ]\n" << termcolor::reset;
+        out << "scroll down          " << termcolor::bright_yellow; Term::printKeyFromValue(opts.scroll_down, out); out << ", CTRL + ]\n" << termcolor::reset;
+        out << "scroll up            " << termcolor::bright_yellow; Term::printKeyFromValue(opts.scroll_up, out); out << ", CTRL + [\n" << termcolor::reset;
         out << "scroll the page      " << termcolor::bright_yellow; out << "SHIFT + PAGE_DOWN / PAGE_UP, SHIFT + mouse wheel" << "\n" << termcolor::reset;
         out << "zoom in              " << termcolor::bright_yellow; Term::printKeyFromValue(opts.zoom_in, out); out << "\n" << termcolor::reset;
         out << "zoom out             " << termcolor::bright_yellow; Term::printKeyFromValue(opts.zoom_out, out); out << "\n" << termcolor::reset;
@@ -124,6 +134,8 @@ namespace Term {
         out << "undo / redo          " << termcolor::bright_yellow; out << "CTRL/CMD + Z / CTRL/CMD + SHIFT + Z" << "\n" << termcolor::reset;
         out << "resize window        " << termcolor::bright_yellow; out << "SHIFT + ARROW_KEY" << "\n" << termcolor::reset;
         out << "switch viewing mode  " << termcolor::bright_yellow; out << "TAB" << "\n" << termcolor::reset;
+        out << "back / forward       " << termcolor::bright_yellow; out << "ALT + LEFT/RIGHT" << "\n" << termcolor::reset;
+        out << "next/prev feature    " << termcolor::bright_yellow; out << "CTRL/CMD + F / CTRL/CMD + B" << "\n" << termcolor::reset;
         out << "next/previous variant " << termcolor::bright_yellow; out << "CTRL + LEFT/RIGHT" << "\n" << termcolor::reset;
         out << "label variant        " << termcolor::bright_yellow; out << "1-9" << "\n" << termcolor::reset;
 
@@ -155,7 +167,7 @@ namespace Term {
                    "          fcInvR         - face-colour inversion-reverse pattern reads (-- pairs)\n"
                    "          fcTra          - face-colour translocation pattern reads\n"
                    "          fcIns          - face-colour insertion blocks\n"
-                   "          fcSoftClips    - face-colour soft-clips when zoomed-out\n"
+                   "          fcSoftClip     - face-colour soft-clips when zoomed-out\n"
                    "          fcA            - face-colour A mismatch\n"
                    "          fcT            - face-colour T mismatch\n"
                    "          fcC            - face-colour C mismatch\n"
@@ -170,8 +182,7 @@ namespace Term {
                    "          fcInvF0        - face-colour inversion-forward pattern reads (++ pairs) with mapq=0\n"
                    "          fcInvR0        - face-colour inversion-reverse pattern reads (-- pairs) with mapq=0\n"
                    "          fcTra0         - face-colour translocation pattern reads with mapq=0\n"
-                   "          fcIns0         - face-colour insertion blocks with mapq=0\n"
-                   "          fcSoftClips0   - face-colour soft-clips when zoomed-out with mapq=0\n"
+                   "          fcSoftClip0    - face-colour soft-clips when zoomed-out with mapq=0\n"
                    "          fcMarkers      - face-colour of markers\n"
                    "          fc5mc          - face-colour of 5-Methylcytosine\n"
                    "          fc5hmc         - face-colour of 5-Hydroxymethylcytosine\n"
@@ -201,7 +212,7 @@ namespace Term {
             out << "    Count the visible reads in each view.\n        A summary output will be displayed for each view on the screen.\n        Optionally a filter expression may be added to the command. See the man page for 'filter' for mote details\n    Examples:\n        'count', 'count flag & 2', 'count flag & proper-pair' \n\n";
         } else if (s == "cov") {
             out << "    Toggle coverage track.\n        This will turn on/off coverage tracks.\n\n";
-        } else if (s == "edges" || s == "sc") {
+        } else if (s == "edges") {
             out << "    Toggle edge highlights.\n        Edge highlights are turned on or off.\n\n";
         } else if (s == "expand-tracks") {
                 out << "    Toggle expand-tracks.\n        Features in the tracks panel are expanded so overlapping features can be seen.\n\n";
@@ -276,6 +287,37 @@ namespace Term {
             out << "    Find a read with name.\n        All alignments with the same name will be highlighted with a black border\n    Examples:\n        'find D00360:18:H8VC6ADXX:1:1107:5538:24033'\n\n";
         } else if (s == "goto") {
             out << "    Navigate to a locus or track feature.\n        This moves the current region to a new view point. You can specify a genome locus, or a feature name from one of the loaded tracks\n    Examples:\n        'goto chr1'   \n        'goto hTERT'   # this will search all tracks for an entry called 'hTERT' \n\n";
+        } else if (s == "back" || s == "forward") {
+            out << "    Go back or forward through the places visited.\n"
+                   "        Works like a web browser. Panning and zooming are part of the visit to a place, so 'back'\n"
+                   "        returns to where the view was left. ALT + LEFT and ALT + RIGHT do the same.\n\n";
+        } else if (s == "next-feature" || s == "prev-feature") {
+            out << "    Go to the next or previous feature of a track.\n"
+                   "        The feature is centred in the selected region, which keeps its size unless the feature is\n"
+                   "        longer. The transcripts of a gene count as one feature. After the last feature of a\n"
+                   "        chromosome comes the first of the next chromosome. The first track shown is used unless\n"
+                   "        an index or name is given. CTRL + F and CTRL + B do the same (CMD on a Mac).\n"
+                   "    Examples:\n        'next-feature'\n        'next-feature 1'       # the second track\n        'prev-feature genes'\n\n";
+        } else if (s == "motif") {
+            out << "    Find a sequence in the reference genome.\n"
+                   "        Matches on either strand are drawn as a track, in regions of up to 5 Mb. If none is in view,\n"
+                   "        the view moves to the next one. IUPAC codes stand for several bases, e.g. W is A or T.\n"
+                   "    Examples:\n        'motif GAATTC'\n        'motif CCWGG'\n        'motif next'   # or 'motif prev'\n        'motif off'    # remove the tracks\n\n";
+        } else if (s == "marker") {
+            out << "    Add a marker.\n        Markers stay on the plot when you move elsewhere.\n    Examples:\n        'marker chr1:15000-20000'\n        'marker chr1 15000 20000'\n\n";
+        } else if (s == "remove-marker") {
+            out << "    Remove one marker.\n    Examples:\n        'remove-marker chr1:15000'\n        'remove-marker chr1 15000'\n\n";
+        } else if (s == "clear-markers") {
+            out << "    Remove all markers.\n\n";
+        } else if (s == "remove-roi") {
+            out << "    Remove one region of interest.\n    Examples:\n        'remove-roi chr1:1-20000'\n\n";
+        } else if (s == "clear-roi") {
+            out << "    Remove all regions of interest.\n\n";
+        } else if (s == "remove-filter") {
+            out << "    Remove one filter, leaving the others in place.\n    Examples:\n        'remove-filter mapq > 0'\n\n";
+        } else if (s == "move-bam" || s == "move-track") {
+            out << "    Change the order of alignment files or tracks.\n        The one at the first index moves to the second; the others make room.\n"
+                   "    Examples:\n        'move-bam 1 0'     # move the second alignment file to the top\n        'move-track 1 0'\n\n";
         } else if (s == "grid") {
             out << "    Set the grid size.\n        Set the number of images displayed in a grid when using --variant option\n    Examples:\n        'grid 8x8'   # this will display 64 image tiles\n\n";
         } else if (s == "header") {

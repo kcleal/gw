@@ -756,7 +756,7 @@ namespace Segs {
                     pos += l;
                     break;
                 case BAM_CSOFT_CLIP:
-                    if (k == 0) {
+                    if (seq_index == 0 && self->blocks.empty()) {  // hard clips may come first
                         self->left_soft_clip = (int)l;
                         seq_index += l;
                     } else {
@@ -832,7 +832,7 @@ namespace Segs {
             self->y = -2;
         }
 
-        if (flag & 1) {  // paired-end
+        if ((flag & 1) && !(flag & 8)) {  // paired-end, both mapped
             if (src->core.tid != src->core.mtid) {
                 self->orient_pattern = TRA;
             } else {
@@ -863,6 +863,7 @@ namespace Segs {
     void align_clear(Align *self) {
         self->blocks.clear();
         self->any_ins.clear();
+        self->any_mods.clear();
     }
 
     void init_parallel(std::vector<Align> &aligns, const int n, BS::thread_pool &pool,
@@ -1003,7 +1004,7 @@ namespace Segs {
             int l = bam_cigar_oplen(cigar[k]);
             switch (op) {
                 case BAM_CMATCH: case BAM_CEQUAL: case BAM_CDIFF:
-                    if (pos + l > target_pos) {
+                    if (pos + l >= target_pos) {  // target_pos is 1-based: the last base of a block counts
                         int offset = target_pos - pos - 1;
                         char this_base = seq_nt16_str[bam_seqi(seq, seq_index + offset)];
                         if (this_base == ref_base) {
@@ -1079,6 +1080,8 @@ namespace Segs {
         std::fill(levelsEnd.begin(), levelsEnd.end(), EMPTY_LEVEL_END);
         std::fill(covArr.begin(), covArr.end(), 0);
         linked.clear();
+        introns.clear();
+        keepIntrons = false;
         collection_processed = false;
         if (ownsBamPtrs) {
             for (auto &item: readQueue) {
@@ -1527,6 +1530,7 @@ namespace Segs {
             int max_bound = opts.max_tlen;
             samMaxY = max_bound;
             for (auto &aln : rQ) {
+                if (aln.y == -2) continue;  // filtered
                 int tlen = (int)std::abs(aln.delegate->core.isize);
                 if (tlen < max_bound) {
                     aln.y = tlen;
@@ -1863,7 +1867,7 @@ namespace Segs {
         const auto& reference = FindMismatches::prepareReference(*region);
         const size_t cacheOffset = region->refSeqBuffer ? region->start - region->refBufferStart : 0;
         for (const auto &align: collection.readQueue) {
-            if (align.y >= 0 || align.delegate == nullptr) {
+            if (align.y >= 0 || align.y == -2 || align.delegate == nullptr) {  // drawn already, or filtered
                 continue;
             }
             uint32_t r_pos = align.pos;

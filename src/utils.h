@@ -45,6 +45,9 @@ namespace Utils {
 
     bool startsWith(const std::string &mainStr, const std::string &toMatch);
 
+    // chr1 and 1 are the same chromosome
+    bool sameChrom(const std::string &a, const std::string &b);
+
     std::vector<std::string> split(const std::string &s, char delim);
 
     void split(const std::string &s, char delim, std::vector<std::string> &elems);  // appends non-empty fields to elems
@@ -218,11 +221,16 @@ namespace Utils {
 
     std::vector<BoundingBox> imageBoundingBoxes(Dims &dims, float wndowWidth, float windowHeight, float padX=15, float padY=15, float ySpace=0);
 
+    // Goes up whenever a label or comment changes
+    EXPORT extern unsigned long labelEdits;
+
     class EXPORT Label {
     public:
         Label() = default;
         ~Label() = default;
         std::string chrom, variantId, savedDate, vartype, comment;
+        std::string alleles;     // see alleleKey(): tells apart VCF records sharing a position and ID
+        std::string sourceFile;  // variant_filename column of the label file this was read from
         std::string genotypes;  // per-sample GT of a VCF record, "0/1,./.,1|1"; empty when not kept
         std::vector<std::string> labels;
         int i, pos, ori_i;
@@ -235,7 +243,37 @@ namespace Utils {
 
         void next();
         std::string& current();
+        const std::string& current() const;
     };
+
+    // "REF>ALT", shortened to a hash when long
+    std::string alleleKey(const std::string &ref, const std::string &alt);
+
+    // The labels of one variant file. IDs are often "." or repeated, so a label belongs to a
+    // chromosome, position, ID and alleles
+    class EXPORT LabelMap {
+    public:
+        ankerl::unordered_dense::map<std::string, Label> items;
+
+        static std::string key(const std::string &chrom, long pos, const std::string &id, const std::string &alleles);
+        static std::string key(const Label &l) { return key(l.chrom, l.pos, l.variantId, l.alleles); }
+        void put(const Label &l);
+        void erase(const Label &l) { items.erase(key(l)); }
+        bool contains(const Label &l) const { return items.contains(key(l)); }
+        // The label for a record. Label files from before the alleles column match on position and
+        // ID, or on an ID that only one label of that chromosome has
+        Label* find(const std::string &chrom, long pos, const std::string &id, const std::string &alleles);
+    private:
+        ankerl::unordered_dense::map<std::string, std::string> oldIds;  // chrom and ID -> key; empty when repeated
+    };
+
+    typedef ankerl::unordered_dense::map<std::string, LabelMap> LabelFiles;  // by variant file name
+
+    // Replaces the file only once the new content is completely written. False when it could not be
+    bool writeFileAtomic(const std::string &path, const std::string &content);
+
+    // True when both paths name the same existing file
+    bool samePath(const std::string &a, const std::string &b);
 
     std::string dateTime();
 
@@ -244,10 +282,13 @@ namespace Utils {
 
     void labelToFile(std::ofstream &f, Utils::Label &l, std::string &dateStr, std::string &variantFileName);
 
-    void saveLabels(Utils::Label &l, std::ofstream &fileOut, std::string &dateStr, std::string &variantFileName);
+    extern const char* const LABEL_FILE_HEADER;
 
-    void openLabels(std::string path, std::string &image_glob_path,
-                    ankerl::unordered_dense::map< std::string, ankerl::unordered_dense::map< std::string, Utils::Label>> &label_dict,
+    void saveLabels(Utils::Label &l, std::ostream &fileOut, std::string &dateStr, std::string &variantFileName);
+
+    // Returns the number of labels read
+    int openLabels(std::string path, std::string &image_glob_path,
+                    LabelFiles &label_dict,
                     std::vector<std::string> &inputLabels,
                     ankerl::unordered_dense::map< std::string, ankerl::unordered_dense::set<std::string>> &seenLabels
                     );

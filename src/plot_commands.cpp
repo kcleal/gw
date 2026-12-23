@@ -39,7 +39,7 @@
 #include "include/core/SkCanvas.h"
 #include "include/core/SkSurface.h"
 #include "include/core/SkDocument.h"
-#include "include/docs/SkPDFDocument.h"
+#include "pdf_document.h"
 #include "include/core/SkStream.h"
 #include "include/core/SkPictureRecorder.h"
 #include "include/core/SkPicture.h"
@@ -99,6 +99,13 @@ namespace Commands {
             if (HGW::bamContigId(header, chrom) >= 0) return true;
         }
         return false;
+    }
+
+    // A chromosome may be typed, or named in a track, as 1 where the genome has chr1
+    void toGenomeName(Plot* p, std::string& chrom) {
+        if (!p->fai || chrom.empty() || faidx_has_seq(p->fai, chrom.c_str())) return;
+        const std::string alias = Utils::startsWith(chrom, "chr") ? chrom.substr(3) : "chr" + chrom;
+        if (!alias.empty() && faidx_has_seq(p->fai, alias.c_str())) chrom = alias;
     }
 
     // The error for a chromosome that chromKnown() rejected
@@ -170,7 +177,27 @@ namespace Commands {
         return Err::NONE;
     }
 
-    // The `refresh` command: refreshView, and the read filters are dropped too.
+    // For display options (colours, soft-clips, tracks...): the view stays sorted and scrolled as it was
+    Err refreshKeepingOrder(Plot* p) {
+        struct Order { Utils::SortType option; int pos; char base; };
+        std::vector<Order> orders;
+        for (const auto &r : p->regions) orders.push_back({r.sortOption, r.sortPos, r.refBaseAtPos});
+        std::vector<int> scrolls;
+        for (const auto &c : p->collections) scrolls.push_back(c.vScroll);
+        const auto tileOption = p->tileSortOption;
+        const auto tilePos = p->tileSortPos;
+        refreshView(p);
+        for (size_t i = 0; i < orders.size() && i < p->regions.size(); ++i) {
+            p->regions[i].sortOption = orders[i].option;
+            p->regions[i].sortPos = orders[i].pos;
+            p->regions[i].refBaseAtPos = orders[i].base;
+        }
+        for (size_t i = 0; i < scrolls.size() && i < p->collections.size(); ++i) p->collections[i].vScroll = scrolls[i];
+        p->tileSortOption = tileOption;
+        p->tileSortPos = tilePos;
+        return Err::NONE;
+    }
+
     // Redraws after a change of view (goto, load, add, ...). Read filters are kept
     Err refreshGw(Plot* p) {
         refreshView(p);
@@ -252,6 +279,13 @@ namespace Commands {
                 std::string full_path = Parse::tilde_to_home(parts[2]);
                 const char* outf = full_path.c_str();
                 const bool create = parts[1] == ">" || !Utils::is_file_exist(full_path);
+                for (const auto &open : p->bam_paths) {
+                    if (Utils::samePath(open, full_path)) {
+                        out << termcolor::red << "Error:" << termcolor::reset << " " << full_path << " is open here, save to another file name\n";
+                        sam_hdr_destroy(hdr);
+                        return Err::SILENT;
+                    }
+                }
                 if (!create && Utils::endsWith(o_str, ".cram")) {  // htslib cannot append to a CRAM file
                     out << termcolor::red << "Error:" << termcolor::reset << " appending to a CRAM file is not supported; use > to write a new file, or append to .bam or .sam\n";
                     sam_hdr_destroy(hdr);
@@ -323,7 +357,7 @@ namespace Commands {
 
     // Small insertions, and the cuts marking small deletions
     Err insertions(Plot* p) {
-        p->opts.small_indel_threshold = (p->opts.small_indel_threshold == 0) ? std::stoi(p->opts.myIni["view_thresholds"]["small_indel"]) : 0;
+        p->opts.small_indel_threshold = (p->opts.small_indel_threshold == 0) ? p->opts.savedThreshold("small_indel") : 0;
         p->processed = false;
         p->redraw = true;
         p->imageCache.clear();
@@ -332,7 +366,7 @@ namespace Commands {
     }
 
     Err mismatches(Plot* p) {
-        p->opts.snp_threshold = (p->opts.snp_threshold == 0) ? std::stoi(p->opts.myIni["view_thresholds"]["snp"]) : 0;
+        p->opts.snp_threshold = (p->opts.snp_threshold == 0) ? p->opts.savedThreshold("snp") : 0;
         p->processed = false;
         p->redraw = true;
         p->imageCache.clear();
@@ -355,7 +389,7 @@ namespace Commands {
     }
 
     Err edges(Plot* p) {
-        p->opts.edge_highlights = (p->opts.edge_highlights == 0) ? std::stoi(p->opts.myIni["view_thresholds"]["edge_highlights"]) : 0;
+        p->opts.edge_highlights = (p->opts.edge_highlights == 0) ? p->opts.savedThreshold("edge_highlights") : 0;
         p->processed = false;
         p->redraw = true;
         p->imageCache.clear();
@@ -364,8 +398,8 @@ namespace Commands {
     }
 
     Err soft_clips(Plot* p) {
-        p->opts.soft_clip_threshold = (p->opts.soft_clip_threshold == 0) ? std::stoi(p->opts.myIni["view_thresholds"]["soft_clip"]) : 0;
-        refreshView(p);
+        p->opts.soft_clip_threshold = (p->opts.soft_clip_threshold == 0) ? p->opts.savedThreshold("soft_clip") : 0;
+        refreshKeepingOrder(p);
         return Err::NONE;
     }
 
@@ -417,6 +451,8 @@ namespace Commands {
                 if (t.sashimi) c += " sashimi";
                 if (t.bamIndex > 0 || t.sashimi) c += " " + std::to_string(std::max(0, t.bamIndex));
                 commands.push_back(c);
+            } else if (t.kind == HGW::FType::MOTIF) {
+                commands.push_back("motif " + t.motif + " stay");
             } else if (!t.path.empty() && t.kind != HGW::FType::ROI) {
                 args.push_back("--track");
                 args.push_back(t.path);
@@ -485,13 +521,13 @@ namespace Commands {
             out << termcolor::red << "Error:" << termcolor::reset << " '" << tag << "' is not a SAM tag; tags are two characters, e.g. HP or RG\n";
             return Err::SILENT;
         }
-        refreshView(p);
+        refreshKeepingOrder(p);
         return Err::NONE;
     }
 
     Err expand_tracks(Plot* p) {
         p->opts.expand_tracks = !(p->opts.expand_tracks);
-        refreshView(p);
+        refreshKeepingOrder(p);
         return Err::NONE;
     }
 
@@ -522,7 +558,7 @@ namespace Commands {
             p->redraw = true;
         }
         if (p->mode != Manager::Show::SINGLE) {
-            refreshView(p);
+            refreshKeepingOrder(p);
         }
         return Err::NONE;
     }
@@ -801,7 +837,7 @@ namespace Commands {
         Utils::Label &lbl = p->currentVarTrack->multiLabels[row];
         if (!plainOutput) Term::clearLine(out);
         if (p->currentVarTrack->type == HGW::TrackType::VCF) {
-            p->currentVarTrack->vcf.printTargetRecord(lbl.variantId, lbl.chrom, lbl.pos);
+            p->currentVarTrack->vcf.printTargetRecord(lbl);
             std::string variantStringCopy = p->currentVarTrack->vcf.variantString;
             p->currentVarTrack->vcf.get_samples();
             std::vector<std::string> sample_names_copy = p->currentVarTrack->vcf.sample_names;
@@ -840,7 +876,7 @@ namespace Commands {
                 }
             }
         } else {
-            p->currentVarTrack->variantTrack.printTargetRecord(lbl.variantId, lbl.chrom, lbl.pos);
+            p->currentVarTrack->variantTrack.printTargetRecord(lbl);
             if (p->currentVarTrack->variantTrack.variantString.empty()) {
                 out << termcolor::red << "Error:" << termcolor::reset << " could not parse variant line";
                 return Err::PARSE_VCF;
@@ -1228,6 +1264,7 @@ namespace Commands {
             Utils::Region rgn;
             try {
                 rgn = Utils::parseRegion(parts[1]);
+                toGenomeName(p, rgn.chrom);
                 if (!chromKnown(p, rgn.chrom)) {
                     reason = unknownChrom(p);
                 }
@@ -1240,7 +1277,8 @@ namespace Commands {
                     p->regions.push_back(rgn);
                     p->fetchRefSeq(p->regions.back());
                 } else {
-                    if (index < (int)p->regions.size()) {
+                    if (index < 0 || index >= (int)p->regions.size()) index = p->regionSelection = 0;
+                    {
                         if (p->regions[index].chrom == rgn.chrom) {
                             rgn.markers = p->regions[index].markers;
                         }
@@ -1255,6 +1293,7 @@ namespace Commands {
             } else {  // search all tracks for matching name, slow but ok for small tracks
                 if (!p->tracks.empty()) {
                     bool res = HGW::searchTracks(p->tracks, parts[1], rgn);
+                    toGenomeName(p, rgn.chrom);
                     if (res) {
                         reason = Err::NONE;
                         if (p->mode != Manager::Show::SINGLE) { p->mode = Manager::Show::SINGLE; }
@@ -1262,7 +1301,8 @@ namespace Commands {
                             p->regions.push_back(rgn);
                             p->fetchRefSeq(p->regions.back());
                         } else {
-                            if (index < (int)p->regions.size()) {
+                            if (index < 0 || index >= (int)p->regions.size()) index = p->regionSelection = 0;
+                            {
                                 {  // a new locus in the same column keeps the column's width
                                     const float keepWidth = p->regions[index].widthWeight;
                                     p->regions[index] = rgn;
@@ -1285,8 +1325,11 @@ namespace Commands {
 
     Err grid(Plot* p, std::vector<std::string> parts) {
         p->redraw = true;
+        if (parts.size() < 2) return Err::PARSE_INPUT;
         try {
-            p->opts.number = Utils::parseDimensions(parts[1]);
+            const Utils::Dims d = Utils::parseDimensions(parts[1]);
+            if (d.x < 1 || d.y < 1 || (long long)d.x * d.y > 10000) return Err::PARSE_INPUT;
+            p->opts.number = d;
         } catch (...) {
             return Err::PARSE_INPUT;
         }
@@ -1312,6 +1355,7 @@ namespace Commands {
             }
             try {
                 Utils::Region dummy_region = Utils::parseRegion(parts[i]);
+                toGenomeName(p, dummy_region.chrom);
                 if (!chromKnown(p, dummy_region.chrom)) {
                     return unknownChrom(p);
                 } else {
@@ -1357,7 +1401,8 @@ namespace Commands {
             return Err::TOO_MANY_OPTIONS;
         }
         std::string fname;
-        p->currentVarTrack = &p->variantTracks[p->variantFileSelection];
+        const bool anyVariants = p->variantFileSelection >= 0 && p->variantFileSelection < (int)p->variantTracks.size();
+        p->currentVarTrack = anyVariants ? &p->variantTracks[p->variantFileSelection] : nullptr;
         if (parts.size() == 1) {  // Choose filename automatically based on region
             if (p->mode == Manager::Show::SINGLE) {
                 std::filesystem::path fname_path = Utils::makeFilenameFromRegions(p->regions);
@@ -1376,13 +1421,18 @@ namespace Commands {
             std::string nameFormat = parts[1];
             // try and parse information from vcf record e.g. {pos}.png
             if (nameFormat.find('{') != std::string::npos && p->currentVarTrack != nullptr && p->currentVarTrack->type == HGW::TrackType::VCF && p->mode == Manager::Show::SINGLE) {
-                if (p->mouseOverTileIndex == -1 || p->currentVarTrack->blockStart + p->mouseOverTileIndex >= (int) p->currentVarTrack->multiLabels.size()) {
+                // The variant open in the alignment view, else the tile under the mouse
+                const int row = p->liveVariantIndex >= 0 ? p->liveVariantIndex
+                              : p->mouseOverTileIndex >= 0 ? p->currentVarTrack->blockStart + p->mouseOverTileIndex : -1;
+                if (row < 0 || row >= (int) p->currentVarTrack->multiLabels.size()) {
+                    out << termcolor::red << "Error:" << termcolor::reset << " no variant is open to name the file from\n";
                     return Err::SILENT;
                 }
-                Utils::Label &lbl = p->currentVarTrack->multiLabels[p->currentVarTrack->blockStart + p->mouseOverTileIndex];
+                Utils::Label &lbl = p->currentVarTrack->multiLabels[row];
+                p->currentVarTrack->vcf.variantString.clear();
                 p->currentVarTrack->vcf.get_samples();
                 std::vector<std::string> sample_names_copy = p->currentVarTrack->vcf.sample_names;
-                p->currentVarTrack->vcf.printTargetRecord(lbl.variantId, lbl.chrom, lbl.pos);
+                p->currentVarTrack->vcf.printTargetRecord(lbl);
                 std::string variantStringCopy = p->currentVarTrack->vcf.variantString;
                 if (!variantStringCopy.empty() && variantStringCopy.back() == '\n') {
                     variantStringCopy.erase(variantStringCopy.length()-1);
@@ -1436,34 +1486,29 @@ namespace Commands {
 #else
                 SkFILEWStream out_stream(out_path.c_str());
 #endif
-                SkDynamicMemoryWStream buffer;
-
+                if (p->mode == Manager::TILED) {
+                    out << termcolor::red << "Error:" << termcolor::reset << " file type not supported for tiled images, only .png is\n";
+                    return Err::OPTION_NOT_SUPPORTED;
+                }
                 for (auto &cl: p->collections) {
                     cl.resetDrawState();
                 }
+                // Drawn once, then again with any opened insertions and the centre line, as on screen
+                SkPictureRecorder recorder;
+                p->runDrawOnCanvas(recorder.beginRecording(SkRect::MakeWH(p->fb_width, p->fb_height)));
+                sk_sp<SkPicture> picture = recorder.finishRecordingAsPicture();
                 if (format_str == "pdf") {
-                    if (p->mode == Manager::TILED) {
-                        out << termcolor::red << "Error:" << termcolor::reset << " file type not supported for tiled images, only .png is" << out_path.extension() << std::endl;
-                        return Err::OPTION_NOT_SUPPORTED;
-                    }
-                    auto pdfDocument = SkPDF::MakeDocument(&buffer);
-                    SkCanvas *pageCanvas = pdfDocument->beginPage(p->fb_width, p->fb_height);
-                    p->runDrawOnCanvas(pageCanvas);
+                    SkDynamicMemoryWStream buffer;
+                    auto pdfDocument = PdfExport::makeDocument(&buffer);
+                    p->drawPictureWithGaps(pdfDocument->beginPage(p->fb_width, p->fb_height), picture);
                     pdfDocument->close();
                     buffer.writeToStream(&out_stream);
                 } else {
-                    if (p->mode == Manager::TILED) {
-                        out << termcolor::red << "Error:" << termcolor::reset << " file type not supported for tiled images, only .png is" << out_path.extension() << std::endl;
-                        return Err::OPTION_NOT_SUPPORTED;
-                    }
-                    SkPictureRecorder recorder;
-                    SkCanvas* canvas = recorder.beginRecording(SkRect::MakeWH(p->fb_width, p->fb_height));
-                    p->runDrawOnCanvas(canvas);
-                    sk_sp<SkPicture> picture = recorder.finishRecordingAsPicture();
                     std::unique_ptr<SkCanvas> svgCanvas = SkSVGCanvas::Make(SkRect::MakeWH(p->fb_width, p->fb_height), &out_stream);
-                    if (svgCanvas) {
-                        picture->playback(svgCanvas.get());
-                    };
+                    if (svgCanvas) p->drawPictureWithGaps(svgCanvas.get(), picture);
+                }
+                for (auto &cl: p->collections) {
+                    cl.resetDrawState();
                 }
                 out << "\rSaved to " << out_path << std::endl;
 #endif
@@ -1505,10 +1550,32 @@ namespace Commands {
             }
         }
         sam_hdr_t* hdr = p->headers[hdrIdx];
+        std::string full_path = Parse::tilde_to_home(o_str);
+        // Writing over a file that is being read would destroy it before its reads are copied
+        for (const auto &open : p->bam_paths) {
+            if (Utils::samePath(open, full_path)) {
+                out << termcolor::red << "Error:" << termcolor::reset << " " << full_path << " is open here, save to another file name\n";
+                return Err::SILENT;
+            }
+        }
+        // Reads carry the number of their chromosome, so files can only be joined when they number them alike
+        for (size_t j = 0; j < p->headers.size(); ++j) {
+            const bool used = targets.empty() || std::any_of(targets[j].begin(), targets[j].end(), [](size_t t) { return t != 0; });
+            if (!used || j == hdrIdx) continue;
+            sam_hdr_t* other = p->headers[j];
+            bool same = sam_hdr_nref(other) == sam_hdr_nref(hdr);
+            for (int tid = 0; same && tid < sam_hdr_nref(hdr); ++tid) {
+                same = std::strcmp(sam_hdr_tid2name(hdr, tid), sam_hdr_tid2name(other, tid)) == 0;
+            }
+            if (!same) {
+                out << termcolor::red << "Error:" << termcolor::reset << " " << p->bam_paths[hdrIdx] << " and " << p->bam_paths[j]
+                    << " list different chromosomes and can not be saved to one file. Save one at a time, e.g. 'save [0] out.bam'\n";
+                return Err::SILENT;
+            }
+        }
         cram_fd* fc = nullptr;
         htsFile *h_out = nullptr;
         int res = 0;
-        std::string full_path = Parse::tilde_to_home(o_str);
         const char* outf = full_path.c_str();
         std::string idx_path;
         int min_shift = 0;
@@ -1533,7 +1600,7 @@ namespace Commands {
                 sam_close(h_out);
                 return Err::SILENT;
             }
-            idx_path = o_str + ".bai";
+            idx_path = full_path + ".bai";
         } else {
             fc = h_out->fp.cram;
             if (p->reference.empty() || hts_set_fai_filename(h_out, p->reference.c_str()) < 0) {
@@ -1548,7 +1615,7 @@ namespace Commands {
                 sam_close(h_out);
                 return Err::SILENT;
             }
-            idx_path = o_str + ".crai";
+            idx_path = full_path + ".crai";
             min_shift = 14;
         }
         // start index
@@ -1563,19 +1630,19 @@ namespace Commands {
         // use region array from htlib
         std::vector<hts_itr_t *> region_iters;
         std::vector<htsFile *> file_ptrs;
+        std::vector<int> bam_of;                          // the file each iterator reads
+        std::vector<std::vector<int>> regions_of(p->bams.size());  // regions saved from each file
         for (size_t j=0; j < p->bams.size(); ++j) {
             sam_hdr_t* hdr_ptr = p->headers[j];
             hts_idx_t* index = p->indexes[j];
             std::vector<std::string> region_names;
             for (size_t i=0; i < p->regions.size(); ++i) {
                 const auto &r = p->regions[i];
-                if (!targets.empty()) {
-                    if (targets[j][i]) {
-                        region_names.push_back(r.chrom + ":" + std::to_string(r.start) + "-" + std::to_string(r.end));
-                    }
-                } else {
-                    region_names.push_back(r.chrom + ":" + std::to_string(r.start) + "-" + std::to_string(r.end));
-                }
+                if (!targets.empty() && !targets[j][i]) continue;
+                const int tid = HGW::bamContigId(hdr_ptr, r.chrom);  // chr1 may be 1 in this file
+                if (tid < 0) continue;
+                region_names.push_back(std::string(sam_hdr_tid2name(hdr_ptr, tid)) + ":" + std::to_string(r.start) + "-" + std::to_string(r.end));
+                regions_of[j].push_back((int)i);
             }
             if (region_names.empty()) {
                 continue;
@@ -1585,8 +1652,13 @@ namespace Commands {
                 c_regions[i] = const_cast<char*>(region_names[i].c_str());
             }
             hts_itr_t *iter = sam_itr_regarray(index, hdr_ptr, &c_regions[0], c_regions.size());
+            if (!iter) {
+                out << termcolor::red << "Error:" << termcolor::reset << " could not read the regions from " << p->bam_paths[j] << "\n";
+                continue;
+            }
             region_iters.push_back(iter);
             file_ptrs.push_back(p->bams[j]);
+            bam_of.push_back((int)j);
         }
 
         struct qItem {
@@ -1648,79 +1720,76 @@ namespace Commands {
             }
         };
         bool failed = false;
+        // A filter may apply to some files and regions only (e.g. 'filter mapq > 10 [0,1]'). A read is
+        // written when it passes the filters of any saved region it overlaps, as it is then shown there
+        const size_t nFilters = p->filters.size();
+        // reads kept with their whole family, per filter, file and region
+        std::vector<ankerl::unordered_dense::set<std::string>> families(family_filters ? nFilters * p->bams.size() * p->regions.size() : 0);
+        auto familyAt = [&](size_t f, int bam, int rgn) -> ankerl::unordered_dense::set<std::string>& {
+            return families[(f * p->bams.size() + (size_t)bam) * p->regions.size() + (size_t)rgn];
+        };
+        auto overlaps = [&](const Segs::Align &align, int bam, int rgn) {
+            const auto &r = p->regions[(size_t)rgn];
+            const bam1_t *b = align.delegate;
+            return b->core.tid == HGW::bamContigId(p->headers[(size_t)bam], r.chrom) && b->core.pos < r.end && bam_endpos(b) >= r.start - 1;
+        };
+        auto passes = [&](const Segs::Align &align, int bam) {
+            if (!filter_reads) return true;
+            for (int rgn : regions_of[(size_t)bam]) {
+                if (!overlaps(align, bam, rgn)) continue;
+                bool good = true;
+                for (size_t i = 0; good && i < nFilters; ++i) {
+                    good = p->filters[i].keepsReadFamily() ? familyAt(i, bam, rgn).contains(bam_get_qname(align.delegate))
+                                                           : p->filters[i].eval(align, hdr, bam, rgn);
+                }
+                if (good) return true;
+            }
+            return false;
+        };
+        auto write = [&](const Segs::Align &align) {
+            if (sam_write1(h_out, hdr, align.delegate) < 0) {
+                out << termcolor::red << "Error:" << termcolor::reset << " Write alignment failed" << std::endl;
+                failed = true;
+                return;
+            }
+            count += 1;
+        };
         if (filter_reads && family_filters) {
-            std::vector<Segs::Align> buffered_alignments;
+            std::vector<std::pair<Segs::Align, int>> buffered;  // with the file each came from
             while (!pq.empty()) {
                 qItem item = popTop();
-                buffered_alignments.push_back(std::move(item.align));
+                buffered.emplace_back(std::move(item.align), bam_of[item.from]);
                 advance(item, bam_init1());
-                count += 1;
             }
-
-            std::vector<ankerl::unordered_dense::set<std::string>> family_keep_qnames(p->filters.size());
-            for (size_t i = 0; i < p->filters.size(); ++i) {
-                if (p->filters[i].keepsReadFamily()) {
-                    for (const auto& align : buffered_alignments) {
-                        if (p->filters[i].eval(align, hdr, -1, -1)) {
-                            family_keep_qnames[i].emplace(bam_get_qname(align.delegate));
+            for (size_t i = 0; i < nFilters; ++i) {
+                if (!p->filters[i].keepsReadFamily()) continue;
+                for (const auto& [align, bam] : buffered) {
+                    for (int rgn : regions_of[(size_t)bam]) {
+                        if (overlaps(align, bam, rgn) && p->filters[i].eval(align, hdr, bam, rgn)) {
+                            familyAt(i, bam, rgn).emplace(bam_get_qname(align.delegate));
                         }
                     }
                 }
             }
-
-            for (auto& align : buffered_alignments) {
-                bool good = true;
-                for (size_t i = 0; i < p->filters.size(); ++i) {
-                    auto &f = p->filters[i];
-                    if (f.keepsReadFamily()) {
-                        if (family_keep_qnames[i].find(bam_get_qname(align.delegate)) == family_keep_qnames[i].end()) {
-                            good = false;
-                            break;
-                        }
-                    } else if (!f.eval(align, hdr, -1, -1)) {
-                        good = false;
-                        break;
-                    }
-                }
-                if (!good) {
-                    continue;
-                }
-                res = sam_write1(h_out, hdr, align.delegate);
-                if (res < 0) {
-                    out << termcolor::red << "Error:" << termcolor::reset << " Write alignment failed" << std::endl;
-                    failed = true;
-                    break;
-                }
+            for (const auto& [align, bam] : buffered) {
+                if (passes(align, bam)) write(align);
+                if (failed) break;
             }
-            for (auto& align : buffered_alignments) {
-                bam_destroy1(align.delegate);
-                align.delegate = nullptr;
+            for (auto& item : buffered) {
+                bam_destroy1(item.first.delegate);
+                item.first.delegate = nullptr;
             }
         } else {
             while (!pq.empty()) {
                 qItem item = popTop();
-                bool good = true;
-                if (filter_reads) {
-                    for (auto &f: p->filters) {
-                        if (!f.eval(item.align, hdr, -1, -1)) {
-                            good = false;
-                            break;
-                        }
-                    }
-                }
-                if (good) {
-                    res = sam_write1(h_out, hdr, item.align.delegate);
-                    if (res < 0) {
-                        out << termcolor::red << "Error:" << termcolor::reset << " Write alignment failed" << std::endl;
-                        bam_destroy1(item.align.delegate);
-                        failed = true;
-                        break;
-                    }
-                }
+                if (passes(item.align, bam_of[item.from])) write(item.align);
                 bam1_t *record = item.align.delegate;
                 item.align.delegate = nullptr;
+                if (failed) {
+                    bam_destroy1(record);
+                    break;
+                }
                 advance(item, record);
-                count += 1;
             }
         }
         // clean up
@@ -1741,7 +1810,10 @@ namespace Commands {
                 out << termcolor::red << "Error:" << termcolor::reset << " Write index failed" << std::endl;
             }
         }
-        hts_close(h_out);
+        if (hts_close(h_out) < 0) {
+            out << termcolor::red << "Error:" << termcolor::reset << " Could not finish writing " << full_path << "\n";
+            return Err::SILENT;
+        }
         out << count << " alignments written\n";
         return Err::NONE;
     }
@@ -1762,11 +1834,13 @@ namespace Commands {
         }
         if (as_alignments(parts.back())) {
             if (parts.size() == 2) {
+                const Err saved = write_bam(p, parts.back(), targets, out);
+                if (saved != Err::NONE) return saved;
                 out << "Saved alignments: " << parts.back() << std::endl;
-                write_bam(p, parts.back(), targets, out);
             } else if (parts.size() == 3) {
                 if (parts[1] == ">") {
-                    write_bam(p, parts.back(), targets, out);
+                    const Err saved = write_bam(p, parts.back(), targets, out);
+                    if (saved != Err::NONE) return saved;
                 } else if (parts[1] == ">>") {
                     return Err::OPTION_NOT_SUPPORTED;
                 } else {
@@ -1778,17 +1852,26 @@ namespace Commands {
         } else if (Utils::endsWith(command, ".png") || Utils::endsWith(command, ".pdf") || Utils::endsWith(command, ".svg")) {
             return snapshot(p, parts, out);
         } else if (Utils::endsWith(parts.back(), ".ini")) {
-            out << "Saved session: " << parts.back() << std::endl;
-            p->saveSession(parts.back());
+            const std::string path = Parse::tilde_to_home(parts.back());
+            p->saveSession(path);
+            out << "Saved session: " << path << std::endl;
         } else if (Utils::endsWith(parts.back(), ".tsv") || (Utils::endsWith(parts.back(), ".txt"))) {
+            const std::string previous = p->outLabelFile;
+            p->setOutLabelFile(Parse::tilde_to_home(parts.back()));
+            if (!p->saveLabels()) {
+                out << termcolor::red << "Error:" << termcolor::reset << " could not write " << parts.back() << "\n";
+                p->setOutLabelFile(previous);
+                return Err::SILENT;
+            }
             out << "Output label file set as: " << parts.back() << std::endl;
-            p->setOutLabelFile(parts.back());
-            p->saveLabels();
         } else {
             if (parts.back() == "labels") {
+                if (p->outLabelFile.empty()) {
+                    out << termcolor::red << "Error:" << termcolor::reset << " no label file is set, use e.g. 'save labels.tsv'\n";
+                    return Err::SILENT;
+                }
                 out << "Current label path is: " << p->outLabelFile << std::endl;
-                p->saveLabels();
-                return Err::NONE;
+                return p->saveLabels() ? Err::NONE : Err::SILENT;
             }
             return Err::INVALID_PATH;
         }
@@ -1891,23 +1974,24 @@ namespace Commands {
                 if (!maybe_online && !std::filesystem::exists(filename)) {
                     return Err::INVALID_PATH;
                 }
-                p->loadLabels(parts.back());
+                try {
+                    p->loadLabels(filename);
+                } catch (const std::exception &e) {
+                    out << termcolor::red << "Error:" << termcolor::reset << " " << e.what() << "\n";
+                    return Err::SILENT;
+                }
                 refreshGw(p);
                 return Err::NONE;
             } else if (parts[1] == "session") {
                 if (maybe_online || std::filesystem::exists(filename)) {
-                    p->opts.session_file = filename;
-                    mINI::INIFile file(p->opts.session_file);
-                    file.read(p->opts.seshIni);
-                    if (!p->opts.seshIni.has("data") || !p->opts.seshIni.has("show")) {
-                        out << "Error: session file is missing 'data' or 'show' headings. Invalid session file\n";
+                    try {
+                        p->openSession(filename);
+                    } catch (const std::exception &e) {
+                        out << termcolor::red << "Error:" << termcolor::reset << " " << e.what() << "\n";
                         return Err::SILENT;
                     }
-                    p->opts.getOptionsFromSessionIni(p->opts.seshIni);
-                    p->opts.theme.setAlphas();
-                    p->loadSession();
-                    p->fetchRefSeqs();
                     refreshGw(p);
+                    return Err::NONE;
                 } else {
                     return Err::INVALID_PATH;
                 }
@@ -1977,6 +2061,7 @@ namespace Commands {
         if (!res) {
             return Err::FEATURE_NOT_IN_TRACKS;
         }
+        toGenomeName(p, rgn.chrom);
         if (p->mode != Manager::Show::SINGLE) { p->mode = Manager::Show::SINGLE; }
         if (p->regions.empty()) {
             p->regions.push_back(rgn);
@@ -1997,6 +2082,7 @@ namespace Commands {
         Err reason = Err::NONE;
         try {
             rgn = Utils::parseRegion(command);
+            toGenomeName(p, rgn.chrom);
         } catch (...) {
             p->redraw = true;
             reason = Err::BAD_REGION;
@@ -2075,7 +2161,7 @@ namespace Commands {
         } catch (...) {
             return Err::OPTION_NOT_UNDERSTOOD;
         }
-        refreshGw(p);
+        refreshKeepingOrder(p);
         Themes::GwPaint e{};
         std::string &c = parts[1];
         if (c == "bgPaint") { e = Themes::GwPaint::bgPaint; }
@@ -2175,7 +2261,7 @@ namespace Commands {
             SkPaint new_paint;
             new_paint.setARGB(alpha, red, green, blue);
             p->tracks[ind].setPaint(new_paint);
-            refreshGw(p);
+            refreshKeepingOrder(p);
             return Err::NONE;
         }
         else {
@@ -2207,7 +2293,8 @@ namespace Commands {
             int s_idx = 4;
             try {
                 Utils::Region r = Utils::parseRegion(parts[1]);
-                if (r.chrom == rgn.chrom) {
+                toGenomeName(p, r.chrom);
+                if (r.chrom == rgn.chrom || (parts[1].find(':') != std::string::npos && chromKnown(p, r.chrom))) {
                     b.chrom = r.chrom;
                     b.start = r.start;
                     b.end = r.end;
@@ -2259,7 +2346,7 @@ namespace Commands {
             p->tracks.back().allBlocks[b.chrom].index();
             p->tracks.back().faceColour = p->opts.theme.fcRoi;
         }
-        refreshGw(p);
+        refreshKeepingOrder(p);
         return Err::NONE;
     }
 
@@ -2315,7 +2402,7 @@ namespace Commands {
                                        [](const HGW::GwTrack& t) { return t.kind == HGW::FType::ROI; }),
                         p->tracks.end());
         p->tracksLayoutDirty = true;
-        refreshGw(p);
+        refreshKeepingOrder(p);
         return Err::NONE;
     }
 
@@ -2456,12 +2543,12 @@ namespace Commands {
             if (it->kind == HGW::FType::INTRON && it->bamIndex == bamIdx) {
                 if (style >= 0) {
                     it->sashimi = style == 1;
-                    refreshView(p);
+                    refreshKeepingOrder(p);
                     return Err::NONE;
                 }
                 if (p->undo) p->undo->keepTrack(*it);
                 p->tracks.erase(it);
-                refreshView(p);
+                refreshKeepingOrder(p);
                 return Err::NONE;
             }
         }
@@ -2475,7 +2562,7 @@ namespace Commands {
         trk.faceColour = p->opts.theme.fcRoi;
         trk.sashimi = style == 1;
         p->redraw = true;
-        refreshView(p);
+        refreshKeepingOrder(p);
         return Err::NONE;
     }
 
@@ -3186,9 +3273,9 @@ namespace Commands {
                     out << std::setw(8) << "hidden" << "  " << std::setw(10) << "-" << "  ";
                 } else {
                     ++slot;
-                    const auto& pane = p->panes[(size_t)slot < p->panes.size() ? slot : 0];
-                    out << std::setw(8) << std::fixed << std::setprecision(3) << p->bamHeightWeight(i) / total << "  "
-                        << std::setw(10) << (int)(pane.covH + pane.readH) << "  ";
+                    out << std::setw(8) << std::fixed << std::setprecision(3) << p->bamHeightWeight(i) / total << "  " << std::setw(10);
+                    if ((size_t)slot < p->panes.size()) out << (int)(p->panes[slot].covH + p->panes[slot].readH) << "  ";
+                    else out << "-" << "  ";  // not drawn yet
                 }
                 out << p->bamLabel(i) << "\n";
             }
@@ -3597,6 +3684,136 @@ namespace Commands {
         }
     }
 
+    // 'back' and 'forward' go through the places visited
+    Err visit_place(Plot* p, int step, std::ostream& out) {
+        if (!p->visited.go(*p, step)) {
+            out << (step < 0 ? "Nowhere to go back to\n" : "Nowhere to go forward to\n");
+            return Err::SILENT;
+        }
+        return refreshGw(p);
+    }
+
+    // 'next-feature' and 'prev-feature' [track index or name]
+    Err step_feature(Plot* p, int step, const std::vector<std::string>& parts, std::ostream& out) {
+        std::string which;
+        for (size_t i = 1; i < parts.size(); ++i) which += (i > 1 ? " " : "") + parts[i];
+        if (!Navigate::stepFeature(*p, step, which, out)) return Err::SILENT;
+        return refreshGw(p);
+    }
+
+    // motif SEQ: marks matches of a sequence in the reference as a track, and goes to the nearest one
+    // when none is in view; motif [next|prev]: moves to another match; motif off: removes the tracks
+    Err motif_command(Plot* p, const std::vector<std::string>& parts, std::ostream& out) {
+        auto isMotif = [](const HGW::GwTrack& t) { return t.kind == HGW::FType::MOTIF; };
+        const bool stay = parts.size() == 3 && parts[2] == "stay";  // for saved sessions: the view is left alone
+        if (parts.size() > 2 && !stay) {
+            out << termcolor::red << "Error:" << termcolor::reset << " usage 'motif GAATTC', 'motif next', 'motif prev' or 'motif off'\n";
+            return Err::SILENT;
+        }
+        const std::string arg = parts.size() >= 2 ? parts[1] : "next";
+        if (arg == "off" || arg == "clear") {
+            for (size_t i = p->tracks.size(); i-- > 0;) {
+                if (isMotif(p->tracks[i])) p->removeTrack((int)i);
+            }
+            return refreshGw(p);
+        }
+        if (!p->fai) return Err::NO_REFERENCE;
+        if (arg == "next" || arg == "prev") {
+            for (size_t i = p->tracks.size(); i-- > 0;) {
+                if (!isMotif(p->tracks[i])) continue;
+                if (!Navigate::stepFeature(*p, arg == "next" ? 1 : -1, "track" + std::to_string(i), out)) return Err::SILENT;
+                return refreshGw(p);
+            }
+            out << "Give a sequence to look for, e.g. 'motif GAATTC'\n";
+            return Err::SILENT;
+        }
+        if (!Navigate::validMotif(arg)) {
+            out << termcolor::red << "Error:" << termcolor::reset << " '" << arg
+                << "' is not a sequence; use bases and IUPAC codes, e.g. GAATTC or CCWGG\n";
+            return Err::SILENT;
+        }
+        std::string motif = arg;
+        std::transform(motif.begin(), motif.end(), motif.begin(), [](unsigned char c) { return std::toupper(c); });
+        size_t index = 0;
+        while (index < p->tracks.size() && !(isMotif(p->tracks[index]) && p->tracks[index].motif == motif)) ++index;
+        if (index == p->tracks.size()) {
+            p->tracks.emplace_back();
+            HGW::GwTrack& t = p->tracks.back();
+            t.kind = HGW::FType::MOTIF;
+            t.motif = motif;
+            t.name = "motif:" + motif;
+            t.path = t.name;  // not empty, so that it is not taken for a region of interest
+            t.setPaint(p->opts.theme.fcTrack);
+            p->tracksLayoutDirty = true;
+        }
+        if (!p->regions.empty() && !stay) {
+            Navigate::updateMotifTracks(*p);
+            const Utils::Region& r = p->regions[std::clamp(p->regionSelection, 0, (int)p->regions.size() - 1)];
+            if (r.end - r.start > Navigate::motifViewLimit) {
+                out << "Matches are shown in regions of up to " << Navigate::motifViewLimit / 1000000 << " Mb\n";
+            } else {
+                size_t inView = 0;
+                auto held = p->tracks[index].allBlocks.find(r.chrom);
+                if (held != p->tracks[index].allBlocks.end()) {
+                    for (const auto& b : held->second.data) inView += b.end > r.start && b.start < r.end;
+                }
+                if (inView > 0) out << inView << " match" << (inView == 1 ? "" : "es") << " in view\n";
+                else Navigate::stepFeature(*p, 1, "track" + std::to_string(index), out);
+            }
+        }
+        return refreshGw(p);
+    }
+
+    // The words of a command. File names may hold spaces: in quotes, or as the rest of the line
+    // for the commands that take one file
+    static std::vector<std::string> splitCommand(const std::string& command) {
+        std::vector<std::string> parts = Utils::split(command, ' ');
+        if (parts.empty()) return parts;
+        const std::string& name = parts[0];
+        if (name != "load" && name != "save" && name != "snapshot" && name != "s" && name != "ideogram") return parts;
+        if (command.find_first_of("\"'") != std::string::npos) {
+            std::vector<std::string> quoted;
+            std::string word;
+            char in = 0;
+            bool open = false;
+            for (const char c : command) {
+                if (in) {
+                    if (c == in) in = 0;
+                    else word += c;
+                } else if ((c == '"' || c == '\'') && word.empty()) {
+                    in = c;
+                    open = true;
+                } else if (c == ' ') {
+                    if (!word.empty() || open) quoted.push_back(word);
+                    word.clear();
+                    open = false;
+                } else {
+                    word += c;
+                }
+            }
+            if (!word.empty() || open) quoted.push_back(word);
+            if (!in) return quoted;  // else a lone quote, as in O'Neil.bam
+        }
+        if (name != "load" && name != "ideogram") return parts;
+        size_t first = 1;
+        if (name == "load" && parts.size() > 2) {
+            for (const char* type : {"bam", "cram", "track", "tiled", "genome", "labels", "ideogram", "session"}) {
+                if (parts[1] == type) first = 2;
+            }
+        }
+        if (parts.size() <= first + 1) return parts;
+        size_t at = 0;
+        for (size_t i = 0; i < first; ++i) at = command.find(parts[i], at) + parts[i].size();
+        std::string rest = command.substr(at);
+        Utils::trim(rest);
+        const std::string full = Parse::tilde_to_home(rest);
+        if (std::filesystem::exists(full)) {
+            parts.resize(first);
+            parts.push_back(rest);
+        }
+        return parts;
+    }
+
     // Command functions capture these parameters only
     #define PARAMS [](Commands::Plot* p, std::string& command, std::vector<std::string>& parts, std::ostream& out) -> Err
 
@@ -3625,6 +3842,7 @@ namespace Commands {
                         ? p->liveVariantIndex : p->mouseOverTileIndex + p->currentVarTrack->blockStart;
                 if (i >= 0 && i < (int)p->currentVarTrack->multiLabels.size()) {
                     p->currentVarTrack->multiLabels[i].comment = command;
+                    ++Utils::labelEdits;
                     p->redraw = true;
                     p->processed = false;
                     for (auto &cl : p->collections) {
@@ -3635,7 +3853,11 @@ namespace Commands {
             command = "";
             return;
         }
-        std::vector<std::string> parts = Utils::split(command, ' ');
+        std::vector<std::string> parts = splitCommand(command);
+        if (parts.empty()) {
+            command = "";
+            return;
+        }
         static std::unordered_map<std::string,
                                   std::function<Err(Plot*, std::string&, std::vector<std::string>&, std::ostream& out)>> functionMap = {
 
@@ -3730,6 +3952,11 @@ namespace Commands {
                 {"theme",    PARAMS { return theme(p, command, out); }},
                 {"goto",     PARAMS { return goto_command(p, parts); }},
                 {"add",      PARAMS { return add_region(p, parts, out); }},
+                {"back",     PARAMS { return visit_place(p, -1, out); }},
+                {"forward",  PARAMS { return visit_place(p, 1, out); }},
+                {"next-feature", PARAMS { return step_feature(p, 1, parts, out); }},
+                {"prev-feature", PARAMS { return step_feature(p, -1, parts, out); }},
+                {"motif",    PARAMS { return motif_command(p, parts, out); }},
                 {"s",        PARAMS { return snapshot(p, parts, out); }},
                 {"snapshot", PARAMS { return snapshot(p, parts, out); }},
                 {"online",   PARAMS { return online(p, parts, out); }},
@@ -3744,6 +3971,7 @@ namespace Commands {
 
         };
 
+        const Navigate::Place before = Navigate::currentPlace(*p);
         auto it = functionMap.find(parts[0]);
         Err res;
         if (it != functionMap.end()) {
@@ -3760,6 +3988,8 @@ namespace Commands {
             }
         }
         cache_command_or_handle_err(p, res, out, &p->commandsApplied, command);
+        p->relinkCollections();
+        if (parts[0] != "back" && parts[0] != "forward") p->visited.jumped(before, *p);
         p->inputText = "";
 
     }

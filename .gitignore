@@ -7,6 +7,7 @@
 /src/labeller.o
 /src/utils.o
 /src/undo.o
+/src/navigation.o
 /src/themes.o
 /src/hts_funcs.o
 /src/drawing.o

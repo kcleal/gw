@@ -53,6 +53,7 @@ namespace HGW {
          BEDGRAPH, // bedGraph signal (.bedgraph/.bdg, optionally .gz with a tabix index), drawn like a bigWig
          SEG,      // copy-number segments (.seg): one heat-map row per sample
          BEDPE,    // paired regions (.bedpe): drawn as arcs, also between regions shown side by side
+         MOTIF,    // synthetic track: matches of a sequence in the reference, found for the regions on show
     };
 
     // A UCSC .2bit genome (local or remote) as an indexed FASTA, written once to 'cacheDir' and
@@ -61,11 +62,12 @@ namespace HGW {
 
     void guessRefGenomeFromBam(std::string &inputName, Themes::IniOptions &opts, std::vector<std::string> &bam_paths, std::vector<Utils::Region> &regions);
 
-    void print_BCF_IDX(hts_idx_t *idx_v, bcf_hdr_t *hdr, std::string &chrom, int pos, htsFile *fp, std::string &id_str, std::string &variantString);
+    // The text of one record, into variantString. 'alleles' (Utils::alleleKey) may be empty: not compared
+    void print_BCF_IDX(hts_idx_t *idx_v, bcf_hdr_t *hdr, const Utils::Label &want, htsFile *fp, std::string &variantString);
 
-    void print_VCF_NOI(std::string &path, std::string &id_str, std::string &varinatString);
+    void print_VCF_NOI(std::string &path, const Utils::Label &want, std::string &variantString);
 
-    void print_VCF_IDX(std::string &path, std::string &id_str, std::string &chrom, int pos, std::string &varinatString);
+    void print_VCF_IDX(std::string &path, const Utils::Label &want, std::string &variantString);
 
 	void print_cached(std::vector<Utils::TrackBlock> &vals, std::string &chrom, int pos, bool flat, std::string &varinatString);
 
@@ -103,6 +105,7 @@ namespace HGW {
         FType kind;
         std::string path;
         std::string chrom, chrom2, rid, vartype, label, tag;
+        std::string alleles;  // Utils::alleleKey() of the current record
         std::shared_ptr<ankerl::unordered_dense::set<std::string>> seenLabels;
         int parse;
         int info_field_type;
@@ -118,7 +121,7 @@ namespace HGW {
 
         void open(const std::string &f);
         void next();
-        void printTargetRecord(std::string &id_str, std::string &chrom, int pos);
+        void printTargetRecord(const Utils::Label &want);
 		void get_samples();
         // GT of every sample in the current record as "0/1,./.,1|1"; empty with no samples or more than maxSamples
         std::string genotypeString(int maxSamples);
@@ -175,6 +178,8 @@ namespace HGW {
         ~LineBuffer() { free(s.s); }
     };
 
+    struct TrackHandles;  // the open file of a track, see GwTrack::handles
+
     class GwTrack {
     public:
         GwTrack() = default;
@@ -191,35 +196,37 @@ namespace HGW {
         std::string labelRulesResolved, labelKeyGff3{"auto"}, labelKeyGtf{"auto"};
         bool labelKeysReady{false};
         LineBuffer lineBuf;  // reused by the indexed (tabix) readers in next()
-        int start, stop;  // genome coordinates
-        int strand;
-        int fetch_start, fetch_end;
-        int *variant_distance;
-        float value;  // for continuous data
-        int fileIndex;
+        int start{0}, stop{0};  // genome coordinates
+        int strand{0};
+        int fetch_start{0}, fetch_end{0};
+        std::string fetch_chrom;  // the region's name for the chromosome (chr1), where the file may call it 1
+        int *variant_distance{nullptr};
+        float value{0};  // for continuous data
+        int fileIndex{0};
         int bamIndex{-1};  // INTRON track: index into Manager::GwPlot::collections (and bam_paths)
         bool sashimi{false};  // INTRON track drawn as Sashimi arcs rather than bars (the default)
-        bool add_to_dict; // add to dict of interval tree in file has no index, or process in stream
+        std::string motif, motifReference;         // MOTIF track: the sequence, and the reference searched
+        std::vector<Utils::Region> motifWindows;  // MOTIF track: where allBlocks holds the matches
+        bool add_to_dict{true}; // add to dict of interval tree in file has no index, or process in stream
 
-        FType kind;  // VCF_IDX,BED_NOI etc
+        FType kind{BED_NOI};  // VCF_IDX,BED_NOI etc
 
-        htsFile *fp;
-        tbx_t *idx_t;
-        hts_idx_t *idx_v;
-        bcf_hdr_t *hdr;
-
-        bcf1_t *v;
-        tbx_t *t;
-        hts_itr_t *iter_q;
+        // Owned by 'handles', which copies of the track share: the last one to go closes them
+        htsFile *fp{nullptr};
+        tbx_t *idx_t{nullptr};
+        hts_idx_t *idx_v{nullptr};
+        bcf_hdr_t *hdr{nullptr};
+        bcf1_t *v{nullptr};
+        hts_itr_t *iter_q{nullptr};
+        std::shared_ptr<TrackHandles> handles;
 
 //        std::shared_ptr<std::ifstream> fpu;
         std::shared_ptr<std::istream> fpu;
         std::string tp;
 
-        int current_iter_index;
-        int num_intervals;
+        int current_iter_index{0};
+        int num_intervals{0};
         bigWigFile_t *bigWig_fp{nullptr};
-        std::string bigWigUrl;  // the address libBigWig reads (it keeps a pointer to it): gs:// and s3:// as https
         bwOverlappingIntervals_t *bigWig_intervals{nullptr};  // BIGWIG and BEDGRAPH values in view
         bbOverlappingEntries_t *bigBed_entries{nullptr};
         bool signalIndexed{false};  // BEDGRAPH read through its tabix index (fp, idx_t) rather than held in allBlocks
@@ -234,7 +241,6 @@ namespace HGW {
         std::vector<std::string> bbFieldNames, bbFieldDescs;
         int bbLabelIdx{0};  // index into the bigBed payload (after chromEnd) used as the feature label
 
-        int region_end;
         std::vector<std::string> parts;  // string split by delimiter
 
         std::vector<Utils::TrackBlock>::iterator vals_end;
@@ -244,7 +250,7 @@ namespace HGW {
         std::vector<Utils::TrackBlock> overlappingBlocks, allBlocks_flat;
 
         Utils::TrackBlock block;
-        bool done;
+        bool done{true};
 		std::string variantString;
 
         // Display options
@@ -268,20 +274,27 @@ namespace HGW {
         double height_fraction{0};  // 0 = use default share; >0 = this track's fraction of canvas height
 
         void setPaint(SkPaint &faceColour);
-        void open(const std::string &p, bool add_to_dict);
+        void open(const std::string &p, bool add_to_dict);  // throws when the file can not be read
         void close();
         void clear();
+        // The features held for a chromosome, which the file may name with or without 'chr'; null if none
+        SuperIntervals<int, Utils::TrackBlock>* blocksFor(const std::string &chrom);
 
         // BEDGRAPH, SEG and BEDPE files: read whole into allBlocks (a bedGraph.gz with an index is
         // queried per region instead)
+        void openFile(const std::string &p, bool add_to_dict);
         void openTextTrack(const std::string &path_lower);
+        void readTextBlocks();
+        void fetchBigWig(const Utils::Region *rgn);
+        void setIterator(hts_itr_t *it);
+        bool spansView() const;
         void fetchBedGraph(const Utils::Region *rgn);
         void fetch(const Utils::Region *rgn);
         void next();
         bool findFeature(std::string &feature, Utils::Region &region);
         void parseVcfRecord(Utils::TrackBlock &b);
         void parseVcfRecord();
-        void printTargetRecord(std::string &id_str, std::string &chrm, int pos);
+        void printTargetRecord(const Utils::Label &want);
         const std::string& labelKey(bool gtf);
 
         // Fields shown as the label of each feature, e.g. "INFO:SVTYPE,INFO:SVLEN" for a VCF,
@@ -309,6 +322,7 @@ namespace HGW {
     void collectTrackData(GwTrack &trk, std::vector<Utils::TrackBlock> &features);
 
 //    void saveVcf(VCFfile &input_vcf, std::string path, std::vector<Utils::Label> multiLabels);
+    // Writes the variants with the labels of labels_path as their FILTER. Throws with a message on failure
     void saveVcf(std::string &input_vcf_path, std::string &output_vcf_path, std::string &labels_path);
 
 
@@ -325,17 +339,18 @@ namespace HGW {
         static constexpr int maxGenotypeSamples = VCFfile::maxGenotypeSamples;
         GwVariantTrack(std::string &path, bool cacheStdin, Themes::IniOptions *t_opts, int endIndex,
                        std::vector<std::string> &t_labelChoices,
-                       std::shared_ptr<ankerl::unordered_dense::map< std::string, Utils::Label>> t_inputLabels,
+                       std::shared_ptr<Utils::LabelMap> t_inputLabels,
                        std::shared_ptr<ankerl::unordered_dense::set<std::string>> t_seenLabels);
         ~GwVariantTrack();
         bool init;
         TrackType type;
-        bool *trackDone;
+        bool& trackDone() { return type == GW_TRACK ? variantTrack.done : vcf.done; }
 
 //        bool image_name_valid;  // the region and variant id can be parsed from filename
         int mouseOverTileIndex;
         int blockStart;
         std::string path, fileName;
+        std::string labelName;  // names this file in label files: fileName, or path when another open file has that name
 
         HGW::VCFfile vcf;
         HGW::GwTrack variantTrack;
@@ -344,7 +359,7 @@ namespace HGW {
         std::vector<std::vector<Utils::Region>> multiRegions;  // used for creating tiled regions (a single, or two regions side-by-side)
         std::vector<Utils::Label> multiLabels;  // used for labelling tiles, tracks mouse clicks etc
         std::vector<std::string> labelChoices;  // a defined set of labels to use
-        std::shared_ptr<ankerl::unordered_dense::map< std::string, Utils::Label>> inputLabels;
+        std::shared_ptr<Utils::LabelMap> inputLabels;
         Themes::IniOptions *m_opts;
 
         void nextN(int number);
@@ -353,7 +368,8 @@ namespace HGW {
         void appendSearchMatches(const std::string &query);
 
     private:
-        void appendVariantSite(std::string &chrom, long start, std::string &chrom2, long stop, std::string &rid, std::string &label, std::string &vartype, const std::string &genotypes = "");
+        void appendVariantSite(std::string &chrom, long start, std::string &chrom2, long stop, std::string &rid, std::string &label, std::string &vartype,
+                               const std::string &alleles = "", const std::string &genotypes = "");
     };
 
 }

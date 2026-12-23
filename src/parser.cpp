@@ -357,91 +357,39 @@ namespace Parse {
         return 1;
     }
 
-    int Parser::split_into_or(std::string &s, std::vector<Eval> &evaluations, int nBams, int nRegions) {
-        std::string delim;
-        if (s.find("and") != std::string::npos) {
-            delim = "and";
-            orBlock = false;
-        } else {
-            delim = "or";
-            orBlock = true;
-        }
+    static bool isAndWord(const std::string &w) { return w == "and" || w == "AND" || w == "&&"; }
+    static bool isOrWord(const std::string &w) { return w == "or" || w == "OR" || w == "||"; }
 
+    int Parser::split_into_or(std::string &s, std::vector<Eval> &evaluations, int nBams, int nRegions) {
         int res = parse_indexing(s, nBams, nRegions, targetIndexes, out);
         if (res < 0) {
             return res;
         }
-
-        auto start = 0U;
-        auto end = s.find(delim);
-        std::string token;
-
-        // list of 'or' evaluations
-        std::vector<std::vector<std::string> > allTokens;
-
-        if (end == std::string::npos) {
-            token = std::regex_replace(s, std::regex("^ +| +$|( ) +"), "$1");
-            auto output = Utils::split(token, ' ');
-            if (output.size() != 3) {
-                if (output.size() == 1) {
-                    if (output[0].at(0) != '~') {
-                        output = {"flag", "&", output[0]};
-                    } else {
-                        output[0].erase(0, 1);
-                        output = {"~flag", "&", output[0]};
-                    }
-                } else {
-                    out << "Expression not understood, need three components as {property} {operator} {value}, or a named value for flag. Found: " << token << std::endl;
-                    return -1;
-                }
+        // 'and' and 'or' join clauses only as whole words: they also occur inside values, e.g. 'qname contains random'
+        orBlock = false;
+        std::vector<std::vector<std::string>> clauses(1);
+        std::istringstream words(s);
+        std::string word;
+        while (words >> word) {
+            if (isAndWord(word) || isOrWord(word)) {
+                orBlock = isOrWord(word);
+                clauses.emplace_back();
+            } else {
+                clauses.back().push_back(word);
             }
-            allTokens.push_back(output);
-
-        } else {
-            while (end != std::string::npos)
-            {
-                token = s.substr(start, end - start);
-                token = std::regex_replace(token, std::regex("^ +| +$|( ) +"), "$1");
-                auto output = Utils::split(token, ' ');
-                if (output.size() != 3) {
-                    if (output.size() == 1) {
-                        if (output[0].at(0) != '~') {
-                            output = {"flag", "&", output[0]};
-                        } else {
-                            output[0].erase(0, 1);
-                            output = {"~flag", "&", output[0]};
-                        }
-                    } else {
-                        out << "Expression not understood, need three components as {property} {operator} {value}, or a named value for flag. Found: " << token << std::endl;
-                        return -1;
-                    }
-                }
-                allTokens.push_back(output);
-                start = end + delim.length();
-                end = s.find(delim, start);
-            }
-
-            token = s.substr(start, end - start);
-            token = std::regex_replace(token, std::regex("^ +| +$|( ) +"), "$1");
-            auto output = Utils::split(token, ' ');
-            if (output.size() != 3) {
-                if (output.size() == 1) {
-                    if (output[0].at(0) != '~') {
-                        output = {"flag", "&", output[0]};
-                    } else {
-                        output[0].erase(0, 1);
-                        output = {"~flag", "&", output[0]};
-                    }
-                } else {
-                    out << "Expression not understood, need three components as {property} {operator} {value}, or a named value for flag. Found: " << token << std::endl;
-                    return -1;
-                }
-            }
-            allTokens.push_back(output);
-
         }
-        for (auto &output: allTokens) {
-            int result = prep_evaluations(evaluations, output);
+        for (auto &clause : clauses) {
+            if (clause.size() == 1 && !clause[0].empty()) {
+                // a named flag, '~' for reads without it
+                if (clause[0][0] != '~') clause = {"flag", "&", clause[0]};
+                else clause = {"~flag", "&", clause[0].substr(1)};
+            } else if (clause.size() != 3) {
+                std::string text;
+                for (const auto &w : clause) text += (text.empty() ? "" : " ") + w;
+                out << "Expression not understood, need three components as {property} {operator} {value}, or a named value for flag. Found: " << text << std::endl;
+                return -1;
+            }
+            const int result = prep_evaluations(evaluations, clause);
             if (result < 0) {
                 return result;
             }
@@ -565,7 +513,12 @@ namespace Parse {
 
     int Parser::set_filter(std::string &s, int nBams, int nRegions) {
         filter_str = s;
-        if ( (s.find("or") != std::string::npos) && (s.find("and") != std::string::npos) ) {
+        bool anyAnd = false, anyOr = false;
+        for (const auto &w : Utils::split(s, ' ')) {
+            anyAnd |= isAndWord(w);
+            anyOr |= isOrWord(w);
+        }
+        if (anyAnd && anyOr) {
             out << "Filter block must be either composed of 'or' expressions, or 'and' expressions, not both\n";
             return -1;
         }
@@ -661,8 +614,12 @@ namespace Parse {
 
     bool Parser::eval(const Segs::Align& aln, const sam_hdr_t* hdr, int bamIdx, int regionIdx) {
 
-        if (bamIdx >= 0 && !targetIndexes.empty() && targetIndexes[bamIdx][regionIdx] == 0) {
-            return true;
+        if (bamIdx >= 0 && !targetIndexes.empty()) {
+            // Files and regions opened after the filter was made are not among its targets
+            if (bamIdx >= (int)targetIndexes.size() || regionIdx < 0 || regionIdx >= (int)targetIndexes[bamIdx].size()
+                || targetIndexes[bamIdx][regionIdx] == 0) {
+                return true;
+            }
         }
         bool block_result = true;
         if (!evaluations_block.empty()) {
@@ -671,6 +628,7 @@ namespace Parse {
                 int int_val = 0;
                 std::string_view str_val;
                 bool this_result = false;
+                bool exists = true;  // false when the read lacks the tag
                 const char *char_ptr;
                 switch (e.property) {
                     case PATTERN:
@@ -754,34 +712,34 @@ namespace Parse {
                         getStrTag("MI", str_val, aln);
                         break;
                     case NM:
-                        getIntTag("NM", int_val, aln, e.exists);
+                        getIntTag("NM", int_val, aln, exists);
                         break;
                     case CM:
-                        getIntTag("CM", int_val, aln, e.exists);
+                        getIntTag("CM", int_val, aln, exists);
                         break;
                     case FI:
-                        getIntTag("FI", int_val, aln, e.exists);
+                        getIntTag("FI", int_val, aln, exists);
                         break;
                     case HO:
-                        getIntTag("HO", int_val, aln, e.exists);
+                        getIntTag("HO", int_val, aln, exists);
                         break;
                     case MQ:
-                        getIntTag("MQ", int_val, aln, e.exists);
+                        getIntTag("MQ", int_val, aln, exists);
                         break;
                     case SM:
-                        getIntTag("SM", int_val, aln, e.exists);
+                        getIntTag("SM", int_val, aln, exists);
                         break;
                     case TC:
-                        getIntTag("TC", int_val, aln, e.exists);
+                        getIntTag("TC", int_val, aln, exists);
                         break;
                     case UQ:
-                        getIntTag("UQ", int_val, aln, e.exists);
+                        getIntTag("UQ", int_val, aln, exists);
                         break;
                     case AS:
-                        getIntTag("AS", int_val, aln, e.exists);
+                        getIntTag("AS", int_val, aln, exists);
                         break;
                     case HP:
-                        getIntTag("HP", int_val, aln, e.exists);
+                        getIntTag("HP", int_val, aln, exists);
                         break;
                     case CIGAR:
                         cigar_buf.clear();
@@ -794,8 +752,8 @@ namespace Parse {
                 }
                 if (e.property == SEQ || e.property == SEQ_RC) {
                     switch (e.op) {
-                        case EQ: this_result = str_val == e.sval; break;
-                        case NE: this_result = str_val != e.sval; break;
+                        case EQ: this_result = seq_eq(bam_get_seq(aln.delegate), aln.delegate->core.l_qseq, e.sval); break;
+                        case NE: this_result = !seq_eq(bam_get_seq(aln.delegate), aln.delegate->core.l_qseq, e.sval); break;
                         case CONTAINS: this_result = seq_contains(bam_get_seq(aln.delegate), aln.delegate->core.l_qseq, e.sval); break;
                         case OMIT: this_result = !seq_contains(bam_get_seq(aln.delegate), aln.delegate->core.l_qseq, e.sval); break;
                         default: break;
@@ -803,8 +761,8 @@ namespace Parse {
 
                 } else if (e.numeric_like) {
                     switch (e.op) {
-                        case GT: this_result = int_val > e.ival; break;
-                        case GE: this_result = int_val >= e.ival; break;
+                        case GT: this_result = exists && int_val > e.ival; break;
+                        case GE: this_result = exists && int_val >= e.ival; break;
                         case LT: this_result = int_val < e.ival; break;
                         case LE: this_result = int_val <= e.ival; break;
                         case EQ: this_result = int_val == e.ival; break;

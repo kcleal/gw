@@ -339,7 +339,7 @@ static void renderNamePathTable(
     Manager::GwPlot* plot = nullptr
 ) {
     static char add_name[128] = {};
-    static char add_path[512] = {};
+    static char add_path[8192] = {};
     static std::string genomeLoadError;  // modal error message
     static std::string pendingDelete;    // item awaiting confirmation
 
@@ -384,14 +384,12 @@ static void renderNamePathTable(
                 ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.4f, 0.4f, 0.4f, 0.4f));
                 ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);  // frameless
                 if (ImGui::SmallButton(name.c_str())) {
-                    opts.genome_tag = name;
                     if (plot) {
                         std::ostringstream capture;
                         plot->loadGenome(name, capture);
                         std::string output = capture.str();
                         if (output.find("Error:") != std::string::npos) {
                             genomeLoadError = output;
-                            ImGui::OpenPopup("Genome Load Error");
                         }
                         redraw = true;
                         plot->processed = false;
@@ -406,7 +404,7 @@ static void renderNamePathTable(
             }
 
             ImGui::TableSetColumnIndex(1);
-            char buf[512];
+            static char buf[8192];  // a genome's tracks are one long list
             const std::string* draft = settingDraft(mt, name);
             strncpy(buf, (draft ? *draft : pair.second).c_str(), sizeof(buf) - 1);
             buf[sizeof(buf) - 1] = '\0';
@@ -417,7 +415,6 @@ static void renderNamePathTable(
             ImGui::TableSetColumnIndex(2);
             if (ImGui::SmallButton("Delete")) {
                 pendingDelete = name;
-                ImGui::OpenPopup("Delete entry?");
             }
 
             ImGui::PopID();
@@ -427,7 +424,9 @@ static void renderNamePathTable(
     }
 
     // ── Delete confirmation modal ─────────────────────────────────────────────
+    // Opened here, not at the button: inside the row's ID it would be another popup
     if (!pendingDelete.empty()) {
+        if (!ImGui::IsPopupOpen("Delete entry?")) ImGui::OpenPopup("Delete entry?");
         ImVec2 center = ImGui::GetMainViewport()->GetCenter();
         ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
         if (Themes::UI::beginPopupModal("Delete entry?", nullptr,
@@ -457,6 +456,7 @@ static void renderNamePathTable(
 
     // ── Error modal for genome load failures ────────────────────────────────
     if (!genomeLoadError.empty()) {
+        if (!ImGui::IsPopupOpen("Genome Load Error")) ImGui::OpenPopup("Genome Load Error");
         ImVec2 center = ImGui::GetMainViewport()->GetCenter();
         ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
         if (Themes::UI::beginPopupModal("Genome Load Error", nullptr,

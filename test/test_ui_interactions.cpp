@@ -1849,6 +1849,19 @@ static void testCircosTraVisitAndTableFilter() {
     std::cout << "Circos plot: translocation visit settles, table filters passed\n";
 }
 
+// The toolbar buttons are sized to fit the display scale, so the View button is found by pointing
+template <typename Frame>
+static ImVec2 viewButton(Manager::GwPlot& plot, Frame&& frame) {
+    const ImGuiID id = ImHashStr("##viewbtn", 0, ImGui::FindWindowByName("##TopMenu")->ID);
+    const float y = plot.gap * .25f + plot.fonts.overlayHeight * .5f;
+    for (float x = 0; x < 200; x += 2) {
+        ImGui::GetIO().AddMousePosEvent(x, y); frame();
+        if (GImGui->HoveredId == id) return ImVec2(x, y);
+    }
+    assert(false && "View button not found");
+    return ImVec2(-1, -1);
+}
+
 int main() {
     testCircosPlot();
     testCircosTraVisitAndTableFilter();
@@ -1949,9 +1962,8 @@ int main() {
             io.AddMouseButtonEvent(0,false); menuFrame();
         };
         menuFrame(); menuFrame();
-        const float side = plot.fonts.overlayHeight;
-        menuClick(plot.gap * .5f + side + plot.gap * .25f + side * .5f,
-                  plot.gap * .25f + side * .5f);
+        const ImVec2 viewAt = viewButton(plot, menuFrame);
+        menuClick(viewAt.x, viewAt.y);
         menuFrame();
         auto& popups = ImGui::GetCurrentContext()->OpenPopupStack;
         assert(!popups.empty() && popups.back().Window);
@@ -2125,8 +2137,9 @@ int main() {
             io.AddMouseButtonEvent(0,false); menuFrame();
         };
         auto& stack=ImGui::GetCurrentContext()->OpenPopupStack;
-        const float side=plot.fonts.overlayHeight;
-        const float bx=plot.gap*.5f + side + plot.gap*.25f + side*.5f, by=plot.gap*.25f + side*.5f;
+        menuFrame(); menuFrame();
+        const ImVec2 viewAt=viewButton(plot,menuFrame);
+        const float bx=viewAt.x, by=viewAt.y;
         // Hover the named submenu entry of the View popup, then click down its rows
         auto runSubmenu=[&](const char* name) {
             sent.clear();
@@ -2910,7 +2923,7 @@ int main() {
         size_t prefetched = listTrack.multiLabels.size();
         assert(prefetched >= 128 && prefetched < 512 && listTrack.blockStart == 0);
         auto firstLabel = listTrack.multiLabels[0];
-        listTrack.vcf.printTargetRecord(firstLabel.variantId, firstLabel.chrom, firstLabel.pos);
+        listTrack.vcf.printTargetRecord(firstLabel);
         assert(!listTrack.vcf.variantString.empty());
         auto* listTable = table(3);
         assert(listTable);
@@ -2971,7 +2984,7 @@ int main() {
         const size_t firstRead = bigTrack.multiLabels.size();
         assert(firstRead > 0 && (int)firstRead < total && !bigTrack.vcf.done);
         // The rows that pass, as the table publishes them for the Circos plot
-        const std::string bigKey = bigTrack.fileName.empty() ? bigTrack.path : bigTrack.fileName;
+        const std::string bigKey = bigTrack.path;
         auto passing = [&]() { return (int)Menu::variantTableFilter(bigKey).rows.size(); };
         bigFrame(window->GetID("##vcf_expr"));
         io.AddInputCharactersUTF8("filter == PASS"  /* any case */);
@@ -3043,6 +3056,53 @@ int main() {
         // An expression that cannot be read filters nothing
         applyExpr("(FILTER == PASS");
         assert(rowsAfterReading() == total);
+        // A column header orders the rows, for the filtered ones too
+        applyExpr("FILTER == LowQual");
+        assert(rowsAfterReading() == total / 2);
+        auto sortBy = [&](int column, ImGuiSortDirection direction) {
+            for (int c = 0; c < bigTable->ColumnsCount; ++c) {
+                bigTable->Columns[c].SortOrder = c == column ? 0 : -1;
+                bigTable->Columns[c].SortDirection = c == column ? direction : ImGuiSortDirection_None;
+            }
+            bigTable->IsSortSpecsDirty = true;
+            bigFrame(); bigFrame(); bigFrame();
+        };
+        auto firstRow = [&]() { return Menu::variantTableFilter(bigKey).rows.front(); };
+        int position = 0;
+        while (position < bigTable->ColumnsCount && std::string(ImGui::TableGetColumnName(bigTable, position)) != "Position") ++position;
+        assert(position < bigTable->ColumnsCount);
+        assert(firstRow() == 1);
+        sortBy(position, ImGuiSortDirection_Descending);
+        assert(firstRow() == total - 1 && passing() == total / 2);
+        sortBy(position, ImGuiSortDirection_None);
+        assert(firstRow() == 1);
+        // One label for every variant that passes the filter, leaving the labels already given
+        bigPlot.labelChoices = {"GOOD", "BAD"};
+        auto labelled = [&](const char* name) {
+            int n = 0;
+            for (const auto& l : labelsList) n += l.current() == name;
+            return n;
+        };
+        labelsList[1].clicked = true;  // b2, labelled by hand
+        const std::string byHand = labelsList[1].current();
+        bigFrame(window->GetID("##bulk_label_btn")); bigFrame(); bigFrame();
+        auto& bulkStack = ImGui::GetCurrentContext()->OpenPopupStack;
+        assert(bulkStack.Size == 1 && bulkStack.back().Window);
+        if (bulkStack.Size == 1 && bulkStack.back().Window) {
+            const ImGuiID popupId = bulkStack.back().Window->ID;
+            const int first = 0;
+            bigFrame(ImHashStr("GOOD", 0, ImHashData(&first, sizeof first, popupId))); bigFrame(); bigFrame();
+            assert(labelled("GOOD") == total / 2 - 1 && labelsList[1].current() == byHand);
+            assert(labelsList[3].clicked && !labelsList[3].savedDate.empty() && !labelsList[2].clicked);
+            ImGui::ClosePopupToLevel(0, false); bigFrame();
+            bigFrame(window->GetID("##bulk_label_btn")); bigFrame(); bigFrame();
+            assert(bulkStack.Size == 1);
+            const std::string undo = "Undo the last " + Utils::formatNum(total / 2 - 1);
+            bigFrame(ImHashStr(undo.c_str(), 0, popupId)); bigFrame(); bigFrame();
+            assert(labelled("GOOD") == 0 && labelsList[1].clicked && !labelsList[3].clicked);
+            if (bulkStack.Size) ImGui::ClosePopupToLevel(0, false);
+            bigFrame();
+        }
         std::filesystem::remove(bigPath);
     }
     std::filesystem::remove(indexedPath + ".tbi");

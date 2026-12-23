@@ -588,34 +588,12 @@ void drawImGuiCommandDialog(Manager::GwPlot* plot,
             ImGui::EndTable();
         }
 
-        // Active filters read-out (placed after the flag table so it never
-        // shifts the position of the checkboxes when it appears/disappears).
-        {
-            bool hasActive = (mapq_min > 0);
-            for (int i = 0; i < 11 && !hasActive; ++i) {
-                if (flag_include[i] || flag_exclude[i]) hasActive = true;
-            }
-            for (int i = 0; i < nPatterns && !hasActive; ++i) {
-                if (pattern_include[i] || pattern_exclude[i]) hasActive = true;
-            }
-            if (hasActive) {
-                ImGui::Spacing();
-                ImGui::TextDisabled("Active filters:");
-                if (mapq_min > 0)
-                    ImGui::BulletText("MAPQ >= %d", mapq_min);
-                for (int i = 0; i < 11; ++i) {
-                    if (flag_include[i])
-                        ImGui::BulletText("Keep %s", flag_labels[i]);
-                    else if (flag_exclude[i])
-                        ImGui::BulletText("Remove %s", flag_labels[i]);
-                }
-                for (int i = 0; i < nPatterns; ++i) {
-                    if (pattern_include[i])
-                        ImGui::BulletText("Keep %s pattern", pattern_labels[i]);
-                    else if (pattern_exclude[i])
-                        ImGui::BulletText("Remove %s pattern", pattern_labels[i]);
-                }
-            }
+        // The filters in use, however they were given. Placed after the flag table so that it
+        // never shifts the checkboxes when it appears or disappears
+        if (!plot->filters.empty()) {
+            ImGui::Spacing();
+            ImGui::TextDisabled("Active filters:");
+            for (const auto& f : plot->filters) ImGui::BulletText("%s", f.filter_str.c_str());
         }
 
         ImGui::Spacing();
@@ -953,7 +931,7 @@ void drawImGuiCommandDialog(Manager::GwPlot* plot,
                 save_status = "No alignment files loaded";
             } else {
                 if (!path.empty() && !Utils::endsWith(path, fmt.ext)) path += fmt.ext;
-                std::string cmd = fmt.image ? (path.empty() ? "snapshot" : "snapshot " + path) : "save " + path;
+                std::string cmd = fmt.image ? (path.empty() ? "snapshot" : "snapshot \"" + path + "\"") : "save \"" + path + "\"";
                 std::string res = toolsStripAnsi(execCommand(plot, cmd, redraw));
                 Utils::trim(res);
                 save_ok = res.find("Error") == std::string::npos;

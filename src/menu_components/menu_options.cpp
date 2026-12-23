@@ -266,8 +266,24 @@ void applyIntByIntOption(Option &new_opt, Themes::IniOptions &opts) {
 }
 
 void applyPathOption(Option& new_opt, Themes::IniOptions& opts) {
-    if (Utils::startsWith(new_opt.value, "http") || Utils::startsWith(new_opt.value, "ftp")) {
+    if (Utils::isRemote(new_opt.value)) {
         opts.myIni[new_opt.table][new_opt.name] = new_opt.value;
+    } else if (new_opt.table == "tracks") {  // may be a comma-separated list
+        std::string saved;
+        for (const auto &item : Utils::split(new_opt.value, ',')) {
+            std::string path = item;
+            Utils::trim(path);
+            if (path.empty()) continue;
+            if (!Utils::isRemote(path)) {
+                path = Parse::tilde_to_home(path);
+                if (!std::filesystem::exists(path)) {
+                    std::cerr << termcolor::red << "Error:" << termcolor::reset << " local path does not exist: " << path << std::endl;
+                    return;
+                }
+            }
+            saved += (saved.empty() ? "" : ",") + path;
+        }
+        opts.myIni[new_opt.table][new_opt.name] = saved;
     } else {
         std::string new_opt_path = Parse::tilde_to_home(new_opt.value);
         std::filesystem::path path = new_opt_path;

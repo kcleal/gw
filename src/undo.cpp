@@ -62,6 +62,25 @@ namespace Undo {
                 OPT("translation", RELOAD, show_translation),
                 OPT("translation frame", REDRAW, translation_frame),
                 OPT("translation strand", REDRAW, translation_strand),
+                OPT("strand", REDRAW, forward_strand),
+                OPT("centre line", REDRAW, centre_line),
+                OPT("sync regions", REDRAW, sync_regions),
+                Field{"max view", RELOAD,
+                      [](const GwPlot& p) { return (double)p.opts.max_view; },
+                      [](GwPlot& p, double v) {
+                          p.opts.max_view = (int)v;
+                          p.opts.myIni["view_thresholds"]["max_view"] = std::to_string((int)v);
+                      }},
+                Field{"colour by", REDRAW,  // a tag is two characters
+                      [](const GwPlot& p) {
+                          const std::string& t = p.opts.colour_by_tag;
+                          return t.size() == 2 ? (double)(((unsigned char)t[0] << 8) | (unsigned char)t[1]) : 0.0;
+                      },
+                      [](GwPlot& p, double v) {
+                          const int c = (int)v;
+                          if (c == 0) p.opts.colour_by_tag.clear();
+                          else p.opts.colour_by_tag = {(char)(c >> 8), (char)(c & 0xFF)};
+                      }},
                 Field{"translation code", REDRAW,
                       [](const GwPlot& p) { return (double)p.opts.translation_code; },
                       [](GwPlot& p, double v) {

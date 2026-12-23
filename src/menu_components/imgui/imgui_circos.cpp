@@ -85,7 +85,7 @@ State& state() {
 // Reading the variant file
 // -----------------------------------------------------------------------------
 
-static std::unordered_set<std::string> seenBreakendPairs;
+static std::unordered_map<std::string, std::vector<std::pair<int64_t, int64_t>>> openBreakends;  // by chromosomes and position, waiting for their mate
 static bool autoSelectChecked = false;
 
 // chr1..chr22, X, Y (and W, Z): the chromosomes shown at first
@@ -178,11 +178,20 @@ static void addVariant(const std::string& chromName, int64_t pos, std::string ch
     v.id = id;
     v.vartype = vartype;
     if (v.kind == Bnd && v.chrom2 >= 0) {
-        // Both records of a breakend pair describe one junction: draw it once
-        std::string a = std::to_string(v.chrom) + ":" + std::to_string(v.pos / 10);
-        std::string b = std::to_string(v.chrom2) + ":" + std::to_string(v.end / 10);
-        std::string key = a < b ? a + "|" + b : b + "|" + a;
-        if (!seenBreakendPairs.insert(key).second) return;
+        // The two records of a breakend pair describe one junction from either end: draw it once
+        auto key = [](int c1, int c2, int64_t bin) {
+            return std::to_string(c1) + ":" + std::to_string(c2) + ":" + std::to_string(bin);
+        };
+        for (int64_t bin = v.end / 16 - 1; bin <= v.end / 16 + 1; ++bin) {
+            auto it = openBreakends.find(key(v.chrom2, v.chrom, bin));
+            if (it == openBreakends.end()) continue;
+            for (auto mate = it->second.begin(); mate != it->second.end(); ++mate) {
+                if (std::llabs(mate->first - v.end) > 10 || std::llabs(mate->second - v.pos) > 10) continue;
+                it->second.erase(mate);
+                return;
+            }
+        }
+        openBreakends[key(v.chrom, v.chrom2, v.pos / 16)].emplace_back(v.pos, v.end);
     }
     for (int c : {v.chrom, v.chrom2}) {
         Chrom& ch = s.chroms[c];
@@ -215,7 +224,7 @@ void reset() {
     s.pass.clear();
     s.filterVariants = 0;
     ++s.filterStamp;
-    seenBreakendPairs.clear();
+    openBreakends.clear();
     autoSelectChecked = false;
 }
 
@@ -236,7 +245,7 @@ static int legendCount(int kind) {
 // Follows the Variants table's filters: the rows that pass them, matched to the variants read here
 static void updateFilter(const HGW::GwVariantTrack& vt) {
     State& s = state();
-    const VariantTableFilter& f = variantTableFilter(vt.fileName.empty() ? vt.path : vt.fileName);
+    const VariantTableFilter& f = variantTableFilter(vt.path);
     if (!f.active) {
         if (s.filtered) {
             s.filtered = false;

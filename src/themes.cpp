@@ -893,6 +893,53 @@ namespace Themes {
         rebuildTheme();
     }
 
+    // A settings value that is not a number leaves the option as it was
+    template<typename T>
+    static void readNumber(const std::string &s, T &v) {
+        try {
+            const double d = std::stod(s);
+            if (std::isfinite(d) && std::fabs(d) < 2e9) {
+                v = (T)d;
+                return;
+            }
+        } catch (...) {
+        }
+        std::cerr << "Warning: expected a number in the settings or session file, found '" << s << "'\n";
+    }
+
+    static void readDims(std::string &s, Utils::Dims &v) {
+        try {
+            const Utils::Dims d = Utils::parseDimensions(s);
+            if (d.x > 0 && d.y > 0) {
+                v = d;
+                return;
+            }
+        } catch (...) {
+        }
+        std::cerr << "Warning: expected a size such as 1366x768 in the settings or session file, found '" << s << "'\n";
+        s = std::to_string(v.x) + "x" + std::to_string(v.y);
+    }
+
+    // Fills in the sections and options missing from .gw.ini, e.g. when it is damaged or could not be written
+    static void addDefaultOptions(mINI::INIStructure &ini) {
+        std::istringstream in(DefaultIni::defaultIniString());
+        std::string line, section;
+        while (std::getline(in, line)) {
+            Utils::trim(line);
+            if (line.empty() || line[0] == ';' || line[0] == '#') continue;
+            if (line.front() == '[' && line.back() == ']') {
+                section = line.substr(1, line.size() - 2);
+                continue;
+            }
+            const size_t eq = line.find('=');
+            if (section.empty() || eq == std::string::npos) continue;
+            std::string key = line.substr(0, eq), value = line.substr(eq + 1);
+            Utils::trim(key);
+            Utils::trim(value);
+            if (!ini[section].has(key)) ini[section][key] = value;
+        }
+    }
+
     void IniOptions::getOptionsFromIni() {
 
         std::unordered_map<std::string, int> key_table;
@@ -908,7 +955,7 @@ namespace Themes {
         if (custom_theme_enabled && !loadCustomTheme(customThemePath())) custom_theme_enabled = false;
         rebuildTheme();
         dimensions_str = sub["dimensions"];
-        dimensions = Utils::parseDimensions(dimensions_str);
+        readDims(dimensions_str, dimensions);
 
         link = sub["link"];
         link_op = 0;
@@ -920,15 +967,15 @@ namespace Themes {
             link = "none";
         }
 
-        indel_length = std::stoi(sub["indel_length"]);
-        ylim = std::stoi(sub["ylim"]);
-        split_view_size = std::stoi(sub["split_view_size"]);
-        threads = std::stoi(sub["threads"]);
-        pad = std::stoi(sub["pad"]);
+        readNumber(sub["indel_length"], indel_length);
+        readNumber(sub["ylim"], ylim);
+        readNumber(sub["split_view_size"], split_view_size);
+        readNumber(sub["threads"], threads);
+        readNumber(sub["pad"], pad);
         max_coverage = (sub["coverage"] == "true") ? 100000 : 0;
         log2_cov = sub["log2_cov"] == "true";
-        scroll_speed = std::stof(sub["scroll_speed"]);
-        tab_track_height = std::stof(sub["tabix_track_height"]);
+        readNumber(sub["scroll_speed"], scroll_speed);
+        readNumber(sub["tabix_track_height"], tab_track_height);
         if (sub.has("font")) {
             font_str = sub["font"];
         } else {
@@ -936,7 +983,7 @@ namespace Themes {
             update_ini = true;
         }
         if (sub.has("font_size")) {
-            font_size = std::stoi(sub["font_size"]);
+            readNumber(sub["font_size"], font_size);
         } else {
             sub["font_size"] = "14";
             update_ini = true;
@@ -990,7 +1037,7 @@ namespace Themes {
             update_ini = true;
         }
         if (sub.has("mods_qual_threshold")) {
-            mods_qual_threshold = std::stoi(sub["mods_qual_threshold"]);
+            readNumber(sub["mods_qual_threshold"], mods_qual_threshold);
         } else {
             sub["mods_qual_threshold"] = "50";
             update_ini = true;
@@ -1006,7 +1053,7 @@ namespace Themes {
             update_ini = true;
         }
         if (sub.has("read_y_gap")) {
-            read_y_gap = std::stoi(sub["read_y_gap"]);
+            readNumber(sub["read_y_gap"], read_y_gap);
         } else {
             sub["read_y_gap"] = "1";
             update_ini = true;
@@ -1027,23 +1074,23 @@ namespace Themes {
 
         mINI::INIMap<std::string>& vt = myIni["view_thresholds"];
 
-        soft_clip_threshold = std::stoi(vt["soft_clip"]);
-        small_indel_threshold = std::stoi(vt["small_indel"]);
-        snp_threshold = std::stoi(vt["snp"]);
+        readNumber(vt["soft_clip"], soft_clip_threshold);
+        readNumber(vt["small_indel"], small_indel_threshold);
+        readNumber(vt["snp"], snp_threshold);
         if (vt.has("edge_highlights")) {
-            edge_highlights = std::stoi(vt["edge_highlights"]);
+            readNumber(vt["edge_highlights"], edge_highlights);
         } else {
             vt["edge_highlights"] = "1000000";
             update_ini = true;
         }
         if (vt.has("variant_distance")) {
-            variant_distance = std::stoi(vt["variant_distance"]);
+            readNumber(vt["variant_distance"], variant_distance);
         } else {
             vt["variant_distance"] = "100000";
             update_ini = true;
         }
         if (vt.has("low_memory")) {
-            low_memory = std::stoi(vt["low_memory"]);
+            readNumber(vt["low_memory"], low_memory);
         } else {
             vt["low_memory"] = "1500000";
             update_ini = true;
@@ -1054,7 +1101,7 @@ namespace Themes {
             vt["max_view"] = "10000000";  // in memory only: the user's file is not rewritten for it
         }
         if (vt.has("mod")) {
-            mod_threshold = std::stoi(vt["mod"]);
+            readNumber(vt["mod"], mod_threshold);
         } else {
             vt["mod"] = "1000000";
         }
@@ -1105,7 +1152,7 @@ namespace Themes {
         mINI::INIMap<std::string>& lb = myIni["labelling"];
 
         number_str = lb["number"];
-        number = Utils::parseDimensions(number_str);
+        readDims(number_str, number);
         parse_label = lb["parse_label"];
 
         labels = lb["labels"];
@@ -1164,13 +1211,13 @@ namespace Themes {
             }
             if (sub.has("dimensions")) {
                 dimensions_str = sub["dimensions"];
-                dimensions = Utils::parseDimensions(dimensions_str);
+                readDims(dimensions_str, dimensions);
             }
             if (sub.has("indel_length")) {
-                indel_length = std::stoi(sub["indel_length"]);
+                readNumber(sub["indel_length"], indel_length);
             }
             if (sub.has("ylim")) {
-                ylim = std::stoi(sub["ylim"]);
+                readNumber(sub["ylim"], ylim);
             }
             if (sub.has("coverage")) {
                 max_coverage = (sub["coverage"] == "true") ? 100000 : 0;
@@ -1205,28 +1252,28 @@ namespace Themes {
                 }
             }
             if (sub.has("split_view_size")) {
-                split_view_size = std::stoi(sub["split_view_size"]);
+                readNumber(sub["split_view_size"], split_view_size);
             }
             if (sub.has("pad")) {
-                pad = std::stoi(sub["pad"]);
+                readNumber(sub["pad"], pad);
             }
             if (sub.has("read_y_gap")) {
-                read_y_gap = std::stof(sub["read_y_gap"]);
+                readNumber(sub["read_y_gap"], read_y_gap);
             }
             if (sub.has("tabix_track_height")) {
-                tab_track_height = std::stof(sub["tabix_track_height"]);
+                readNumber(sub["tabix_track_height"], tab_track_height);
             }
             if (sub.has("font")) {
                 font_str = sub["font"];
             }
             if (sub.has("font_size")) {
-                font_size = std::stoi(sub["font_size"]);
+                readNumber(sub["font_size"], font_size);
             }
             if (sub.has("track_label_parser_rules")) {
                 track_label_parser_rules = sub["track_label_parser_rules"];
             }
             if (sub.has("mods_qual_threshold")) {
-                mods_qual_threshold = std::stoi(sub["mods_qual_threshold"]);
+                readNumber(sub["mods_qual_threshold"], mods_qual_threshold);
             }
             if (sub.has("mods")) {
                 parse_mods = sub["mods"] == "true";
@@ -1238,16 +1285,13 @@ namespace Themes {
         if (sesh.has("view_thresholds")) {
             mINI::INIMap<std::string>& vt = sesh["view_thresholds"];
             if (vt.has("soft_clip")) {
-                soft_clip_threshold = std::stoi(vt["soft_clip"]);
+                readNumber(vt["soft_clip"], soft_clip_threshold);
             }
-            if (vt.has("small_indel_threshold")) {
-                small_indel_threshold = std::stoi(vt["small_indel_threshold"]);
-            }
-            if (vt.has("snp_threshold")) {
-                snp_threshold = std::stoi(vt["snp_threshold"]);
-            }
+            if (vt.has("small_indel")) readNumber(vt["small_indel"], small_indel_threshold);
+            if (vt.has("snp")) readNumber(vt["snp"], snp_threshold);
+            if (vt.has("mod")) readNumber(vt["mod"], mod_threshold);
             if (vt.has("edge_highlights")) {
-                edge_highlights = std::stoi(vt["edge_highlights"]);
+                readNumber(vt["edge_highlights"], edge_highlights);
             }
             if (vt.has("max_view")) {
                 try { max_view = std::max(0, std::stoi(vt["max_view"])); } catch (...) {}
@@ -1257,7 +1301,7 @@ namespace Themes {
             mINI::INIMap<std::string> &lb = sesh["labelling"];
             if (lb.has("number")) {
                 number_str = lb["number"];
-                number = Utils::parseDimensions(number_str);
+                readDims(number_str, number);
             }
             if (lb.has("parse_label")) {
                 parse_label =lb["parse_label"];
@@ -1382,14 +1426,93 @@ namespace Themes {
         ini_path = path.string();
         mINI::INIFile file(ini_path);
         file.read(myIni);
+        iniSaved = myIni;
+        for (const char *section : {"general", "view_thresholds", "navigation", "interaction", "labelling"}) {
+            if (!myIni.has(section)) {
+                addDefaultOptions(myIni);
+                break;
+            }
+        }
         getOptionsFromIni();
         applyRemoteSettings(false);
         return true;
     }
 
+    // Writes the options changed here. Another GW window may have saved since this one read the
+    // file, so its changes are kept, and the file is replaced in one step
+    bool IniOptions::writeIni(std::string &err) {
+        if (ini_path.empty()) {
+            err = "no settings file";
+            return false;
+        }
+        mINI::INIStructure disk;
+        std::error_code ec;
+        std::filesystem::path target(ini_path);
+        if (std::filesystem::is_symlink(target, ec)) {  // keep the link, replace what it points at
+            auto real = std::filesystem::canonical(target, ec);
+            if (!ec) target = real;
+        }
+        const bool exists = std::filesystem::exists(target, ec);
+        if (!exists || !mINI::INIFile(target.string()).read(disk) || !disk.has("general")) {
+            disk = myIni;
+        } else {
+            for (const auto &section : myIni) {
+                for (const auto &item : section.second) {
+                    const std::string &key = item.first;
+                    const bool same = iniSaved.has(section.first) && iniSaved[section.first].has(key) &&
+                                      iniSaved[section.first][key] == item.second;
+                    if (!same) disk[section.first][key] = item.second;
+                }
+            }
+            for (const auto &section : iniSaved) {  // options removed here
+                for (const auto &item : section.second) {
+                    if ((!myIni.has(section.first) || !myIni[section.first].has(item.first)) && disk.has(section.first)) {
+                        disk[section.first].remove(item.first);
+                    }
+                }
+            }
+        }
+        // The writer keeps the comments of the file it updates, so it is given a copy of it
+        const std::filesystem::path tmp = target.string() + ".gw_tmp";
+        bool ok = false;
+        std::filesystem::remove(tmp, ec);
+        if (exists) std::filesystem::copy_file(target, tmp, ec);
+        if (!exists || !ec) {
+            mINI::INIFile file(tmp.string());
+            ok = exists ? file.write(disk, true) : file.generate(disk, true);
+            if (ok) {
+                std::filesystem::rename(tmp, target, ec);
+                ok = !ec;
+            }
+            std::filesystem::remove(tmp, ec);
+        }
+        if (!ok) {  // the folder takes no new files, but the file itself may be writable
+            mINI::INIFile file(target.string());
+            ok = exists ? file.write(disk, true) : file.generate(disk, true);
+        }
+        if (!ok) {
+            err = "could not write " + ini_path;
+            return false;
+        }
+        iniSaved = myIni;
+        return true;
+    }
+
+    int IniOptions::savedThreshold(const std::string &key) {
+        try {
+            return std::stoi(myIni["view_thresholds"][key]);
+        } catch (...) {
+            return key == "snp" ? 500000 : key == "soft_clip" ? 20000 : 100000;
+        }
+    }
+
     void IniOptions::saveIniChanges() {
-        mINI::INIFile file(ini_path);
-        file.write(myIni, true);
+        std::string err;
+        static bool warned = false;
+        if (!writeIni(err) && !warned) {
+            warned = true;
+            std::cerr << "Warning: settings are not saved, " << err << std::endl;
+        }
 #ifdef __EMSCRIPTEN__
         // Flush the updated .gw.ini from MemFS back to IndexedDB so it
         // survives page reloads.
@@ -1481,28 +1604,9 @@ namespace Themes {
         }
 
         count = 0;
-        size_t last_refresh = 0;
-        std::vector<std::string> keep = {"egdes", "expand-tracks", "soft-clips", "sc", "mm", "mismatches", "ins", "insertions", "indels", "mods"};
-        for (auto& item: commands) {
-            for (const auto& k: keep) {
-                if (Utils::startsWith(item, k)) {
-                    seshIni["commands"][std::to_string(count)] = item;
-                }
-            }
-            if (item == "r" || item == "refresh") {
-                last_refresh = count;
-            }
+        for (auto& item: commands) {  // what no option above holds: filters, regions of interest, sorting
+            seshIni["commands"][std::to_string(count)] = item;
             count += 1;
-        }
-        keep = {"filter ", "find ", "f ", "roi"}; // "colour", "color" need to be matched with tracks, other rm track causes issues
-        size_t j = 0;
-        for (; last_refresh < commands.size(); ++last_refresh) {
-            for (const auto& k: keep) {
-                if (Utils::startsWith(commands[last_refresh], k)) {
-                    seshIni["commands"][std::to_string(j)] = commands[last_refresh];
-                    j++;
-                }
-            }
         }
         mINI::INIMap<std::string>& sub = seshIni["general"];
         sub["theme"] = theme_str;

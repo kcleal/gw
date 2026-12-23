@@ -314,7 +314,7 @@ void drawImGuiTopMenu(Manager::GwPlot* plot, float gap, float overlayHeight, boo
                     std::string name = std::filesystem::path(path).filename().string();
                     if (name.empty()) name = path;
                     ImGui::PushID((int) i);
-                    if (ImGui::MenuItem(name.c_str())) execCommand(plot, "load " + path, redraw);
+                    if (ImGui::MenuItem(name.c_str())) execCommand(plot, "load \"" + path + "\"", redraw);
                     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("%s", path.c_str());
                     ImGui::PopID();
                 }
@@ -334,6 +334,41 @@ void drawImGuiTopMenu(Manager::GwPlot* plot, float gap, float overlayHeight, boo
                 ImGui::EndMenu();
             }
             ImGui::EndDisabled();
+        }
+        if (!plot->remoteCommand && ImGui::BeginMenu("Go", !plot->regions.empty())) {
+            auto item = [&](const char* text, const char* keys, const char* command, bool on) {
+                if (ImGui::MenuItem(text, keys, false, on)) execCommand(plot, command, redraw);
+            };
+#ifdef __APPLE__
+            const char *altKeys[] = {"Option+Left", "Option+Right"}, *ctrlKeys[] = {"Cmd+F", "Cmd+B"};
+#else
+            const char *altKeys[] = {"Alt+Left", "Alt+Right"}, *ctrlKeys[] = {"Ctrl+F", "Ctrl+B"};
+#endif
+            item("Back", altKeys[0], "back", plot->visited.canGo(-1));
+            item("Forward", altKeys[1], "forward", plot->visited.canGo(1));
+            ImGui::Separator();
+            item("Next feature", ctrlKeys[0], "next-feature", !plot->tracks.empty());
+            item("Previous feature", ctrlKeys[1], "prev-feature", !plot->tracks.empty());
+            ImGui::Separator();
+            // Sequence search; the matches become a track
+            static char motif[256] = "";
+            ImGui::TextDisabled("Find a sequence");
+            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12);
+            const bool enter = ImGui::InputTextWithHint("##motif", "e.g. GAATTC or CCWGG", motif, sizeof(motif), ImGuiInputTextFlags_EnterReturnsTrue);
+            const bool motifShown = std::any_of(plot->tracks.begin(), plot->tracks.end(),
+                                                [](const HGW::GwTrack& t) { return t.kind == HGW::FType::MOTIF; });
+            if ((ImGui::Button("Find") || enter) && motif[0]) execCommand(plot, std::string("motif ") + motif, redraw);
+            ImGui::SameLine();
+            ImGui::BeginDisabled(!motifShown);
+            if (ImGui::Button("<##motif")) execCommand(plot, "motif prev", redraw);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Previous match");
+            ImGui::SameLine();
+            if (ImGui::Button(">##motif")) execCommand(plot, "motif next", redraw);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Next match");
+            ImGui::SameLine();
+            if (ImGui::Button("Clear##motif")) execCommand(plot, "motif off", redraw);
+            ImGui::EndDisabled();
+            ImGui::EndMenu();
         }
         bool hasFiles = !plot->bam_paths.empty() || !plot->tracks.empty() || !plot->variantTracks.empty() || (plot->remoteCommand && !plot->remoteTracks.empty());
         if (ImGui::MenuItem("Close file", nullptr, false, hasFiles)) {
@@ -424,22 +459,22 @@ void drawImGuiTopMenu(Manager::GwPlot* plot, float gap, float overlayHeight, boo
         }
         bool b_insertions = opts.small_indel_threshold > 0;
         if (ImGui::Checkbox("Indels", &b_insertions)) {  // small insertions and deletion cuts
-            opts.small_indel_threshold = b_insertions ? std::stoi(opts.myIni["view_thresholds"]["small_indel"]) : 0;
+            opts.small_indel_threshold = b_insertions ? opts.savedThreshold("small_indel") : 0;
             redraw = true; plot->processed = false;
         }
         bool b_mismatches = opts.snp_threshold > 0;
         if (ImGui::Checkbox("Mismatches", &b_mismatches)) {
-            opts.snp_threshold = b_mismatches ? std::stoi(opts.myIni["view_thresholds"]["snp"]) : 0;
+            opts.snp_threshold = b_mismatches ? opts.savedThreshold("snp") : 0;
             redraw = true; plot->processed = false;
         }
         bool b_edges = opts.edge_highlights > 0;
         if (ImGui::Checkbox("Edges", &b_edges)) {
-            opts.edge_highlights = b_edges ? std::stoi(opts.myIni["view_thresholds"]["edge_highlights"]) : 0;
+            opts.edge_highlights = b_edges ? opts.savedThreshold("edge_highlights") : 0;
             redraw = true; plot->processed = false;
         }
         bool b_softclips = opts.soft_clip_threshold > 0;
         if (ImGui::Checkbox("Soft-clips", &b_softclips)) {
-            opts.soft_clip_threshold = b_softclips ? std::stoi(opts.myIni["view_thresholds"]["soft_clip"]) : 0;
+            opts.soft_clip_threshold = b_softclips ? opts.savedThreshold("soft_clip") : 0;
             redraw = true; plot->processed = false;
         }
         bool b_mods = opts.parse_mods;

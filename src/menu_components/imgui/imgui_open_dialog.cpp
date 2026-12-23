@@ -360,7 +360,7 @@ void drawImGuiOpenDialog(Manager::GwPlot* plot,
             plot->loadGenome(pendingGenomePath, out);
 
             // If the user supplied a tag, store it in the ini file.
-            if (genomeTagBuf[0] != '\0') {
+            if (genomeTagBuf[0] != '\0' && !plot->reference.empty() && plot->fai) {
                 plot->opts.myIni["genomes"][genomeTagBuf] = pendingGenomePath;
                 plot->opts.genome_tag = genomeTagBuf;
             }
@@ -368,6 +368,7 @@ void drawImGuiOpenDialog(Manager::GwPlot* plot,
             pendingGenomePath.clear();
             genomeTagBuf[0] = '\0';
             showGenomeTagDialog = false;
+            showVariantDialog = !pendingVariantFiles.empty();  // chosen together with the genome
             redraw = true;
             plot->processed = false;
             ImGui::CloseCurrentPopup();
@@ -379,6 +380,7 @@ void drawImGuiOpenDialog(Manager::GwPlot* plot,
             pendingGenomePath.clear();
             genomeTagBuf[0] = '\0';
             showGenomeTagDialog = false;
+            showVariantDialog = !pendingVariantFiles.empty();  // chosen together with the genome
             ImGui::CloseCurrentPopup();
         }
 
@@ -386,6 +388,7 @@ void drawImGuiOpenDialog(Manager::GwPlot* plot,
             pendingGenomePath.clear();
             genomeTagBuf[0] = '\0';
             showGenomeTagDialog = false;
+            showVariantDialog = !pendingVariantFiles.empty();  // chosen together with the genome
             ImGui::CloseCurrentPopup();
         }
 
@@ -422,10 +425,14 @@ void drawImGuiOpenDialog(Manager::GwPlot* plot,
         ImGui::Checkbox("Annotation track", &asTrack);
         ImGui::BeginDisabled(!asTiles && !asTrack);
         if (ImGui::Button("Open")) {
+            std::string failed;
             for (auto& f : pendingVariantFiles) {
-                if(asTiles) plot->addTrack(f, true, false, false);
-                if(asTrack) plot->addTrack(f, true, true, true);
+                bool ok = true;
+                if (asTiles) ok = plot->addTrack(f, true, false, false) && ok;
+                if (asTrack) ok = plot->addTrack(f, true, true, true) && ok;
+                if (!ok) failed += (failed.empty() ? "" : ", ") + std::filesystem::path(f).filename().string();
             }
+            if (!failed.empty()) openFileError = "Could not open: " + failed;
             pendingVariantFiles.clear(); showVariantDialog=false;
             redraw=true;plot->processed=false;ImGui::CloseCurrentPopup();
         }

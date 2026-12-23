@@ -24,6 +24,12 @@ For a VCF/BCF, GW asks whether to load it as an annotation track, as
 [tiled images]({{ site.baseurl }}/guide/labelling.html#reviewing-variants) for reviewing variants, or
 both.
 
+Files may be plain or compressed (`.gz`, `.bgz`). A compressed BED file with a tabix index is read a
+region at a time; without one it is read whole. narrowPeak and broadPeak files open as BED. A file that
+names chromosomes `1` where the genome has `chr1`, or the other way round, still lines up.
+
+BED features with an `itemRgb` colour are drawn in it.
+
 ## Working with tracks
 
 - **Click** a feature for a popup with its fields. VCF/BCF, GFF/GTF and bigBed records are shown

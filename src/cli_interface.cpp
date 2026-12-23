@@ -48,13 +48,23 @@ bool str_is_number(const std::string &s) {
 }
 
 
+// WIDTHxHEIGHT (or one number for both), or exits with a message naming the option
+static Utils::Dims parsePositiveDims(std::string &s, const char* option) {
+    Utils::Dims d = {0, 0};
+    try {
+        d = Utils::parseDimensions(s);
+    } catch (...) {}
+    if (d.x <= 0 || d.y <= 0) {
+        std::cerr << "Error: " << option << " needs two numbers above zero such as 4x2, not '" << s << "'" << std::endl;
+        std::exit(1);
+    }
+    return d;
+}
+
 CLIOptions CLIInterface::parseArguments(int argc, char* argv[], Themes::IniOptions& iopts) {
     CLIOptions options;
 
-    bool success = iopts.readIni();
-    if (!success) {
-
-    }
+    iopts.readIni();
     options.useSession = false;
 
     static const std::vector<std::string> img_fmt = { "png", "pdf", "svg" };
@@ -189,7 +199,7 @@ CLIOptions CLIInterface::parseArguments(int argc, char* argv[], Themes::IniOptio
             .help("Base modifications are shown");
     program.add_argument("--low-mem")
             .default_value(false).implicit_value(true)
-            .help("Reduce memory usage by discarding quality values");
+            .help("Reduce memory usage: reads of regions over 100 kb are drawn without being kept");
     program.add_argument("--log2-cov")
             .default_value(false).implicit_value(true)
             .help("Scale coverage track to log2");
@@ -407,12 +417,12 @@ CLIOptions CLIInterface::parseArguments(int argc, char* argv[], Themes::IniOptio
 
     if (program.is_used("--dims")) {
         auto d = program.get<std::string>("--dims");
-        iopts.dimensions = Utils::parseDimensions(d);
+        iopts.dimensions = parsePositiveDims(d, "--dims");
     }
 
     if (program.is_used("-u")) {
         auto d = program.get<std::string>("-u");
-        iopts.number = Utils::parseDimensions(d);
+        iopts.number = parsePositiveDims(d, "-u");
     }
 
     if (program.is_used("--indel-length")) {
@@ -452,6 +462,10 @@ CLIOptions CLIInterface::parseArguments(int argc, char* argv[], Themes::IniOptio
     }
     if (program.is_used("--ylim")) {
         iopts.ylim = program.get<int>("--ylim");
+        if (iopts.ylim < 0) {
+            std::cerr << "Error: --ylim must be 0 or more" << std::endl;
+            std::exit(1);
+        }
     }
     if (program.is_used("--pad")) {
         iopts.pad = program.get<int>("--pad");
@@ -461,6 +475,12 @@ CLIOptions CLIInterface::parseArguments(int argc, char* argv[], Themes::IniOptio
     }
     if (program.is_used("--tlen-y")) {
         iopts.tlen_yscale = true;
+    }
+    if (program.is_used("--max-tlen")) {
+        iopts.max_tlen = std::max(1, program.get<int>("--max-tlen"));
+    }
+    if (program.is_used("--low-mem")) {
+        iopts.low_memory = std::min(iopts.low_memory, 100000);
     }
     if (program.is_used("--mods")) {
         iopts.parse_mods = true;
@@ -501,7 +521,9 @@ CLIOptions CLIInterface::parseArguments(int argc, char* argv[], Themes::IniOptio
 
     std::vector<std::string>& filters = options.filters;
     if (program.is_used("--filter")) {
-        filters = Utils::split(program.get("--filter"), ';');
+        for (const auto &given : program.get<std::vector<std::string>>("--filter")) {
+            for (const auto &f : Utils::split(given, ';')) filters.push_back(f);
+        }
     }
 
     std::vector<std::string>& extra_commands = options.extra_commands;

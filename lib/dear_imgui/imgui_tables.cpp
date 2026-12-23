@@ -974,7 +974,7 @@ void ImGui::TableUpdateLayout(ImGuiTable* table)
             {
                 if (column->InitStretchWeightOrWidth > 0.0f)
                     column->StretchWeight = column->InitStretchWeightOrWidth;
-                else if (table_sizing_policy == ImGuiTableFlags_SizingStretchProp)
+                else if (table_sizing_policy == ImGuiTableFlags_SizingStretchProp && stretch_sum_width_auto > 0.0f) // [GW] no widths are known on a table's first frame: 0/0 gave NaN weights
                     column->StretchWeight = (column->WidthAuto / stretch_sum_width_auto) * count_stretch;
                 else
                     column->StretchWeight = 1.0f;

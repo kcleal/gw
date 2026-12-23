@@ -12,8 +12,8 @@ description: Keyboard shortcuts in GW
 |----------|-----|
 | scroll left | `LEFT` |
 | scroll right | `RIGHT` |
-| scroll down | `PAGE_DOWN` or `CTRL` + `[` |
-| scroll up | `PAGE_UP` or `CTRL` + `]` |
+| scroll down | `PAGE_DOWN` or `CTRL` + `]` |
+| scroll up | `PAGE_UP` or `CTRL` + `[` |
 | scroll the page, when the alignment files need more height than the window | `SHIFT` + `PAGE_DOWN` / `PAGE_UP`, or `SHIFT` + mouse wheel |
 | zoom in / out, or scroll the reads under the pointer when `mouse_wheel = scroll` ([Settings]({{ site.baseurl }}/guide/settings.html)) | mouse wheel (`CTRL` + wheel always zooms) |
 | zoom in | `UP` |
@@ -32,6 +32,8 @@ description: Keyboard shortcuts in GW
 | redo | `COMMAND` / `CTRL` + `SHIFT` + `Z`, or `CTRL` + `Y` |
 | repeat last command | `CTRL` + `R` |
 | next / previous variant, or page of tiles | `COMMAND` / `CTRL` + `LEFT` / `RIGHT` |
+| back / forward through the places visited | `ALT` + `LEFT` / `RIGHT` |
+| next / previous feature of a track | `COMMAND` / `CTRL` + `F` / `B` |
 | label the variant in the alignment view | `1` - `9` |
 
 Hotkeys can be customised in Settings → Keymap.

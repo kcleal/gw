@@ -692,7 +692,7 @@ static void drawGenomeSelector(Manager::GwPlot* plot, bool& redraw) {
         const GenomeItem chosen = s.items[pick];
         selectGenome(plot, s, chosen, false, redraw);
     } else if (loadSession) {
-        execCommand(plot, "load session " + genomeSelectorSession, redraw);
+        execCommand(plot, "load session \"" + genomeSelectorSession + "\"", redraw);
         plot->processed = false;
         redraw = true;
     }

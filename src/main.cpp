@@ -30,7 +30,7 @@
 
 #define SK_GL
 #include "include/core/SkDocument.h"
-#include "include/docs/SkPDFDocument.h"
+#include "pdf_document.h"
 #include "include/core/SkPictureRecorder.h"
 #include "include/core/SkPicture.h"
 #ifndef __EMSCRIPTEN__
@@ -100,6 +100,15 @@ static int reportFailure(const std::exception& error) {
 }
 
 
+// Record names can hold characters that are not allowed in a file name, or be very long
+static std::string fileNameSafe(std::string s) {
+    for (char &c : s) {
+        if (c == '/' || c == '\\' || c == ':' || (unsigned char)c < 32) c = '_';
+    }
+    if (s.size() > 120) s.resize(120);
+    return s;
+}
+
 int main(int argc, char *argv[]) try {
     // Options needed by GW at runtime
     Themes::IniOptions iopts;
@@ -121,6 +130,7 @@ int main(int argc, char *argv[]) try {
                 std::exit(-1);
             }
             iopts.getOptionsFromSessionIni(iopts.seshIni);
+            iopts.threads = std::max(1, iopts.threads);
         } else {
             previousSession = iopts.session_file;
             iopts.session_file = "";
@@ -425,6 +435,7 @@ int main(int argc, char *argv[]) try {
             std::string img;
             if (program.is_used("--in-labels")) {
                 Utils::openLabels(program.get<std::string>("--in-labels"), img, plotter.inputLabels, labels, plotter.seenLabels);
+                plotter.labelFilesRead.push_back(program.get<std::string>("--in-labels"));
             }
             if (program.is_used("--out-labels")) {
                 plotter.setOutLabelFile(program.get<std::string>("--out-labels"));
@@ -434,6 +445,7 @@ int main(int argc, char *argv[]) try {
                 bool cacheStdin = (v == "-");
                 plotter.addVariantTrack(v, iopts.start_index, cacheStdin, false);
             }
+            if (program.is_used("--resume")) plotter.resumeLabelling();
             // Variant files open on their first variant in the alignment view; Tab shows the tiles
             if (!plotter.showVariantFileInAlignmentView()) {
                 plotter.mode = Manager::Show::TILED;
@@ -460,6 +472,7 @@ int main(int argc, char *argv[]) try {
 
             if (program.is_used("--in-labels")) {
                 Utils::openLabels(program.get<std::string>("--in-labels"), img, plotter.inputLabels, labels, plotter.seenLabels);
+                plotter.labelFilesRead.push_back(program.get<std::string>("--in-labels"));
             }
             if (program.is_used("--out-labels")) {
                 plotter.setOutLabelFile(program.get<std::string>("--out-labels"));
@@ -548,7 +561,7 @@ int main(int argc, char *argv[]) try {
                 }
 
                 if (format_str == ".pdf") {
-                    auto pdfDocument = SkPDF::MakeDocument(&buffer);
+                    auto pdfDocument = PdfExport::makeDocument(&buffer);
                     if (!pdfDocument) {
                         std::cerr << "Error: could not create PDF document\n";
                         std::exit(-1);
@@ -625,13 +638,14 @@ int main(int argc, char *argv[]) try {
                     }
                     std::cerr << "Plotting chromosomes\n";
 
+                    // Each thread draws whole chromosomes, so its own reading needs only the one
+                    const int nThreads = iopts.threads;
+                    iopts.threads = 1;
                     std::vector<Manager::GwPlot *> managers;
-                    managers.reserve(iopts.threads);
-                    for (int i = 0; i < iopts.threads; ++i) {
+                    auto addManager = [&]() {
                         auto *m = new Manager::GwPlot(options.genome, options.bamPaths, iopts, options.regions, options.tracks);
                         m->opts.theme.setAlphas();
                         m->setImageSize(iopts.dimensions.x, iopts.dimensions.y);
-                        m->opts.threads = 1;
                         m->gap = 0;
                         m->drawLocation = false;
                         m->regions.resize(1);
@@ -643,10 +657,14 @@ int main(int argc, char *argv[]) try {
                             m->addIdeogram(program.get("--ideogram"));
                         }
                         managers.push_back(m);
+                    };
+                    addManager();
+                    if (!managers[0]->fai) {
+                        std::cerr << "Error: chromosome plots need a reference genome\n";
+                        return -1;
                     }
 
-                    std::vector<std::vector<Utils::Region> > jobs(iopts.threads);
-                    int part = 0;
+                    std::vector<Utils::Region> chroms;
                     int min_chrom_size = program.get<int>("--min-chrom-size");
                     for (int i = 0; i < faidx_nseq(managers[0]->fai); ++i) {
                         const char *chrom = faidx_iseq(managers[0]->fai, i);
@@ -658,11 +676,17 @@ int main(int argc, char *argv[]) try {
                         N.chrom = chrom;
                         N.start = 1;
                         N.end = seq_len;
-                        jobs[part].push_back(N);
-                        part = (part == (int) jobs.size() - 1) ? 0 : part + 1;
+                        chroms.push_back(N);
                     }
+                    if (chroms.empty()) {
+                        std::cerr << "Error: no chromosome is " << min_chrom_size << " bp or longer, see --min-chrom-size\n";
+                        return -1;
+                    }
+                    std::vector<std::vector<Utils::Region> > jobs((size_t)std::min(nThreads, (int)chroms.size()));
+                    for (size_t i = 0; i < chroms.size(); ++i) jobs[i % jobs.size()].push_back(chroms[i]);
+                    while (managers.size() < jobs.size()) addManager();
 
-                    int ts = std::min(iopts.threads, (int) jobs.size());
+                    int ts = (int) jobs.size();
                     BS::thread_pool pool(ts);
                     int block = 0;
                     pool.parallelize_loop(0, jobs.size(),
@@ -676,7 +700,7 @@ int main(int argc, char *argv[]) try {
                                               std::vector<Utils::Region> &all_regions = jobs[this_block];
 
                                               for (auto &rgn: all_regions) {
-                                                  plt->collections.clear();
+                                                  plt->clearCollections();
                                                   plt->regions[0].refSeq = nullptr;
                                                   plt->regions[0].chrom = rgn.chrom;
                                                   plt->regions[0].start = rgn.start;
@@ -719,9 +743,14 @@ int main(int argc, char *argv[]) try {
 
             std::string &v = variant_paths[0];
 
-            if (Utils::endsWith(v, "vcf") || Utils::endsWith(v, "vcf.gz") || Utils::endsWith(v, "bcf")) {
-
-                if (program.is_used("--fmt") && program.get<std::string>("--fmt") == "pdf") {
+            const bool isVcf = Utils::endsWith(v, ".vcf") || Utils::endsWith(v, ".vcf.gz") || Utils::endsWith(v, ".vcf.bgz") || Utils::endsWith(v, ".bcf");
+            const bool isBed = Utils::endsWith(v, ".bed") || Utils::endsWith(v, ".bed.gz");
+            if (!isVcf && !isBed) {
+                std::cerr << "Error: images can be made from .vcf, .vcf.gz, .bcf, .bed and .bed.gz files, not " << v << "\n";
+                return -1;
+            }
+            {
+                if (program.is_used("--fmt") && program.get<std::string>("--fmt") != "png") {
                     std::cerr << "Error: only --fmt png is supported with -v\n";
                     return -1;
                 }
@@ -741,27 +770,9 @@ int main(int argc, char *argv[]) try {
                     std::filesystem::path full_path = dir / file;
                     std::string outname = full_path.string();
                     fLabels.open(full_path);
-                    fLabels << "#chrom\tpos\tvariant_ID\tlabel\tvar_type\tlabelled_date\tvariant_filename\n";
+                    fLabels << Utils::LABEL_FILE_HEADER;
                 } else {
                     writeLabel = false;
-                }
-
-                vcf.open(v);
-                std::vector<Manager::GwPlot *> managers;
-                managers.reserve(iopts.threads);
-                for (int i = 0; i < iopts.threads; ++i) {
-                    auto *m = new Manager::GwPlot(options.genome, options.bamPaths, iopts, options.regions, options.tracks);
-                    m->opts.theme.setAlphas();
-                    m->setImageSize(iopts.dimensions.x, iopts.dimensions.y);
-                    m->makeRasterSurface();
-                    m->opts.threads = 1;
-                    for (auto &s: options.filters) {
-                        m->addFilter(s);
-                    }
-                    if (program.is_used("--ideogram")) {
-                        m->addIdeogram(program.get("--ideogram"));
-                    }
-                    managers.push_back(m);
                 }
 
                 std::vector<Manager::VariantJob> jobs;
@@ -770,7 +781,7 @@ int main(int argc, char *argv[]) try {
 
                 std::string fileName;
                 std::string empty_comment;
-                std::filesystem::path fsp(vcf.path);
+                std::filesystem::path fsp(v);
 #if defined(_WIN32) || defined(_WIN64)
                 std::wstring ws = fsp.filename().wstring();  // keep the path temporary's buffer alive
                 std::string p(ws.begin(), ws.end());
@@ -778,7 +789,25 @@ int main(int argc, char *argv[]) try {
 #else
                 fileName = fsp.filename();
 #endif
-                while (true) {
+                if (isBed) {
+                    HGW::GwTrack bed;
+                    bed.open(v, false);
+                    bed.fetch(nullptr);  // the whole file
+                    while (true) {
+                        bed.next();
+                        if (bed.done) break;
+                        Manager::VariantJob job;
+                        job.chrom = job.chrom2 = bed.chrom;
+                        job.start = bed.start;
+                        job.stop = bed.stop;
+                        job.varType = "BED";
+                        job.rid = bed.rid;
+                        jobs.push_back(job);
+                    }
+                } else {
+                    vcf.open(v);
+                }
+                while (!isBed) {
                     vcf.next();
                     if (vcf.done) {
                         break;
@@ -793,12 +822,34 @@ int main(int argc, char *argv[]) try {
                     jobs.push_back(job);
                     if (writeLabel) {
                         Utils::Label l = Utils::makeLabel(vcf.chrom, vcf.start, vcf.label, empty_labels, vcf.rid, vcf.vartype, "", false, false, empty_comment);
+                        l.alleles = vcf.alleles;
                         Utils::labelToFile(fLabels, l, dateStr, fileName);
                     }
                 }
                 // shuffling might help distribute high cov regions between jobs
                 // std::shuffle(std::begin(jobs), std::end(jobs), std::random_device());
+                if (jobs.empty()) {
+                    std::cerr << "Warning: no records in " << v << "\n";
+                    return 0;
+                }
+                // Each thread draws whole images, so its own reading needs only the one
                 int ts = std::min(iopts.threads, (int)jobs.size());
+                iopts.threads = 1;
+                std::vector<Manager::GwPlot *> managers;
+                managers.reserve(ts);
+                for (int i = 0; i < ts; ++i) {
+                    auto *m = new Manager::GwPlot(options.genome, options.bamPaths, iopts, options.regions, options.tracks);
+                    m->opts.theme.setAlphas();
+                    m->setImageSize(iopts.dimensions.x, iopts.dimensions.y);
+                    m->makeRasterSurface();
+                    for (auto &s: options.filters) {
+                        m->addFilter(s);
+                    }
+                    if (program.is_used("--ideogram")) {
+                        m->addIdeogram(program.get("--ideogram"));
+                    }
+                    managers.push_back(m);
+                }
                 BS::thread_pool pool(ts);
                 int block = 0;
                 pool.parallelize_loop(0, jobs.size(),
@@ -833,7 +884,7 @@ int main(int argc, char *argv[]) try {
                                                     plt->runDraw();
                                                 }
                                                 sk_sp<SkImage> img(plt->rasterSurface->makeImageSnapshot());
-                                                std::filesystem::path fname = job.varType + "~" + job.chrom + "~" + std::to_string(job.start) + "~" + job.chrom2 + "~" + std::to_string(job.stop) + "~" + job.rid + ".png";
+                                                std::filesystem::path fname = job.varType + "~" + job.chrom + "~" + std::to_string(job.start) + "~" + job.chrom2 + "~" + std::to_string(job.stop) + "~" + fileNameSafe(job.rid) + ".png";
                                                 std::filesystem::path full_path = options.outdir / fname;
                                                 Manager::imageToPng(img, full_path);
                                           }

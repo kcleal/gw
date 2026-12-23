@@ -214,8 +214,9 @@ shown are left out. Labels loaded from an earlier label file are always kept, in
 variants not reached in this session.
 
 A label file is set by saving once from this menu, or at launch with `--out-labels`. Once set, GW
-also saves to it automatically every minute. Labels are matched to variants by variant file name and ID, so load a
-label file alongside the variant file it was made from.
+also saves to it automatically every minute. Labels are matched to variants by variant file name, position, ID and
+alleles, so load a label file alongside the variant file it was made from. `--resume` starts at the last
+variant you labelled.
 
 The same actions are available from the command bar: `save labels.tsv` and
 `load labels labels.tsv`.
@@ -278,9 +279,24 @@ only the comment mark.
 The columns button (three bars) in the **Variant List** header chooses which optional columns are
 shown:
 
+- **Type** — the variant type, such as `DEL` or `SNP`
 - **Label** — the variant's label (the VCF `filter` column unless `--parse-label` is used). Untick
   it to hide the labels, for example to review variants without seeing the existing calls
 - **Comment** — the comment text. Click a cell to add or edit the comment
+
+### Sorting the variant list
+
+Click a column header to sort by it: once for ascending, again for descending, and a third time for
+the order of the file.
+
+### Labelling many variants at once
+
+The tag button in the **Variant List** header gives one label to every variant listed. Filter the
+list first to choose which. To pick rows by hand, hold `SHIFT` and click for a range, or `CTRL` /
+`COMMAND` and click to add or remove one.
+
+Variants you have already labelled keep their labels unless you untick **Keep labels already given**.
+**Undo the last** puts back the labels as they were.
 
 ### Filtering the variant list
 

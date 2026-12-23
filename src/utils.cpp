@@ -128,6 +128,12 @@ namespace Utils {
             return false;
     }
 
+    bool sameChrom(const std::string &a, const std::string &b) {
+        if (a == b) return true;
+        const std::string &longer = a.size() > b.size() ? a : b, &shorter = a.size() > b.size() ? b : a;
+        return longer.size() == shorter.size() + 3 && longer.compare(0, 3, "chr") == 0 && longer.compare(3, std::string::npos, shorter) == 0;
+    }
+
     bool startsWith(const std::string &mainStr, const std::string &toMatch) {
         if (mainStr.size() >= toMatch.size() && mainStr.find(toMatch) == 0)
             return true;
@@ -189,21 +195,21 @@ namespace Utils {
     }
 
     int atoi_wo_comma(std::string s) {
-        int n = 0;
+        long long n = 0;
         for (char &c : s) {
             if (c != ',') {
-                n = 10 * n + (c - '0');
+                n = std::min(10 * n + (c - '0'), 2000000000LL);  // past any chromosome, and still an int
             }
         }
-        return n;
+        return (int)n;
     }
 
     EXPORT Region parseRegion(std::string &s) {
         Region reg;
-        std::regex pattern1("(.*)[: \t-]([0-9][0-9,]*)[: \t-]([0-9][0-9,]*)");  // chr1:1-20000
-        std::regex pattern2("(.*),([0-9]+),([0-9]+)");                          // chr1,1,20000
-        std::regex pattern3("(.*)[: \t]([0-9][0-9,]*)");                        // chr1:10000
-        std::regex pattern4("(.*)[, \t]([0-9][0-9,]*)");                        // chr1,10000
+        static const std::regex pattern1("(.*)[: \t-]([0-9][0-9,]*)[: \t-]([0-9][0-9,]*)");  // chr1:1-20000
+        static const std::regex pattern2("(.*),([0-9]+),([0-9]+)");                          // chr1,1,20000
+        static const std::regex pattern3("(.*)[: \t]([0-9][0-9,]*)");                        // chr1:10000
+        static const std::regex pattern4("(.*)[, \t]([0-9][0-9,]*)");                        // chr1,10000
         // chr1:1000-2000:1500:1501, as written by Region::toString when the region has a marker
         // (e.g. the variant open in a saved session). Without this the greedy chrom group below
         // would read "chr1:1000-2000" as the chromosome name.
@@ -541,7 +547,10 @@ namespace Utils {
         return l;
     }
 
+    unsigned long labelEdits = 0;
+
     void Label::next() {
+        ++labelEdits;
         savedDate = "";
         if (i == (int)labels.size() - 1) {
             i = 0;
@@ -566,22 +575,106 @@ namespace Utils {
         return str;
     }
 
+    const std::string & Label::current() const {
+        return const_cast<Label*>(this)->current();
+    }
+
+    std::string alleleKey(const std::string &ref, const std::string &alt) {
+        std::string k = ref + ">" + alt;
+        if (k.size() <= 60) return k;
+        uint64_t h = 14695981039346656037ull;  // FNV-1a
+        for (unsigned char c : k) h = (h ^ c) * 1099511628211ull;
+        char buf[24];
+        std::snprintf(buf, sizeof(buf), "#%016llx", (unsigned long long)h);
+        return buf;
+    }
+
+    std::string LabelMap::key(const std::string &chrom, long pos, const std::string &id, const std::string &alleles) {
+        return chrom + '\t' + std::to_string(pos) + '\t' + id + '\t' + alleles;
+    }
+
+    void LabelMap::put(const Label &l) {
+        const std::string k = key(l);
+        items[k] = l;
+        if (l.alleles.empty() && !l.variantId.empty() && l.variantId != ".") {
+            auto res = oldIds.try_emplace(l.chrom + '\t' + l.variantId, k);
+            if (!res.second && res.first->second != k) res.first->second.clear();
+        }
+    }
+
+    Label* LabelMap::find(const std::string &chrom, long pos, const std::string &id, const std::string &alleles) {
+        auto it = items.find(key(chrom, pos, id, alleles));
+        if (it == items.end() && !alleles.empty()) it = items.find(key(chrom, pos, id, ""));
+        if (it != items.end()) return &it->second;
+        auto old = oldIds.find(chrom + '\t' + id);
+        if (old == oldIds.end() || old->second.empty()) return nullptr;
+        it = items.find(old->second);
+        if (it == items.end()) return nullptr;
+        // File it under the record's own position from now on
+        Label l = it->second;
+        items.erase(it);
+        oldIds.erase(old);
+        l.pos = (int)pos;
+        l.alleles = alleles;
+        const std::string k = key(l);
+        items[k] = l;
+        return &items[k];
+    }
+
+    bool samePath(const std::string &a, const std::string &b) {
+        std::error_code ec;
+        const bool same = std::filesystem::equivalent(a, b, ec);
+        return !ec && same;
+    }
+
+    bool writeFileAtomic(const std::string &path, const std::string &content) {
+        std::error_code ec;
+        std::filesystem::path target(path);
+        if (std::filesystem::is_symlink(target, ec)) {  // keep the link, replace what it points at
+            auto real = std::filesystem::canonical(target, ec);
+            if (!ec) target = real;
+        }
+        const std::filesystem::path tmp = target.string() + ".gw_tmp";
+        const bool exists = std::filesystem::exists(target, ec);
+        {
+            std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+            if (f) {
+                f << content;
+                f.close();
+                if (!f.fail()) {
+                    if (exists) std::filesystem::permissions(tmp, std::filesystem::status(target, ec).permissions(), ec);
+                    std::filesystem::rename(tmp, target, ec);
+                    if (!ec) return true;
+                }
+                std::filesystem::remove(tmp, ec);
+                if (f.fail()) return false;  // e.g. the disk is full: leave the old file alone
+            }
+        }
+        // The folder does not take new files, but the file itself may still be writable
+        std::ofstream f(target, std::ios::binary | std::ios::trunc);
+        if (!f) return false;
+        f << content;
+        f.close();
+        return !f.fail();
+    }
+
+    const char* const LABEL_FILE_HEADER = "#chrom\tpos\tvariant_ID\tlabel\tvar_type\tlabelled_date\tvariant_filename\tcomment\talleles\n";
+
     void labelToFile(std::ofstream &f, Utils::Label &l, std::string &dateStr, std::string &variantFileName) {
-        f << l.chrom << "\t" << l.pos << "\t" << l.variantId << "\t" << l.current() << "\t" << l.vartype << "\t" <<
-        (((l.contains_parsed_label && l.i == l.ori_i) || (!l.contains_parsed_label && l.i > 0)) ? l.savedDate : dateStr) <<
-        "\t" << variantFileName << "\t" << l.comment <<
-        '\n';  // no per-line flush; the stream is flushed when closed
+        saveLabels(l, f, dateStr, variantFileName);
     }
 
-    void saveLabels(Utils::Label &l, std::ofstream &fileOut, std::string &dateStr, std::string &variantFileName) {
+    void saveLabels(Utils::Label &l, std::ostream &fileOut, std::string &dateStr, std::string &variantFileName) {
+        const bool unchanged = (l.contains_parsed_label && l.i == l.ori_i) || (!l.contains_parsed_label && l.i > 0);
+        // The date of labelling, not of each later save
+        if (!unchanged && l.savedDate.empty()) l.savedDate = dateStr;
         fileOut << l.chrom << "\t" << l.pos << "\t" << l.variantId << "\t" << l.current() << "\t" << l.vartype << "\t" <<
-        (((l.contains_parsed_label && l.i == l.ori_i) || (!l.contains_parsed_label && l.i > 0)) ? l.savedDate : dateStr) <<
-        "\t" << variantFileName << "\t" << l.comment <<
+        l.savedDate << "\t" << variantFileName << "\t" << l.comment << "\t" << (l.alleles.empty() ? "." : l.alleles) <<
         '\n';  // no per-line flush; the stream is flushed when closed
     }
 
-    void openLabels(std::string path, std::string &image_glob_path,
-                    ankerl::unordered_dense::map< std::string, ankerl::unordered_dense::map< std::string, Utils::Label>> &label_dict,
+    int openLabels(std::string path, std::string &image_glob_path,
+                    LabelFiles &label_dict,
                     std::vector<std::string> &inputLabels,
                     ankerl::unordered_dense::map< std::string, ankerl::unordered_dense::set<std::string>> &seenLabels
                     ) {
@@ -589,42 +682,35 @@ namespace Utils {
         std::string s;
         std::string savedDate, variantFilename;
         f.open(path);
-        int idx = 0;
-        while (std::getline(f, s)) {
-            if (idx > 0) {
-                std::unique_ptr<std::vector<std::string>> v = split_keep_empty(s, '\t');
-                if (v->size() < 5) {
-                    continue;
-                }
-                bool clicked = (v->size() > 5 && !v->at(5).empty());
-                int pos = std::stoi(v->at(1));
-                if (v->size() == 5) {
-                    savedDate = "";
-                } else {
-                    savedDate = v->at(5);
-                }
-
-                if (image_glob_path.empty()) {
-                    variantFilename = (v->size() > 6) ? v->at(6) : "";
-                } else {
-                    variantFilename = image_glob_path;
-                }
-                if (!seenLabels[variantFilename].contains(v->at(3))) {
-                    seenLabels[variantFilename].insert(v->at(3));
-                }
-                std::string comment;
-                if (v->size() >= 8) {
-                    comment = v->at(7);
-                }
-                Label l = makeLabel(v->at(0), pos, v->at(3), inputLabels, v->at(2), v->at(4), savedDate, clicked, false, comment);
-                l.visited = true;  // it was saved by an earlier session, so keep it
-
-                std::string key;
-                key = v->at(2);
-                label_dict[variantFilename][key] = l;
+        int read = 0;
+        for (int line = 0; std::getline(f, s); ++line) {
+            if (!s.empty() && s.back() == '\r') s.pop_back();
+            if (line == 0 && (s.empty() || s[0] == '#' || startsWith(s, "chrom"))) continue;
+            std::unique_ptr<std::vector<std::string>> v = split_keep_empty(s, '\t');
+            if (v->size() < 5) continue;
+            char *end = nullptr;
+            const int pos = (int)std::strtol(v->at(1).c_str(), &end, 10);
+            if (v->at(1).empty() || *end != '\0') {
+                std::cerr << "Warning: line " << line + 1 << " of " << path << " has no position, skipped\n";
+                continue;
             }
-            idx += 1;
+            const bool clicked = (v->size() > 5 && !v->at(5).empty());
+            savedDate = v->size() == 5 ? "" : v->at(5);
+            const std::string source = (v->size() > 6) ? v->at(6) : "";
+            variantFilename = image_glob_path.empty() ? source : image_glob_path;
+            seenLabels[variantFilename].insert(v->at(3));
+            std::string comment;
+            if (v->size() >= 8) {
+                comment = v->at(7);
+            }
+            Label l = makeLabel(v->at(0), pos, v->at(3), inputLabels, v->at(2), v->at(4), savedDate, clicked, false, comment);
+            l.visited = true;  // it was saved by an earlier session, so keep it
+            l.sourceFile = source;
+            if (v->size() >= 9 && v->at(8) != ".") l.alleles = v->at(8);
+            label_dict[variantFilename].put(l);
+            read += 1;
         }
+        return read;
     }
 
     std::string removeZeros(float value) {  // https://stackoverflow.com/questions/57882748/remove-trailing-zero-in-c

@@ -155,7 +155,7 @@ void drawImGuiTrackManager(Manager::GwPlot* plot, bool* p_open, bool& redraw) {
     std::string pending;  // run after the widgets so indexes stay valid this frame
     static std::string confirmName;  // file or track awaiting close confirmation
     static int confirmIdx = -1;
-    static bool confirmBam = false;
+    static bool confirmBam = false, confirmVar = false;
     const float drawingArea = (float)plot->fb_height - plot->refSpace - plot->sliderSpace;
     auto fractionOf = [&](const HGW::GwTrack& trk) -> float {
         if (trk.height_fraction > 0.0) return (float)trk.height_fraction;
@@ -217,7 +217,7 @@ void drawImGuiTrackManager(Manager::GwPlot* plot, bool* p_open, bool& redraw) {
             if (trackManagerButton("x", "Close file")) {
                 confirmName = plot->bamLabel(i);
                 confirmIdx = i;
-                confirmBam = true;
+                confirmBam = true; confirmVar = false;
             }
             if (!plot->remoteCommand) {
                 ImGui::SameLine();
@@ -252,7 +252,7 @@ void drawImGuiTrackManager(Manager::GwPlot* plot, bool* p_open, bool& redraw) {
                 if (trackManagerButton("x", "Close track")) {
                     confirmName = plot->remoteTracks[i].name;
                     confirmIdx = i;
-                    confirmBam = false;
+                    confirmBam = false; confirmVar = false;
                 }
                 ImGui::SameLine();
                 const bool hidden = plot->remoteTracks[i].height <= 0;
@@ -316,7 +316,7 @@ void drawImGuiTrackManager(Manager::GwPlot* plot, bool* p_open, bool& redraw) {
                 if (trackManagerButton("x", "Close track")) {
                     confirmName = trackManagerLabel(trk);
                     confirmIdx = i;
-                    confirmBam = false;
+                    confirmBam = false; confirmVar = false;
                 }
                 ImGui::SameLine();
                 if (trackManagerEye(trk.hidden)) pending = (trk.hidden ? "unhide track" : "hide track") + std::to_string(i);
@@ -341,7 +341,12 @@ void drawImGuiTrackManager(Manager::GwPlot* plot, bool* p_open, bool& redraw) {
             }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", vt.path.c_str());
             ImGui::SameLine();
-            if (trackManagerButton("x", "Close variant file")) pending = "rm var" + std::to_string(i);
+            if (trackManagerButton("x", "Close variant file")) {
+                confirmName = name;
+                confirmIdx = i;
+                confirmBam = false;
+                confirmVar = true;
+            }
             ImGui::PopID();
         }
         ImGui::PopID();
@@ -355,9 +360,9 @@ void drawImGuiTrackManager(Manager::GwPlot* plot, bool* p_open, bool& redraw) {
     drawTrackBrowserGroups(plot, pending, redraw);
     ImGui::EndChild();
 
-    if (confirmItemClose(confirmBam ? "Close file?" : "Close track?", confirmBam ? "the file" : "the track",
-                         confirmName, redraw)) {
-        if (confirmIdx >= 0) pending = (confirmBam ? "rm bam" : "rm track") + std::to_string(confirmIdx);
+    if (confirmItemClose(confirmBam || confirmVar ? "Close file?" : "Close track?",
+                         confirmVar ? "the variant file" : confirmBam ? "the file" : "the track", confirmName, redraw)) {
+        if (confirmIdx >= 0) pending = (confirmVar ? "rm var" : confirmBam ? "rm bam" : "rm track") + std::to_string(confirmIdx);
         confirmIdx = -1;
     }
 

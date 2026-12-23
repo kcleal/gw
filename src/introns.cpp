@@ -12,12 +12,7 @@
 
 namespace Intron {
 
-    // A single raw N-gap observed in one read.
-    struct RawIntron {
-        int32_t donor;     // first intronic ref base (0-based)
-        int32_t acceptor;  // first exonic ref base after the intron
-        int8_t  strand;    // 1 fwd, 2 rev, 0 unknown
-    };
+    using Segs::RawIntron;
 
     // Strand-aware key for canonical-intron aggregation after clustering.
     struct ClusterKey {
@@ -136,49 +131,50 @@ namespace Intron {
         return bam_is_rev(b) ? 2 : 1;
     }
 
+    void addReadIntrons(const Segs::Align& a, int start, int end, std::vector<RawIntron>& out)
+    {
+        const bam1_t* b = a.delegate;
+        if (!b || a.y == -2) return;  // hidden by a filter
+        const uint32_t* cig = bam_get_cigar(b);
+        const int nCig = b->core.n_cigar;
+        int refPos = b->core.pos;
+        int junctionIdx = 0;  // N-op counter, kept aligned with the jM array
+
+        for (int i = 0; i < nCig; ++i) {
+            const int op  = bam_cigar_op(cig[i]);
+            const int len = (int)bam_cigar_oplen(cig[i]);
+            if (op == BAM_CREF_SKIP) {
+                if (refPos < end && refPos + len > start) {
+                    out.push_back({refPos, refPos + len, spliceStrandForJunction(b, junctionIdx)});
+                }
+                // Advance for every N-op, even off-screen ones, so junctionIdx
+                // stays aligned with STAR's per-junction jM array ordering.
+                ++junctionIdx;
+            }
+            if (bam_cigar_type(op) & 2) {
+                refPos += len;
+            }
+        }
+    }
+
     void extractCanonicalIntrons(const Segs::ReadCollection& rc,
                                  int eps,
                                  int minReads,
                                  std::vector<Utils::TrackBlock>& out)
     {
         out.clear();
-        if (rc.region == nullptr || rc.readQueue.empty()) {
+        if (rc.region == nullptr) {
             return;
         }
-        const int rgnStart = rc.region->start;
-        const int rgnEnd   = rc.region->end;
         const std::string& chrom = rc.region->chrom;
 
         // Stage 1: collect every raw intron that overlaps the visible region.
-        std::vector<RawIntron> raw;
-        raw.reserve(256);
-        for (const auto& a : rc.readQueue) {
-            const bam1_t* b = a.delegate;
-            if (!b) continue;
-            const uint32_t* cig = bam_get_cigar(b);
-            const int nCig = b->core.n_cigar;
-            int refPos = b->core.pos;
-            int junctionIdx = 0;  // N-op counter, kept aligned with the jM array
-
-            for (int i = 0; i < nCig; ++i) {
-                const int op  = bam_cigar_op(cig[i]);
-                const int len = (int)bam_cigar_oplen(cig[i]);
-                if (op == BAM_CREF_SKIP) {
-                    int32_t donor    = (int32_t)refPos;
-                    int32_t acceptor = (int32_t)(refPos + len);
-                    if (donor < rgnEnd && acceptor > rgnStart) {
-                        int8_t strand = spliceStrandForJunction(b, junctionIdx);
-                        raw.push_back({donor, acceptor, strand});
-                    }
-                    // Advance for every N-op, even off-screen ones, so junctionIdx
-                    // stays aligned with STAR's per-junction jM array ordering.
-                    ++junctionIdx;
-                }
-                if (bam_cigar_type(op) & 2) {
-                    refPos += len;
-                }
-            }
+        std::vector<RawIntron> held;
+        if (!rc.keepIntrons) {
+            held.reserve(256);
+            for (const auto& a : rc.readQueue) addReadIntrons(a, rc.region->start, rc.region->end, held);
         }
+        const std::vector<RawIntron>& raw = rc.keepIntrons ? rc.introns : held;
         if (raw.empty()) return;
 
         // Stage 2: 1D DBSCAN per strand on donor and acceptor positions independently.

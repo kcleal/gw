@@ -56,6 +56,13 @@ add chr1:1-20000
 Toggle alignments. Alignment drawing is turned on or off.
 <br>
 
+- ## back, forward
+
+Go back or forward through the places you have visited, as in a web browser. Panning and zooming
+are part of the visit to a place, so `back` returns to where you left the view.
+`ALT` + `LEFT` / `RIGHT` do the same.
+<br>
+
 - ## bam-fit
 
 Choose how an alignment pane shows more reads than fit its height. `scroll` (the default) keeps
@@ -441,6 +448,7 @@ Navigate to a locus or track feature.
 This moves the current region to a new view point, or adds a new view point if one is not already open.
 You can also specify a feature name from one of the loaded tracks.
 Searching for track features works mainly for non-indexed files that are loaded into memory during startup.
+Chromosome names work with or without `chr`, whichever the genome uses.
 
     goto chr1
     goto hTERT
@@ -630,6 +638,19 @@ Toggle mismatches. Mismatches with the reference genome are turned on or off.
 Toggle base modifications (MM/ML tags), or set them with `mods on` / `mods off`.
 <br>
 
+- ## motif
+
+Find a sequence in the reference genome. Matches on either strand are drawn as a track, in regions
+of up to 5 Mb. If none is in view, GW moves to the next one. IUPAC codes stand for several bases:
+`W` is A or T, `N` is any base.
+
+    motif GAATTC
+    motif CCWGG
+    motif next      # or motif prev
+    motif off       # remove the motif tracks
+
+<br>
+
 - ## move-bam
 
 Reorder the alignment files. The bam at from-index is moved to to-index;
@@ -654,6 +675,21 @@ name left empty restores the file name.
 
     name bam1 Father (NA12891)
     name track0 Genes
+<br>
+
+- ## next-feature, prev-feature
+
+Go to the next or previous feature of a track. The feature is centred in the selected region, which
+keeps its size unless the feature is longer. The transcripts of a gene count as one feature. After
+the last feature of a chromosome comes the first of the next chromosome.
+
+The first track shown is used unless you give an index or a name. `CTRL` + `F` and `CTRL` + `B` do the
+same (`COMMAND` on a Mac).
+
+    next-feature
+    next-feature 1       # the second track
+    prev-feature genes
+
 <br>
 
 - ## online

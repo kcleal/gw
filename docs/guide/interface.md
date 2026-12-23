@@ -38,6 +38,8 @@ and press `Enter` to follow the data again.
 - **Drag** left or right to pan; **scroll** to zoom at the pointer
 - **Drag on the scale bar** (5) to zoom to the selected interval
 - Type a locus (`chr1:1-20000`) or a feature name in the region box (3)
+- **Main menu → Go** goes back and forward through the places visited, steps between the features of
+  a track, and finds a sequence in the reference
 - Arrow keys pan and zoom — see [Hotkeys]({{ site.baseurl }}/guide/hotkeys.html)
 
 Add regions with the `+` button (4) to view several loci side-by-side. Several alignment files
@@ -71,6 +73,8 @@ The button at the top-left (1).
 | Item | Purpose |
 |------|---------|
 | **Open file** | **Local file** opens a file browser; **Online file** opens a file from a web address |
+| **Go to recent** | Loci and features typed before |
+| **Go** | Back, forward, next and previous feature, and sequence search |
 | **Close file** | Choose loaded files to close |
 | **Undo**, **Redo** | [Undo]({{ site.baseurl }}/guide/commands.html#undo) the last change, or put it back |
 | **Tracks** | The [Tracks window](#tracks-panel): the genome, the open files and tracks, and annotation tracks to add |

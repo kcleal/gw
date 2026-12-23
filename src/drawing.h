@@ -117,7 +117,11 @@ namespace Drawing {
 
     void drawCollection(const Themes::IniOptions &opts, Segs::ReadCollection &cl,
                   SkCanvas *const canvas, const Themes::Fonts &fonts,
-                  std::vector<std::string> &bam_paths, const drawContext& ctx);
+                  std::vector<std::string> &bam_paths, const drawContext& ctx, bool drawName = true);
+
+    // The file's name over its reads. Streamed views draw it once, after their last batch
+    void drawCollectionName(const Themes::IniOptions &opts, Segs::ReadCollection &cl, SkCanvas *const canvas,
+                            const Themes::Fonts &fonts, std::vector<std::string> &bam_paths, const drawContext& ctx);
 
     void drawRef(const Themes::IniOptions &opts,
                  std::vector<Utils::Region> &regions,

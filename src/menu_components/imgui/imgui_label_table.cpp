@@ -9,6 +9,7 @@
 #include <cstring>
 #include <functional>
 #include <filesystem>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -130,12 +131,13 @@ static std::vector<RowData> parseVariantDetailRows(HGW::GwVariantTrack& vt, Util
             sampleNames = vt.vcf.sample_names;
         } else if (isVcf) {
             vt.vcf.variantString.clear();  // a failed lookup must not leave the last variant's line
-            vt.vcf.printTargetRecord(lbl.variantId, lbl.chrom, lbl.pos);
+            vt.vcf.printTargetRecord(lbl);
             variantString = vt.vcf.variantString;
             vt.vcf.get_samples();
             sampleNames = vt.vcf.sample_names;
         } else {
-            vt.variantTrack.printTargetRecord(lbl.variantId, lbl.chrom, lbl.pos);
+            vt.variantTrack.variantString.clear();
+            vt.variantTrack.printTargetRecord(lbl);
             variantString = vt.variantTrack.variantString;
         }
         if (variantString.empty()) {
@@ -557,7 +559,7 @@ static size_t updateExprFilter(ExprFilterState& st, HGW::GwVariantTrack& vt, std
     for (int i : unknown) {
         if (st.queued[(size_t)i]) continue;
         st.queued[(size_t)i] = 1;
-        st.wanted[labels[(size_t)i].chrom + '\t' + labels[(size_t)i].variantId].push_back(i);
+        st.wanted[labels[(size_t)i].chrom + '\t' + std::to_string(labels[(size_t)i].pos) + '\t' + labels[(size_t)i].variantId].push_back(i);
         ++st.remaining;
     }
     kstring_t ks{0, 0, nullptr};
@@ -566,13 +568,15 @@ static size_t updateExprFilter(ExprFilterState& st, HGW::GwVariantTrack& vt, std
     while (st.remaining > 0) {
         if (bcf_read(st.fp, st.hdr, st.rec) != 0) { eof = true; break; }
         bcf_unpack(st.rec, BCF_UN_STR);
-        auto it = st.wanted.find(std::string(bcf_seqname_safe(st.hdr, st.rec)) + '\t' + st.rec->d.id);
+        auto it = st.wanted.find(std::string(bcf_seqname_safe(st.hdr, st.rec)) + '\t' + std::to_string(st.rec->pos) + '\t' + st.rec->d.id);
         if (it != st.wanted.end()) {
-            const long long pos = st.rec->pos;
+            std::string alts;
+            for (int a = 1; a < st.rec->n_allele; ++a) alts += (a > 1 ? "," : "") + std::string(st.rec->d.allele[a]);
+            const std::string alleles = Utils::alleleKey(st.rec->n_allele ? st.rec->d.allele[0] : "", alts);
             auto& idx = it->second;
             for (size_t k = 0; k < idx.size(); ++k) {
-                // As the indexed lookup does: the same ID within 10 bp
-                if (std::llabs((long long)labels[(size_t)idx[k]].pos - pos) > 10 || st.known[(size_t)idx[k]]) continue;
+                const Utils::Label& l = labels[(size_t)idx[k]];
+                if ((!l.alleles.empty() && l.alleles != alleles) || st.known[(size_t)idx[k]]) continue;
                 ks.l = 0;
                 vcf_format1(st.hdr, st.rec, &ks);
                 std::string line(ks.s, ks.l);
@@ -880,6 +884,27 @@ static void drawVariantFileInfoWindow(Manager::GwPlot* plot, HGW::GwVariantTrack
         ImGui::EndTable();
     };
 
+    // Counted when the labels change or more of the file is read, not on every frame
+    static std::vector<std::pair<std::string, int>> types, labelCounts;
+    static int changed = 0, commented = 0;
+    static std::string countedPath;
+    static size_t countedSize = 0;
+    static unsigned long countedEdits = 0;
+    if (countedPath != vt.path || countedSize != vt.multiLabels.size() || countedEdits != Utils::labelEdits) {
+        countedPath = vt.path;
+        countedSize = vt.multiLabels.size();
+        countedEdits = Utils::labelEdits;
+        types.clear();
+        labelCounts.clear();
+        changed = commented = 0;
+        for (auto& l : vt.multiLabels) {
+            addCount(types, l.vartype);
+            if (l.clicked) changed += 1;
+            if (!l.comment.empty()) commented += 1;
+            if (!l.labels.empty()) addCount(labelCounts, l.current());
+        }
+    }
+
     // ---- File ----
     ImGui::SeparatorText("File");
     if (beginKeyValue("##vfi_file")) {
@@ -916,8 +941,6 @@ static void drawVariantFileInfoWindow(Manager::GwPlot* plot, HGW::GwVariantTrack
         ImGui::EndTable();
     }
     if (!isImages && !vt.multiLabels.empty()) {
-        std::vector<std::pair<std::string, int>> types;
-        for (const auto& l : vt.multiLabels) addCount(types, l.vartype);
         if (!(types.size() == 1 && types[0].first.empty())) {
             ImGui::Spacing();
             countTable("##vfi_types", "Type", types);
@@ -926,16 +949,9 @@ static void drawVariantFileInfoWindow(Manager::GwPlot* plot, HGW::GwVariantTrack
 
     // ---- Labels ----
     ImGui::SeparatorText("Labels");
-    int changed = 0, commented = 0;
-    std::vector<std::pair<std::string, int>> labelCounts;
-    for (auto& l : vt.multiLabels) {
-        if (l.clicked) changed += 1;
-        if (!l.comment.empty()) commented += 1;
-        if (!l.labels.empty()) addCount(labelCounts, l.current());
-    }
     if (beginKeyValue("##vfi_labels")) {
         row("Label file", plot->outLabelFile.empty() ? std::string("none set") : plot->outLabelFile);
-        const size_t fromFile = vt.inputLabels ? vt.inputLabels->size() : 0;
+        const size_t fromFile = vt.inputLabels ? vt.inputLabels->items.size() : 0;
         row("In label file", withThousands((long long)fromFile) + (fromFile ? " for this variant file" : ""));
         row("Changed here", withThousands(changed) + " this session");
         row("Comments", withThousands(commented));
@@ -1099,9 +1115,62 @@ void visitVariantRow(Manager::GwPlot* plot, int index) {
     if (!plot->openVariantInAlignmentView(index)) return;
     plot->redraw = true;
     plot->processed = false;
-    pendingRowTrack = vt.fileName.empty() ? vt.path : vt.fileName;
+    pendingRowTrack = vt.path;
     pendingRow = index;
 }
+
+// A text box for a string of any length
+static bool inputTextString(const char* id, std::string& s) {
+    auto resize = [](ImGuiInputTextCallbackData* data) {
+        if (data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
+            auto* str = (std::string*)data->UserData;
+            str->resize((size_t)data->BufTextLen);
+            data->Buf = str->data();
+        }
+        return 0;
+    };
+    return ImGui::InputText(id, s.data(), s.capacity() + 1, ImGuiInputTextFlags_CallbackResize, resize, &s);
+}
+
+// Chromosomes in the order people expect: 1, 2 ... 10 ... X, Y, with or without 'chr'
+static int compareChroms(const std::string& a, const std::string& b) {
+    auto bare = [](const std::string& s) { return s.compare(0, 3, "chr") == 0 ? s.c_str() + 3 : s.c_str(); };
+    const char *x = bare(a), *y = bare(b);
+    while (*x && *y) {
+        if (std::isdigit((unsigned char)*x) && std::isdigit((unsigned char)*y)) {
+            char *xe, *ye;
+            const unsigned long long nx = std::strtoull(x, &xe, 10), ny = std::strtoull(y, &ye, 10);
+            if (nx != ny) return nx < ny ? -1 : 1;
+            x = xe;
+            y = ye;
+        } else {
+            if (*x != *y) return (unsigned char)*x < (unsigned char)*y ? -1 : 1;
+            ++x;
+            ++y;
+        }
+    }
+    return *x ? 1 : *y ? -1 : 0;
+}
+
+enum VariantSort { SortFile = 0, SortPosition, SortType, SortLabel, SortComment };
+
+// The rows that match the text filter, in the chosen order. Kept between frames: a file may hold
+// millions of variants, so it is only worked out again when something it depends on changes
+struct VariantRows {
+    std::string track, filter;
+    size_t read = 0;            // labels looked at so far
+    unsigned long edits = 0;
+    int sort = SortFile;
+    bool descending = false;
+    std::vector<int> rows;
+};
+
+// A label given to many variants at once, and how to take it back
+struct BulkLabel {
+    std::string track;
+    struct Before { int row, i; bool clicked; std::string savedDate; };
+    std::vector<Before> before;
+};
 
 void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
         if (!plot->labelTableDialogOpen) return;
@@ -1118,8 +1187,7 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
                 browser.ClearSelected();
                 if (labelBrowserSaving) {
                     plot->setOutLabelFile(path);
-                    plot->saveLabels();
-                    const bool ok = std::filesystem::exists(path);
+                    const bool ok = plot->saveLabels();
                     labelFileMessage = ok ? "Labels saved" : "Could not write the label file";
                 } else if (std::filesystem::exists(path)) {
                     try {
@@ -1148,7 +1216,7 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
         if (!plot->currentVarTrack) return;
 
         auto& vt = *plot->currentVarTrack;
-        std::string trackKey = vt.fileName.empty() ? vt.path : vt.fileName;
+        const std::string trackKey = vt.path;  // two files may share a name
         static std::unordered_map<std::string, bool> loadMoreByTrack;
         bool& loadMore = loadMoreByTrack[trackKey];
         auto hasMoreVariants = [&]() {
@@ -1451,31 +1519,69 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
             }
             if (!filterActive) publishTableFilter(trackKey, false, true, {});
 
-            // Build visible-row list from committed filter only
-            std::vector<int> visibleRows;
-            Utils::Region filterRegion;
-            bool useRegionFilter = parsedRegionQuery(trimmedFilter, filterRegion);
-            std::string filterLower = lowerCopy(trimmedFilter);
-            for (int i = 0; i < (int)labels.size(); ++i) {
-                Utils::Label& lbl = labels[i];
-                bool keep = trimmedFilter.empty();
-                if (!keep && useRegionFilter) {
-                    keep = (i < (int)vt.multiRegions.size())
-                         ? labelOverlapsRegion(vt.multiRegions[i], lbl, filterRegion)
-                         : labelOverlapsRegion({}, lbl, filterRegion);
+            // The visible rows: those that match the committed filter, in the order chosen by the headers
+            static VariantRows cached;
+            static std::unordered_map<std::string, std::pair<int, bool>> sortByTrack;
+            int& sortColumn = sortByTrack[trackKey].first;
+            bool& sortDescending = sortByTrack[trackKey].second;
+            {
+                const bool byLabel = !trimmedFilter.empty() || sortColumn == SortLabel || sortColumn == SortComment;
+                if (cached.track != trackKey || cached.filter != trimmedFilter || cached.read > labels.size() ||
+                    cached.sort != sortColumn || cached.descending != sortDescending ||
+                    (byLabel && cached.edits != Utils::labelEdits)) {
+                    cached = {trackKey, trimmedFilter, 0, Utils::labelEdits, sortColumn, sortDescending, {}};
                 }
-                if (!keep && !filterLower.empty()) {
-                    // Reused buffer: no allocation per label per frame once it has grown
-                    static std::string hay;
-                    hay.clear();
-                    hay += lbl.chrom; hay += ':'; hay += std::to_string(lbl.pos); hay += ' ';
-                    hay += lbl.variantId; hay += ' '; hay += lbl.current(); hay += ' ';
-                    hay += lbl.comment; hay += ' '; hay += lbl.vartype;
-                    for (auto& c : hay) c = (char)std::tolower((unsigned char)c);
-                    keep = hay.find(filterLower) != std::string::npos;
+                Utils::Region filterRegion;
+                const bool useRegionFilter = parsedRegionQuery(trimmedFilter, filterRegion);
+                const std::string filterLower = lowerCopy(trimmedFilter);
+                const size_t before = cached.rows.size();
+                std::string hay;
+                for (size_t n = cached.read; n < labels.size(); ++n) {
+                    const int i = (int)n;
+                    Utils::Label& lbl = labels[n];
+                    bool keep = trimmedFilter.empty();
+                    if (!keep && useRegionFilter) {
+                        keep = (i < (int)vt.multiRegions.size())
+                             ? labelOverlapsRegion(vt.multiRegions[i], lbl, filterRegion)
+                             : labelOverlapsRegion({}, lbl, filterRegion);
+                    }
+                    if (!keep && !filterLower.empty()) {
+                        hay.clear();
+                        hay += lbl.chrom; hay += ':'; hay += std::to_string(lbl.pos); hay += ' ';
+                        hay += lbl.variantId; hay += ' ';
+                        if (!lbl.labels.empty()) hay += lbl.current();
+                        hay += ' '; hay += lbl.comment; hay += ' '; hay += lbl.vartype;
+                        for (auto& c : hay) c = (char)std::tolower((unsigned char)c);
+                        keep = hay.find(filterLower) != std::string::npos;
+                    }
+                    if (keep) cached.rows.push_back(i);
                 }
-                if (keep) visibleRows.push_back(i);
+                cached.read = labels.size();
+                if (sortColumn != SortFile && cached.rows.size() != before) {
+                    static const std::string none;
+                    auto compare = [&](int x, int y) {
+                        const Utils::Label &p = labels[x], &q = labels[y];
+                        int c = 0;
+                        if (sortColumn == SortPosition) {
+                            c = compareChroms(p.chrom, q.chrom);
+                            if (c == 0) c = p.pos < q.pos ? -1 : p.pos > q.pos;
+                        } else if (sortColumn == SortType) {
+                            c = p.vartype.compare(q.vartype);
+                        } else if (sortColumn == SortLabel) {
+                            c = (p.labels.empty() ? none : p.labels[p.i]).compare(q.labels.empty() ? none : q.labels[q.i]);
+                        } else {
+                            c = p.comment.compare(q.comment);
+                        }
+                        if (c == 0) return x < y;  // else the order of the file
+                        return sortDescending ? c > 0 : c < 0;
+                    };
+                    std::sort(cached.rows.begin(), cached.rows.end(), compare);
+                }
             }
+            const bool exprRows = !exprFilter.empty() && isVcfTrack;
+            static std::vector<int> exprKept;
+            if (exprRows) exprKept = cached.rows;
+            std::vector<int>& visibleRows = exprRows ? exprKept : cached.rows;
 
             // Expression filter, applied up front so the list can be clipped to the visible rows, and
             // also while the list is out of sight (the Circos plot follows it)
@@ -1520,13 +1626,114 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
             bool& detailsCollapsed = detailsCollapsedByTrack[trackKey];
             ImGui::SetNextItemAllowOverlap();
             bool listOpen = Themes::UI::collapsingHeader("Variant List", ImGuiTreeNodeFlags_DefaultOpen);
+            // Tag icon: gives one label to every variant listed, or to the rows chosen in the list
+            static std::unordered_map<std::string, std::set<int>> chosenByTrack;
+            std::set<int>& chosenRows = chosenByTrack[trackKey];
+            if (!chosenRows.empty() && *chosenRows.rbegin() >= (int)labels.size()) chosenRows.clear();
+            static BulkLabel lastBulk;
+            float bulkIconX = 0;
+            {
+                const float side = ImGui::GetFrameHeight();
+                ImGui::SetNextItemAllowOverlap();
+                ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - side * 5 - 8);
+                const ImVec2 p0 = ImGui::GetCursorScreenPos();
+                bulkIconX = p0.x;
+                if (ImGui::InvisibleButton("##bulk_label_btn", ImVec2(side, side))) ImGui::OpenPopup("##bulk_label_menu");
+                const bool hov = ImGui::IsItemHovered();
+                ImDrawList* dl = ImGui::GetWindowDrawList();
+                if (hov) {
+                    dl->AddRectFilled(p0, ImVec2(p0.x + side, p0.y + side), ImGui::GetColorU32(ImGuiCol_ButtonHovered),
+                                      ImGui::GetStyle().FrameRounding);
+                    ImGui::SetTooltip("Label many variants at once");
+                }
+                // A tag: a box with a pointed end and a hole
+                const ImU32 col = ImGui::GetColorU32(ImGuiCol_Text, hov ? 1.0f : 0.8f);
+                const float t = iconStrokeThickness(plot->monitorScale);
+                const ImVec2 tag[] = {{p0.x + side * 0.22f, p0.y + side * 0.5f}, {p0.x + side * 0.42f, p0.y + side * 0.3f},
+                                      {p0.x + side * 0.8f, p0.y + side * 0.3f}, {p0.x + side * 0.8f, p0.y + side * 0.7f},
+                                      {p0.x + side * 0.42f, p0.y + side * 0.7f}};
+                dl->AddPolyline(tag, 5, col, ImDrawFlags_Closed, t);
+                dl->AddCircleFilled(ImVec2(p0.x + side * 0.42f, p0.y + side * 0.5f), std::max(1.0f, side * 0.05f), col, 8);
+                ImGui::SetNextWindowPos(ImVec2(p0.x + side, p0.y + side + 2), ImGuiCond_Appearing, ImVec2(1.0f, 0));
+                if (ImGui::BeginPopup("##bulk_label_menu")) {
+                    static bool keepLabelled = true;
+                    const bool useChosen = !chosenRows.empty();
+                    const std::vector<int> rows = useChosen ? std::vector<int>(chosenRows.begin(), chosenRows.end()) : visibleRows;
+                    // The list is only complete once the whole file has been read and checked
+                    if (!useChosen && hasMoreVariants()) {
+                        const auto t0 = std::chrono::steady_clock::now();
+                        while (hasMoreVariants() &&
+                               std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() < 8.0)
+                            vt.iterateToIndex((int)vt.multiLabels.size() + 256);
+                        plot->requestUiWake(ImGui::GetTime());
+                        redraw = true;
+                    }
+                    const bool ready = useChosen || (!hasMoreVariants() && exprUnknown == 0 && cached.read == labels.size());
+                    auto labelled = [](const Utils::Label& l) { return l.clicked || !l.savedDate.empty(); };
+                    if (!ready) {
+                        ImGui::TextDisabled("Reading the file... %s variants", Utils::formatNum((int)labels.size()).c_str());
+                    } else {
+                        size_t n = 0;
+                        for (int i : rows) n += !(keepLabelled && labelled(labels[i]));
+                        ImGui::Text("Label %s %s variant%s", Utils::formatNum((int)n).c_str(),
+                                    useChosen ? "chosen" : filterActive ? "filtered" : "listed", n == 1 ? "" : "s");
+                        ImGui::Checkbox("Keep labels already given", &keepLabelled);
+                        ImGui::Separator();
+                        const std::vector<std::string> choices = plot->labelChoices;
+                        for (size_t choice = 0; choice < choices.size(); ++choice) {
+                            ImGui::PushID((int)choice);
+                            if (ImGui::MenuItem(choices[choice].c_str(), nullptr, false, n > 0)) {
+                                lastBulk = {trackKey, {}};
+                                const std::string now = Utils::dateTime();
+                                for (int i : rows) {
+                                    Utils::Label& l = labels[i];
+                                    if (keepLabelled && labelled(l)) continue;
+                                    auto at = std::find(l.labels.begin(), l.labels.end(), choices[choice]);
+                                    lastBulk.before.push_back({i, l.i, l.clicked, l.savedDate});
+                                    if (at == l.labels.end()) {
+                                        l.labels.push_back(choices[choice]);
+                                        l.i = (int)l.labels.size() - 1;
+                                    } else {
+                                        l.i = (int)(at - l.labels.begin());
+                                    }
+                                    l.clicked = true;
+                                    l.savedDate = now;
+                                }
+                                ++Utils::labelEdits;
+                                plot->redraw = true;
+                                redraw = true;
+                            }
+                            ImGui::PopID();
+                        }
+                        if (choices.empty()) ImGui::TextDisabled("No labels to choose from");
+                    }
+                    if (lastBulk.track == trackKey && !lastBulk.before.empty()) {
+                        ImGui::Separator();
+                        if (ImGui::MenuItem(("Undo the last " + Utils::formatNum((int)lastBulk.before.size())).c_str())) {
+                            for (const auto& was : lastBulk.before) {
+                                if (was.row >= (int)labels.size()) continue;
+                                Utils::Label& l = labels[was.row];
+                                l.i = was.i;
+                                l.clicked = was.clicked;
+                                l.savedDate = was.savedDate;
+                            }
+                            lastBulk.before.clear();
+                            ++Utils::labelEdits;
+                            plot->redraw = true;
+                            redraw = true;
+                        }
+                    }
+                    if (useChosen && ImGui::MenuItem("Clear the choice")) chosenRows.clear();
+                    if (!useChosen) ImGui::TextDisabled("Shift or Ctrl/Cmd click rows to choose some");
+                    ImGui::EndPopup();
+                }
+            }
+            ImGui::SetNextItemAllowOverlap();
             // Circos icon: opens the Circos plot of this file (imgui_circos.cpp)
-            float circosIconX = 0;
             {
                 const float side = ImGui::GetFrameHeight();
                 ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - side * 4 - 6);
                 const ImVec2 p0 = ImGui::GetCursorScreenPos();
-                circosIconX = p0.x;
                 if (vt.type != HGW::TrackType::IMAGES &&
                     ImGui::InvisibleButton("##circos_btn", ImVec2(side, side))) {
                     plot->circosOpen = !plot->circosOpen;
@@ -1559,7 +1766,7 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
             }
             ImGui::SetNextItemAllowOverlap();
             // Columns icon: which optional columns the list shows
-            static bool showLabelColumn = true, showCommentColumn = false;
+            static bool showLabelColumn = true, showCommentColumn = false, showTypeColumn = false;
             {
                 const float side = ImGui::GetFrameHeight();
                 ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - side * 3 - 4);
@@ -1582,6 +1789,7 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
                 ImGui::SetNextWindowPos(ImVec2(p0.x + side, p0.y + side + 2), ImGuiCond_Appearing, ImVec2(1.0f, 0));
                 if (ImGui::BeginPopup("##variant_columns_menu")) {
                     ImGui::TextDisabled("Show columns");
+                    ImGui::Checkbox("Type", &showTypeColumn);
                     ImGui::Checkbox("Label", &showLabelColumn);
                     ImGui::Checkbox("Comment", &showCommentColumn);
                     ImGui::EndPopup();
@@ -1626,7 +1834,7 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
                              iconStrokeThickness(plot->monitorScale));
                 if (ImGui::GetTime() < labelFileMessageUntil) {
                     const float w = ImGui::CalcTextSize(labelFileMessage.c_str()).x;
-                    dl->AddText(ImVec2(circosIconX - w - ImGui::GetStyle().ItemSpacing.x, p0.y + ImGui::GetStyle().FramePadding.y),
+                    dl->AddText(ImVec2(bulkIconX - w - ImGui::GetStyle().ItemSpacing.x, p0.y + ImGui::GetStyle().FramePadding.y),
                                 ImGui::GetColorU32(ImGuiCol_Text, 0.8f), labelFileMessage.c_str());
                 }
                 ImGui::SetNextWindowPos(ImVec2(p0.x + side, p0.y + side + 2), ImGuiCond_Appearing, ImVec2(1.0f, 0));
@@ -1647,8 +1855,7 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
                     if (!plot->outLabelFile.empty()) {
                         const std::string name = std::filesystem::path(plot->outLabelFile).filename().string();
                         if (ImGui::MenuItem(("Save to " + name).c_str())) {
-                            plot->saveLabels();
-                            labelFileMessage = "Labels saved";
+                            labelFileMessage = plot->saveLabels() ? "Labels saved" : "Could not write the label file";
                             labelFileMessageUntil = ImGui::GetTime() + 3.0;
                         }
                         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("%s", plot->outLabelFile.c_str());
@@ -1677,23 +1884,41 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
                 const float gtColW = std::max(ImGui::CalcTextSize("GT").x, gtSamples * (gtBarW + gtBarGap));
                 // Optional columns come and go with the Columns menu in the header
                 const int colGt = gtSamples ? 0 : -1, colPos = colGt + 1;
-                const int colLabel = showLabelColumn ? colPos + 1 : -1;
-                const int colComment = showCommentColumn ? std::max(colPos, colLabel) + 1 : -1;
-                const int colNote = std::max({colPos, colLabel, colComment}) + 1;
+                const int colType = showTypeColumn ? colPos + 1 : -1;
+                const int colLabel = showLabelColumn ? std::max(colPos, colType) + 1 : -1;
+                const int colComment = showCommentColumn ? std::max({colPos, colType, colLabel}) + 1 : -1;
+                const int colNote = std::max({colPos, colType, colLabel, colComment}) + 1;
                 // Tighten vertical cell padding so more rows fit on screen
                 ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(4.0f, 1.0f));
                 ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, 2.0f));
                 char tableId[32];  // one id per column layout, as ImGui keeps column state by id
-                std::snprintf(tableId, sizeof(tableId), "##ltbl_%d%d%d", gtSamples ? 1 : 0, showLabelColumn ? 1 : 0, showCommentColumn ? 1 : 0);
+                std::snprintf(tableId, sizeof(tableId), "##ltbl_%d%d%d%d", gtSamples ? 1 : 0, showTypeColumn ? 1 : 0, showLabelColumn ? 1 : 0, showCommentColumn ? 1 : 0);
                 bool tableOpen = ImGui::BeginTable(tableId, colNote + 1,
-                        ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp);
+                        ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp |
+                        ImGuiTableFlags_Sortable | ImGuiTableFlags_SortTristate);
                 if (tableOpen) {
-                    if (gtSamples) ImGui::TableSetupColumn("GT", ImGuiTableColumnFlags_WidthFixed, gtColW);
-                    ImGui::TableSetupColumn("Position",   ImGuiTableColumnFlags_WidthStretch);
-                    if (colLabel >= 0) ImGui::TableSetupColumn("Label", ImGuiTableColumnFlags_WidthStretch);
-                    if (colComment >= 0) ImGui::TableSetupColumn("Comment", ImGuiTableColumnFlags_WidthStretch);
-                    ImGui::TableSetupColumn("##dots",     ImGuiTableColumnFlags_WidthFixed,   dotColW);
+                    ImGui::TableSetupScrollFreeze(0, 1);
+                    auto column = [&](const char* title, ImGuiTableColumnFlags flags, float width, int sort) {
+                        if (sort == SortFile) flags |= ImGuiTableColumnFlags_NoSort;
+                        ImGui::TableSetupColumn(title, flags, width, (ImGuiID)sort);
+                    };
+                    if (gtSamples) column("GT", ImGuiTableColumnFlags_WidthFixed, gtColW, SortFile);
+                    column("Position", ImGuiTableColumnFlags_WidthStretch, 0, SortPosition);
+                    if (colType >= 0) column("Type", ImGuiTableColumnFlags_WidthStretch, 0, SortType);
+                    if (colLabel >= 0) column("Label", ImGuiTableColumnFlags_WidthStretch, 0, SortLabel);
+                    if (colComment >= 0) column("Comment", ImGuiTableColumnFlags_WidthStretch, 0, SortComment);
+                    column("##dots", ImGuiTableColumnFlags_WidthFixed, dotColW, SortFile);
                     ImGui::TableHeadersRow();
+                    // A header sorts by its column: up, down, then back to the order of the file
+                    if (ImGuiTableSortSpecs* specs = ImGui::TableGetSortSpecs()) {
+                        if (specs->SpecsDirty) {
+                            sortColumn = specs->SpecsCount > 0 ? (int)specs->Specs[0].ColumnUserID : (int)SortFile;
+                            sortDescending = specs->SpecsCount > 0 && specs->Specs[0].SortDirection == ImGuiSortDirection_Descending;
+                            specs->SpecsDirty = false;
+                            redraw = true;
+                            plot->requestUiWake(ImGui::GetTime());
+                        }
+                    }
 
                     // Auto-scroll to keep selectedRow in view
                     static int lastSelectedRow = -1;
@@ -1786,11 +2011,30 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
                             ImGui::SameLine(0, 2.0f);
                         }
                         std::string location = lbl.chrom + ":" + Utils::formatNum(lbl.pos);
-                        if (ImGui::Selectable(location.c_str(), isSelected,
+                        const bool chosen = chosenRows.count(i) > 0;
+                        if (ImGui::Selectable(location.c_str(), isSelected || chosen,
                                               ImGuiSelectableFlags_None)) {
-                            selectedRow = i;
-                            // 1 x 1 grid: the row opens in the alignment view
-                            if (showVariantRow(plot, vt, i)) tileMarkerIndex = plot->mouseOverTileIndex; // only update on click
+                            const ImGuiIO& keys = ImGui::GetIO();
+                            if (keys.KeyShift) {  // from the row clicked last to this one
+                                auto from = std::find(visibleRows.begin(), visibleRows.end(), selectedRow);
+                                const int first = from == visibleRows.end() ? row : (int)(from - visibleRows.begin());
+                                for (int n = std::min(first, row); n <= std::max(first, row); ++n) chosenRows.insert(visibleRows[n]);
+                                redraw = true;
+                            } else if (keys.KeyCtrl) {  // one more, or one fewer. ImGui swaps Cmd and Ctrl on macOS
+                                if (chosenRows.empty() && selectedRow != i) chosenRows.insert(selectedRow);
+                                if (!chosenRows.erase(i)) chosenRows.insert(i);
+                                redraw = true;
+                            } else {
+                                chosenRows.clear();
+                                selectedRow = i;
+                                // 1 x 1 grid: the row opens in the alignment view
+                                if (showVariantRow(plot, vt, i)) tileMarkerIndex = plot->mouseOverTileIndex; // only update on click
+                            }
+                        }
+
+                        if (colType >= 0) {
+                            ImGui::TableSetColumnIndex(colType);
+                            ImGui::TextUnformatted(lbl.vartype.empty() ? "-" : lbl.vartype.c_str());
                         }
 
                         // ---- Label text ----
@@ -1936,15 +2180,12 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
                     ImGui::TextUnformatted((dLbl.chrom + ":" + std::to_string(dLbl.pos)).c_str());
                     ImGui::Separator();
                     ImGui::TextUnformatted("Comment:");
-                    char cmtBuf[512];
-                    std::snprintf(cmtBuf, sizeof(cmtBuf), "%s", commentEdit.c_str());
                     ImGui::SetNextItemWidth(-FLT_MIN);
-                    if (ImGui::InputText("##cmt", cmtBuf, sizeof(cmtBuf))) {
-                        commentEdit = cmtBuf;
-                    }
+                    inputTextString("##cmt", commentEdit);
                     if (ImGui::Button("Save comment")) {
                         // A comment alone does not count as labelling: the date is left as it is
                         dLbl.comment = commentEdit;
+                        ++Utils::labelEdits;
                         // Erase only the cache entry for this row so it rebuilds next frame
                         std::string evictKey = trackKey + "#" + std::to_string(labelDetailsRow) + "#";
                         for (auto it = detailCache.begin(); it != detailCache.end(); ) {

@@ -229,7 +229,7 @@ namespace Manager {
                 triggerClose = true;
                 return GLFW_KEY_UNKNOWN;
             } else if ((key == GLFW_KEY_KP_ADD || key == GLFW_KEY_EQUAL) && !regions.empty()) {
-                int step = std::max(2, (int)(opts.ylim * 0.1));
+                int step = std::max(2, (int)((opts.tlen_yscale ? opts.max_tlen : opts.ylim) * 0.1));
                 if (!opts.tlen_yscale) {
                     opts.ylim += step;
                     samMaxY = opts.ylim;
@@ -239,12 +239,11 @@ namespace Manager {
                 }
                 reset = true;
             } else if (key == GLFW_KEY_MINUS && !regions.empty()) {
-                int new_y = std::max(1, opts.ylim - std::max((int)(opts.ylim * 0.1), 2));
                 if (!opts.tlen_yscale) {
-                    opts.ylim = new_y;
+                    opts.ylim = std::max(1, opts.ylim - std::max((int)(opts.ylim * 0.1), 2));
                     samMaxY = opts.ylim;
                 } else {
-                    opts.max_tlen = new_y;
+                    opts.max_tlen = std::max(10, opts.max_tlen - std::max((int)(opts.max_tlen * 0.1), 2));
                     samMaxY = opts.max_tlen;
                 }
                 reset = true;
@@ -305,7 +304,7 @@ namespace Manager {
                     if (currentVarTrack->multiRegions[currentVarTrack->blockStart][0].chrom.empty()) {
                         return key; // check for "" no chrom set
                     } else {
-                        regions = currentVarTrack->multiRegions[currentVarTrack->blockStart];
+                        showRegions(currentVarTrack->multiRegions[currentVarTrack->blockStart]);
                         liveVariantIndex = currentVarTrack->blockStart;
                         redraw = true;
                         processed = false;
@@ -325,6 +324,14 @@ namespace Manager {
                 if (!commandHistory.empty()) {
                     inputText = commandHistory.back();
                 }
+            } else if ((mods & GLFW_MOD_ALT) && (key == GLFW_KEY_LEFT || key == GLFW_KEY_RIGHT) && mode != SETTINGS) {
+                inputText = key == GLFW_KEY_LEFT ? "back" : "forward";  // as in a web browser
+                commandProcessed();
+                return GLFW_KEY_UNKNOWN;
+            } else if (ctrlPress && (key == GLFW_KEY_F || key == GLFW_KEY_B) && mode == SINGLE && !regions.empty() && !tracks.empty()) {
+                inputText = key == GLFW_KEY_F ? "next-feature" : "prev-feature";
+                commandProcessed();
+                return GLFW_KEY_UNKNOWN;
             } else if (ctrlPress && (key == GLFW_KEY_LEFT || key == GLFW_KEY_RIGHT) && !variantTracks.empty() &&
                        (mode == TILED || (mode == SINGLE && liveVariantIndex >= 0))) {
                 // Ctrl / Cmd + arrow: next or previous variant (alignment view) or page of tiles
@@ -596,7 +603,7 @@ namespace Manager {
     }
 
     void GwPlot::removeBam(int index) {
-        if (index >= (int) bams.size()) {
+        if (index < 0 || index >= (int) bams.size()) {
             std::ostream& outerr = (terminalOutput) ? std::cerr : outStr;
             outerr << termcolor::red << "Error:" << termcolor::reset << " bam index is out of range. Use 0-based indexing\n";
             return;
@@ -647,7 +654,7 @@ namespace Manager {
     }
 
     void GwPlot::removeTrack(int index) {
-        if (index >= (int)tracks.size()) {
+        if (index < 0 || index >= (int)tracks.size()) {
             std::ostream& outerr = (terminalOutput) ? std::cerr : outStr;
             outerr << termcolor::red << "Error:" << termcolor::reset << " track index is out of range. Use 0-based indexing\n";
             return;
@@ -659,13 +666,6 @@ namespace Manager {
         if (undo && tracks[index].kind != HGW::FType::ROI) undo->keepTrack(tracks[index]);
         else tracks[index].close();
         tracks.erase(tracks.begin() + index, tracks.begin() + index + 1);
-        for (auto &trk: tracks) {
-            if (trk.kind == HGW::FType::INTRON || trk.kind == HGW::FType::ROI) {
-                continue;
-            }
-            trk.clear();
-            trk.open(trk.path, true);
-        }
         processed = false;
         redraw = true;
         inputText = "";
@@ -674,7 +674,7 @@ namespace Manager {
     }
 
     void GwPlot::removeVariantTrack(int index) {
-        if (index >= (int)variantTracks.size()) {
+        if (index < 0 || index >= (int)variantTracks.size()) {
             std::ostream& outerr = (terminalOutput) ? std::cerr : outStr;
             outerr << termcolor::red << "Error:" << termcolor::reset << " var index is out of range. Use 0-based indexing\n";
             return;
@@ -683,18 +683,24 @@ namespace Manager {
             rgn.featuresInView.clear();
             rgn.featureLevels.clear();
         }
-//        variantTracks[index].close();
-        variantTracks.erase(variantTracks.begin() + index, variantTracks.begin() + index + 1);
-        if (variantTracks.empty()) {
-            variantFileSelection = -1;
-            mode = Show::SINGLE;
+        commitLabels();  // its labels are still saved
+        const int current = currentVarTrack ? (int)(currentVarTrack - variantTracks.data()) : -1;
+        variantTracks.erase(variantTracks.begin() + index);
+        if (index < variantFileSelection) {
+            variantFileSelection -= 1;
         } else if (variantFileSelection >= (int)variantTracks.size()) {
             variantFileSelection = 0;
         }
-//        for (auto &trk: variantTracks) {
-//            trk.clear();
-//            trk.open(trk.path, true);
-//        }
+        if (variantTracks.empty()) {
+            variantFileSelection = 0;
+            currentVarTrack = nullptr;
+            liveVariantIndex = -1;
+            mode = Show::SINGLE;
+        } else {
+            currentVarTrack = &variantTracks[variantFileSelection];
+            if (current == index) liveVariantIndex = -1;  // it was in the closed file
+        }
+        mouseOverTileIndex = 0;
         processed = false;
         redraw = true;
         inputText = "";
@@ -710,7 +716,7 @@ namespace Manager {
         }
         for (auto &trk : tracks) {
             if (trk.path.empty() || trk.kind == HGW::FType::ROI
-                || trk.kind == HGW::FType::INTRON) {
+                || trk.kind == HGW::FType::INTRON || trk.kind == HGW::FType::MOTIF) {
                 continue;
             }
             std::string path = trk.path;
@@ -769,13 +775,13 @@ namespace Manager {
             if (!Utils::parseFilenameToRegions(vt.image_glob[index], rt, fai, opts.pad, opts.split_view_size)) {
                 return false;
             }
-            regions = rt;
+            showRegions(rt);
         } else {
             if (index >= (int)vt.multiRegions.size() || vt.multiRegions[index].empty() ||
                     vt.multiRegions[index][0].chrom.empty()) {
                 return false;
             }
-            regions = vt.multiRegions[index];
+            showRegions(vt.multiRegions[index]);
         }
         // Keep the tile page in step, so going back to tiles shows this variant
         int perPage = std::max(1, opts.number.x * opts.number.y);
@@ -804,6 +810,20 @@ namespace Manager {
         const int index = std::max(0, vt.blockStart);
         vt.iterateToIndex(index + 1);  // the file is read lazily
         return openVariantInAlignmentView(index);
+    }
+
+    void GwPlot::resumeLabelling() {
+        for (auto &vt : variantTracks) {
+            if (vt.type == HGW::TrackType::IMAGES) continue;
+            vt.iterateToIndex(std::numeric_limits<int>::max());  // labels can be anywhere in the file
+            for (int i = (int)vt.multiLabels.size() - 1; i >= 0; --i) {
+                const Utils::Label &l = vt.multiLabels[i];
+                if (l.clicked || !l.savedDate.empty()) {
+                    vt.blockStart = i;
+                    break;
+                }
+            }
+        }
     }
 
     bool GwPlot::stepVariant(int delta) {
@@ -854,6 +874,7 @@ namespace Manager {
         }
         lbl.clicked = true;
         lbl.i = choice;
+        ++Utils::labelEdits;
         return true;
     }
 
@@ -876,7 +897,7 @@ namespace Manager {
             if (vt.blockStart < (int)vt.multiRegions.size() &&
                 !vt.multiRegions[vt.blockStart].empty() &&
                 !vt.multiRegions[vt.blockStart][0].chrom.empty()) {
-                regions = vt.multiRegions[vt.blockStart];
+                showRegions(vt.multiRegions[vt.blockStart]);
                 liveVariantIndex = vt.blockStart;
                 fetchRefSeqs();
             }
@@ -905,7 +926,10 @@ namespace Manager {
 
     void GwPlot::removeRegion(int index) {
         regionSelection = 0;
-        if (!regions.empty() && index < (int)regions.size()) {
+        if (index >= 0 && index < (int)regions.size()) {
+            for (auto &cl : collections) {
+                if (cl.regionIdx == index) cl.clear();  // free its reads
+            }
             if (regions.size() == 1 && index == 0) {
                 regions.clear();
             } else {
@@ -916,14 +940,12 @@ namespace Manager {
             outerr << termcolor::red << "Error:" << termcolor::reset << " region index is out of range. Use 0-based indexing\n";
             return;
         }
-        collections.erase(std::remove_if(collections.begin(), collections.end(), [&index](const auto col) {
+        collections.erase(std::remove_if(collections.begin(), collections.end(), [&index](const auto &col) {
             return col.regionIdx == index;
         }), collections.end());
         for (auto &cl: collections) {
-            if (cl.regionIdx > index) {
-                cl.regionIdx -= 1;
-                cl.region = &regions[cl.regionIdx];
-            }
+            if (cl.regionIdx > index) cl.regionIdx -= 1;
+            if (cl.regionIdx < (int)regions.size()) cl.region = &regions[cl.regionIdx];
         }
         processed = false;
         redraw = true;
@@ -1199,9 +1221,42 @@ namespace Manager {
         return term_width;
     }
 
+    // The tracks listed for the open genome in .gw.ini, in place of those of the last genome
+    void GwPlot::loadGenomeTracks(std::ostream& outerr) {
+        const std::string tag = opts.genome_tag;
+        for (size_t i = tracks.size(); i-- > 0;) {
+            if (!tracks[i].genome_tag.empty() && tracks[i].genome_tag != tag) removeTrack((int)i);
+        }
+        if (tag.empty() || !opts.myIni.get("tracks").has(tag)) return;
+        for (const auto &item : Utils::split(opts.myIni["tracks"][tag], ',')) {
+            std::string path = item;
+            Utils::trim(path);
+            if (path.empty()) continue;
+            if (!Utils::isRemote(path) && !Utils::is_file_exist(path)) {
+                outerr << "Warning: track file does not exists - " << path << std::endl;
+                continue;
+            }
+            if (std::any_of(tracks.begin(), tracks.end(), [&](const HGW::GwTrack &t) { return t.path == path; })) continue;
+            tracks.emplace_back();
+            try {
+                tracks.back().track_label_parser_rules = opts.track_label_parser_rules;
+                tracks.back().genome_tag = tag;
+                tracks.back().open(path, true);
+                tracks.back().variant_distance = &opts.variant_distance;
+                tracks.back().setPaint(tracks.back().isSignal() ? opts.theme.fcBigWig : opts.theme.fcTrack);
+            } catch (...) {
+                tracks.pop_back();
+                outerr << termcolor::red << "Error:" << termcolor::reset << " could not open track " << path << std::endl;
+            }
+        }
+        tracksLayoutDirty = true;
+        processed = false;
+        redraw = true;
+    }
+
     void GwPlot::loadGenome(std::string genome_tag_or_path, std::ostream& outerr) {
 
-        if (opts.myIni.get("genomes").has(genome_tag_or_path) && reference != opts.myIni["genomes"][genome_tag_or_path]) {
+        if (opts.myIni.get("genomes").has(genome_tag_or_path)) {
             std::string ini_path = opts.myIni["genomes"][genome_tag_or_path];
 #ifdef __EMSCRIPTEN__
             std::string resolved = resolve_genome_path(ini_path);
@@ -1231,7 +1286,7 @@ namespace Manager {
 
                 outerr << termcolor::bold << "\n" << opts.genome_tag << termcolor::reset << " loaded from " << reference << std::endl;
             } else {
-                outerr << termcolor::red << "Error:" << termcolor::reset << " could not open tag " << opts.myIni["genomes"][opts.genome_tag].c_str() << std::endl;
+                outerr << termcolor::red << "Error:" << termcolor::reset << " could not open " << genome_tag_or_path << " at " << ini_path << std::endl;
             }
             if (fai_test != nullptr) { fai_destroy(fai_test); }
         } else {
@@ -1250,6 +1305,10 @@ namespace Manager {
             if (fai_test != nullptr) {
                 rememberRecent("recent-files", asGiven);
                 reference = genome_tag_or_path;
+                opts.genome_tag.clear();  // that of the last genome
+                for (const auto &g : opts.myIni["genomes"]) {
+                    if (g.second == asGiven) opts.genome_tag = g.first;
+                }
                 if (fai != nullptr) { fai_destroy(fai); }
                 fai = Online::loadFai(reference);
                 for (auto &bm: bams) {
@@ -1264,31 +1323,7 @@ namespace Manager {
             }
             if (fai_test != nullptr) { fai_destroy(fai_test); }
         }
-        if (opts.myIni.get("tracks").has(opts.genome_tag)) {
-            std::vector<std::string> track_paths_temp = Utils::split(opts.myIni["tracks"][opts.genome_tag], ',');
-            for (auto &trk_item : track_paths_temp) {
-                if (!Utils::isRemote(trk_item) && !Utils::is_file_exist(trk_item)) {
-                    outerr << "Warning: track file does not exists - " << trk_item << std::endl;
-                } else {
-                    bool already_loaded = false;
-                    for (const auto &current_track : tracks) {
-                        if (current_track.path == trk_item) {
-                            already_loaded = true;
-                            break;
-                        }
-                    }
-                    if (!already_loaded) {
-                        tracks.resize(tracks.size() + 1);
-                        tracks.back().open(trk_item, true);
-                    }
-                }
-            }
-        } else if (!tracks.empty() && !opts.genome_tag.empty()) {
-            std::string &genome_tag = opts.genome_tag;
-            tracks.erase(std::remove_if(tracks.begin(), tracks.end(),
-                                        [&genome_tag] (HGW::GwTrack &trk) { return (trk.genome_tag == genome_tag); } ),
-                         tracks.end());
-        }
+        loadGenomeTracks(outerr);
         pool.reset(opts.threads);
     }
 
@@ -1330,31 +1365,7 @@ namespace Manager {
             }
             if (fai_test != nullptr) { fai_destroy(fai_test); }
         }
-        if (opts.myIni.get("tracks").has(opts.genome_tag)) {
-            std::vector<std::string> track_paths_temp = Utils::split(opts.myIni["tracks"][opts.genome_tag], ',');
-            for (auto &trk_item : track_paths_temp) {
-                if (!Utils::isRemote(trk_item) && !Utils::is_file_exist(trk_item)) {
-                    outerr << "Warning: track file does not exists - " << trk_item << std::endl;
-                } else {
-                    bool already_loaded = false;
-                    for (const auto &current_track : tracks) {
-                        if (current_track.path == trk_item) {
-                            already_loaded = true;
-                            break;
-                        }
-                    }
-                    if (!already_loaded) {
-                        tracks.resize(tracks.size() + 1);
-                        tracks.back().open(trk_item, true);
-                    }
-                }
-            }
-        } else if (!tracks.empty() && !opts.genome_tag.empty()) {
-            std::string &genome_tag = opts.genome_tag;
-            tracks.erase(std::remove_if(tracks.begin(), tracks.end(),
-                                        [&genome_tag] (HGW::GwTrack &trk) { return (trk.genome_tag == genome_tag); } ),
-                        tracks.end());
-        }
+        loadGenomeTracks(outerr);
         pool.reset(opts.threads);
     }
 
@@ -1457,6 +1468,10 @@ namespace Manager {
                 Utils::Region &region = regions[regionSelection];
                 if (key == opts.scroll_right) {
                     int shift = (int)(((float)region.end - (float)region.start) * opts.scroll_speed);
+                    if (region.chromLen > 0) shift = std::min(shift, region.chromLen - region.end);  // stop at the end
+                    if (shift <= 0) {
+                        return;
+                    }
 
                     region.start = std::max(0, region.start + shift);
                     region.end = std::max(region.start + 1, region.end + shift);
@@ -1490,8 +1505,8 @@ namespace Manager {
 
                 } else if (key == opts.scroll_left) {
                     int shift = (int)(((float)region.end - (float)region.start) * opts.scroll_speed);
-                    shift = (region.start - shift > 0) ? shift : 0;
-                    if (shift == 0) {
+                    shift = std::min(shift, region.start);  // stop at the beginning
+                    if (shift <= 0) {
                         return;
                     }
 
@@ -1527,7 +1542,7 @@ namespace Manager {
 
                 } else if (key == opts.zoom_out) {
                     if (ctrlPress) {
-                        region.end += 1;
+                        if (region.chromLen <= 0 || region.end < region.chromLen) region.end += 1;
                     } else {
                         int shift = (int)((((float)region.end - (float)region.start) * opts.scroll_speed)) + 10;
                         int shift_left = (region.start - shift > 0) ? shift : region.start;
@@ -1536,6 +1551,7 @@ namespace Manager {
                         }
                         region.start = std::max(0, region.start - shift_left);
                         region.end = std::max(region.start + 1, region.end + shift);
+                        if (region.chromLen > 0) region.end = std::max(region.start + 1, std::min(region.end, region.chromLen));
                     }
 
                     fetchRefSeq(region);
@@ -1703,6 +1719,7 @@ namespace Manager {
                                       regions[regionSelection].start + 1;
                             if (pos >= 0) {
                                 regions[regionSelection].sortPos = pos;
+                                regions[regionSelection].refBaseAtPos = '\0';
                                 regions[regionSelection].setRefBaseAtPos();
                                 regions[regionSelection].sortOption = Utils::sortWithPos(regions[regionSelection].sortOption);
                             }
@@ -1737,7 +1754,7 @@ namespace Manager {
                     redraw = true;
                 } else if (key >= GLFW_KEY_1 && key <= GLFW_KEY_9 && mouseOverTileIndex >= 0) {
                     int num_idx = key - (int)GLFW_KEY_1;
-                    if (currentVarTrack->multiLabels.empty() || currentVarTrack->blockStart + mouseOverTileIndex > (int)currentVarTrack->multiLabels.size()) {
+                    if (currentVarTrack->multiLabels.empty() || currentVarTrack->blockStart + mouseOverTileIndex >= (int)currentVarTrack->multiLabels.size()) {
                         return;
                     }
                     Utils::Label &lbl = currentVarTrack->multiLabels[currentVarTrack->blockStart + mouseOverTileIndex];
@@ -1745,6 +1762,7 @@ namespace Manager {
                         redraw = true;
                         lbl.clicked = true;
                         lbl.i = num_idx;
+                        ++Utils::labelEdits;
                     }
                 }
             }
@@ -1826,19 +1844,14 @@ namespace Manager {
                     << variantTracks[variantFileSelection].path << "\n";
             }
         } else if (Utils::endsWith(Online::typedName(path), ".ini")) {  // Assume session file
-            opts.session_file = path;
-            mINI::INIFile file(opts.session_file);
-            file.read(opts.seshIni);
-            if (!opts.seshIni.has("data") || !opts.seshIni.has("show")) {
+            try {
+                openSession(path);
+            } catch (const std::exception &e) {
                 if (print_message) {
-                    outStr << termcolor::red << "Error:" << termcolor::reset << " session file is missing 'data' or 'show' headings. Invalid session file\n";
+                    outStr << termcolor::red << "Error:" << termcolor::reset << " " << e.what() << "\n";
                 }
                 return false;
             }
-            opts.getOptionsFromSessionIni(opts.seshIni);
-            opts.theme.setAlphas();
-            loadSession();
-            fetchRefSeqs();
             good = true;
         } else {
 #ifdef __EMSCRIPTEN__
@@ -2977,6 +2990,19 @@ namespace Manager {
                     Utils::TrackBlock &b = *hit;
                     {
                         featureDetails = b.line;
+                        // Tracks with many samples are drawn without them, see formatForTrack
+                        if ((targetTrack.kind == HGW::FType::BCF_IDX || targetTrack.kind == HGW::FType::VCF_IDX) &&
+                                targetTrack.hdr != nullptr && targetTrack.sampleNames.empty() && bcf_hdr_nsamples(targetTrack.hdr) > 0) {
+                            const std::vector<std::string> cols = Utils::split(b.line, '\t');
+                            Utils::Label want;
+                            want.chrom = b.chrom;
+                            want.pos = b.start;
+                            want.variantId = b.name;
+                            if (cols.size() > 4) want.alleles = Utils::alleleKey(cols[3], cols[4]);
+                            targetTrack.variantString.clear();
+                            targetTrack.printTargetRecord(want);
+                            if (!targetTrack.variantString.empty()) featureDetails = targetTrack.variantString;
+                        }
                         if (featureDetails.empty()) {
                             for (const auto& part : b.parts) {
                                 if (!featureDetails.empty() && featureDetails.back() != '\n' && part != "\n")
@@ -3602,9 +3628,9 @@ namespace Manager {
             mouseOverTileIndex = boxIdx;
         }
         if (!bams.empty()) {
-            if (boxIdx < (int)currentVarTrack->multiRegions.size()) {
+            if (currentVarTrack->type != HGW::TrackType::IMAGES) {
                 handleMultiRegionSelection(boxIdx);
-            } else {
+            } else if (currentVarTrack->blockStart + boxIdx < (int)currentVarTrack->image_glob.size()) {
                 handleImageSelection(boxIdx, xW);
             }
         }
@@ -3627,7 +3653,7 @@ namespace Manager {
                 resetDragState();
                 return; // check for "" no chrom set
             } else {
-                regions = currentVarTrack->multiRegions[currentVarTrack->blockStart + boxIdx];
+                showRegions(currentVarTrack->multiRegions[currentVarTrack->blockStart + boxIdx]);
                 switchToSingleMode();
                 liveVariantIndex = currentVarTrack->blockStart + boxIdx;
             }
@@ -3647,8 +3673,7 @@ namespace Manager {
                 rt[0].start = (posX - 10000 > 0) ? posX - 100000 : 1;
                 rt[0].end = posX + 100000;
             }
-            regions.clear();
-            regions = rt;
+            showRegions(rt);
             switchToSingleMode();
             liveVariantIndex = currentVarTrack->blockStart + boxIdx;
         }
@@ -3694,12 +3719,13 @@ namespace Manager {
         int nmb = opts.number.x * opts.number.y;
         bool scroll_left = (xDrag > 0);
         if (!scroll_left) {  // Scroll right
-            if (currentVarTrack->type == HGW::TrackType::IMAGES) {
-                if (currentVarTrack->blockStart + nmb > (int)currentVarTrack->image_glob.size() - nmb) {
-                    resetDragState();
-                    return;
-                }
-            } else if (*currentVarTrack->trackDone) {
+            // Some of the next page may be read already, or still waiting to be
+            if (currentVarTrack->type != HGW::TrackType::IMAGES) {
+                currentVarTrack->iterateToIndex(currentVarTrack->blockStart + nmb + 1);
+            }
+            const int size = (int)(currentVarTrack->type == HGW::TrackType::IMAGES ? currentVarTrack->image_glob.size()
+                                                                                   : currentVarTrack->multiRegions.size());
+            if (currentVarTrack->blockStart + nmb >= size) {
                 resetDragState();
                 return;
             }
@@ -3709,9 +3735,8 @@ namespace Manager {
             if (currentVarTrack->blockStart == 0) {
                 return;
             }
-            currentVarTrack->blockStart = (currentVarTrack->blockStart - nmb > 0) ? currentVarTrack->blockStart - nmb : 0;
+            currentVarTrack->blockStart = std::max(0, currentVarTrack->blockStart - nmb);
             redraw = true;
-            (*currentVarTrack->trackDone) = false;
         }
     }
 

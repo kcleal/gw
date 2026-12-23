@@ -48,7 +48,7 @@ namespace Drawing {
         canvas->drawImage(image, 0, 0, SkSamplingOptions(), &replace);
     }
 
-    char indelChars[50];
+    static thread_local char indelChars[50];  // tiles are drawn in parallel
 
     struct TextItem{
         sk_sp<SkTextBlob> text;
@@ -217,24 +217,23 @@ namespace Drawing {
 
             path.reset();
             path.moveTo(x, lastY);
-            for (size_t i = 0; i < c.size(); ++i) {
-                if (i % step == 0 || i == c.size() - 1) {
-                    path.lineTo(x, lastY);
-                    path.lineTo(x, c[i]);
-                }
-                lastY = c[i];
-                x += xScaling;
+            for (size_t i = 0; i < c.size(); i += (size_t)step) {
+                // Each step shows its deepest base, so a narrow peak is not lost between steps
+                const size_t stop = std::min(c.size(), i + (size_t)step);
+                const float y = *std::min_element(c.begin() + (long)i, c.begin() + (long)stop);
+                path.lineTo(x, lastY);
+                path.lineTo(x, y);
+                lastY = y;
+                x = xOffset + (double)stop * xScaling;
             }
+            if (step > 1) path.lineTo(x - xScaling, lastY);
             path.lineTo(x - xScaling, yOffsetAll + covY);
             path.lineTo(xOffset, yOffsetAll + covY);
             path.close();
             canvas->drawPath(path.snapshot(), paint);
 
-            if (draw_mismatch_info) {
+            if (draw_mismatch_info && cl.region->refSeq != nullptr) {
                 const char *refSeq = cl.region->refSeq;
-                if (refSeq == nullptr) {
-                    continue;
-                }
                 float mmPosOffset, mmScaling;
                 if ((int) mmVector.size() < 500) {
                     mmPosOffset = 0.05;
@@ -364,7 +363,7 @@ namespace Drawing {
                 }
             }
 
-            std::sprintf(indelChars, "%d", cMaxi);
+            std::snprintf(indelChars, sizeof(indelChars), "%d", cMaxi);
 
             sk_sp<SkTextBlob> blob = SkTextBlob::MakeFromString(indelChars, fonts.overlay);
             canvas->drawTextBlob(blob, xOffset + 8 * monitorScale, covY_f + yOffsetAll + fonts.overlayHeight, theme.tcDel);
@@ -533,7 +532,7 @@ namespace Drawing {
         canvas->drawRect(rect, faceColor);
     }
 
-    SkPoint points[5];
+    static thread_local SkPoint points[5];
 
     // The WASM build links an older Skia (m133) whose span overloads are missing,
     // while m143 hides the pointer/count overloads behind SK_SUPPORT_UNSPANNED_APIS.
@@ -1165,7 +1164,7 @@ namespace Drawing {
 
     void drawCollection(const Themes::IniOptions &opts, Segs::ReadCollection &cl,
                   SkCanvas *const canvas, const Themes::Fonts &fonts,
-                  std::vector<std::string> &bam_paths, const drawContext& ctx) {
+                  std::vector<std::string> &bam_paths, const drawContext& ctx, bool drawName) {
         // Row pitch, read height and arrow length belong to this collection's pane
         const float yScaling = cl.yScaling;
         const int linkOp = ctx.linkOp;
@@ -1277,7 +1276,7 @@ namespace Drawing {
                 pointLeft = false;
             }
             size_t nBlocks = a.blocks.size();
-            assert (nBlocks >= 1);
+            if (nBlocks == 0) continue;  // no aligned bases
             const int edgeKind = a.edge_type & Segs::EDGE_KIND_MASK;
             if (drawEdges && edgeKind != 1) {
                 edged = true;
@@ -1633,6 +1632,14 @@ namespace Drawing {
             }
         }
 
+        if (drawName) drawCollectionName(opts, cl, canvas, fonts, bam_paths, ctx);
+    }
+
+    void drawCollectionName(const Themes::IniOptions &opts, Segs::ReadCollection &cl, SkCanvas *const canvas,
+                            const Themes::Fonts &fonts, std::vector<std::string> &bam_paths, const drawContext& ctx) {
+        const float monitorScale = ctx.monitorScale;
+        const Themes::BaseTheme &theme = opts.theme;
+        SkRect rect;
         // Draw data labels
         if (opts.data_labels && cl.regionIdx == 0) {
             if (cl.name.empty()) {
@@ -2203,6 +2210,9 @@ namespace Drawing {
                 break;
             }
             v = trk.bigWig_intervals->value[i];
+            for (int k = i + 1; k < std::min(length, i + step); ++k) {  // the tallest of those skipped
+                if (std::fabs(trk.bigWig_intervals->value[k]) > std::fabs(v)) v = trk.bigWig_intervals->value[k];
+            }
             x = padX + ((float)(std::max(s0, rgn.start) - rgn.start) * xScaling);
             const float xEnd = padX + ((float)(std::min(e0, rgn.end) - rgn.start) * xScaling);
             rect.setXYWH(x, startY - y_negativeValueOffset, std::fmax(1, xEnd - x), -v * availableSPace);
@@ -2994,11 +3004,12 @@ namespace Drawing {
                              float width, float xScaling, const Themes::IniOptions &opts, SkCanvas *const canvas,
                              const Themes::Fonts &fonts, float gap, float monitorScale, bool labels) {
         const int nRows = (int) trk.segSamples.size();
-        if (nRows == 0 || !trk.allBlocks.contains(rgn.chrom)) return;
+        auto *held = trk.blocksFor(rgn.chrom);
+        if (nRows == 0 || !held) return;
         const float top = trackTop + gap * 0.5f;
         const float rowH = std::fmax(1.0f, (height - gap) / (float) nRows);
         std::vector<Utils::TrackBlock> blocks;
-        trk.allBlocks[rgn.chrom].findOverlaps(rgn.start, rgn.end, blocks);
+        held->findOverlaps(rgn.start, rgn.end, blocks);
         const SkColor bg = opts.theme.bgPaint.getColor();
         const SkColor gain = SkColorSetRGB(214, 55, 55), loss = SkColorSetRGB(40, 96, 214), neutral = SkColorSetRGB(128, 128, 128);
         SkPaint paint;
@@ -3027,7 +3038,7 @@ namespace Drawing {
     // Index of the region showing chrom:pos, other than 'skip'; -1 if none
     static int regionShowing(const std::vector<Utils::Region> &regions, const std::string &chrom, int pos, int skip) {
         for (int i = 0; i < (int) regions.size(); ++i) {
-            if (i != skip && regions[i].chrom == chrom && pos >= regions[i].start && pos <= regions[i].end) return i;
+            if (i != skip && Utils::sameChrom(regions[i].chrom, chrom) && pos >= regions[i].start && pos <= regions[i].end) return i;
         }
         return -1;
     }
@@ -3057,9 +3068,10 @@ namespace Drawing {
                                const Themes::IniOptions &opts, SkCanvas *const canvas, const Themes::Fonts &fonts,
                                float gap, float monitorScale) {
         const Utils::Region &rgn = regions[regionIdx];
-        if (!trk.allBlocks.contains(rgn.chrom)) return;
+        auto *held = trk.blocksFor(rgn.chrom);
+        if (!held) return;
         std::vector<Utils::TrackBlock> blocks;
-        trk.allBlocks[rgn.chrom].findOverlaps(rgn.start, rgn.end, blocks);
+        held->findOverlaps(rgn.start, rgn.end, blocks);
         const float base = trackTop + height - gap;
         const float maxH = std::fmax(4.0f, height - 3.0f * gap);
         const SkPaint arc = bedpeArcPaint(trk.faceColour, monitorScale);
@@ -3074,7 +3086,7 @@ namespace Drawing {
             try { ps = std::stoi(b.parts[1]); pe = std::stoi(b.parts[2]); } catch (...) { continue; }
             const std::string &pc = b.parts[0];
             const int pmid = (ps + pe) / 2;
-            const bool sameView = pc == rgn.chrom && pmid >= rgn.start && pmid <= rgn.end;
+            const bool sameView = Utils::sameChrom(pc, rgn.chrom) && pmid >= rgn.start && pmid <= rgn.end;
             if (sameView) {
                 if (b.vartype == "A") {
                     drawArc(canvas, x, padX + (float)(pmid - rgn.start) * xScaling, base, maxH, arc);
@@ -3083,7 +3095,7 @@ namespace Drawing {
             }
             if (regionShowing(regions, pc, pmid, regionIdx) >= 0) continue;  // drawn across regions
             // Partner out of view: a curve leaving towards it, with its position
-            const bool left = pc == rgn.chrom && pmid < rgn.start;
+            const bool left = Utils::sameChrom(pc, rgn.chrom) && pmid < rgn.start;
             const float w = std::fmin(40.0f * monitorScale, maxH);
             const float xe = left ? x - w : x + w;
             SkPathBuilder path;
@@ -3117,16 +3129,17 @@ namespace Drawing {
                 canvas->clipRect({left, trackTop, right, std::fmin(trackTop + height, ctx.fb_height - ctx.sliderSpace)}, false);
                 for (int i = 0; i < (int) regions.size(); ++i) {
                     const Utils::Region &rgn = regions[i];
-                    if (rgn.end <= rgn.start || !trk.allBlocks.contains(rgn.chrom)) continue;
+                    auto *held = trk.blocksFor(rgn.chrom);
+                    if (rgn.end <= rgn.start || !held) continue;
                     std::vector<Utils::TrackBlock> blocks;
-                    trk.allBlocks[rgn.chrom].findOverlaps(rgn.start, rgn.end, blocks);
+                    held->findOverlaps(rgn.start, rgn.end, blocks);
                     for (const auto &b : blocks) {
                         if (b.parts.size() < 3) continue;
                         int ps = 0, pe = 0;
                         try { ps = std::stoi(b.parts[1]); pe = std::stoi(b.parts[2]); } catch (...) { continue; }
                         const int pmid = (ps + pe) / 2;
                         const std::string &pc = b.parts[0];
-                        if (pc == rgn.chrom && pmid >= rgn.start && pmid <= rgn.end) continue;  // drawn in its column
+                        if (Utils::sameChrom(pc, rgn.chrom) && pmid >= rgn.start && pmid <= rgn.end) continue;  // drawn in its column
                         const int j = regionShowing(regions, pc, pmid, i);
                         // each pair once: from the end in the lower-numbered region
                         if (j < 0 || j < i) continue;
@@ -3349,9 +3362,14 @@ namespace Drawing {
                         if (!f.anyToDraw || f.start > rgn.end || f.end < rgn.start) {
                             continue;
                         }
+                        SkPaint own = faceColour, ownShaded = shadedFaceColour;
+                        if (f.colour != 0) {
+                            own.setColor((SkColor)f.colour);
+                            ownShaded.setColor(SkColorSetA((SkColor)f.colour, 127));
+                        }
                         drawGappedTrackBlock(opts, canvas, tracks, regions, fonts, f, any_text, rgn, rect, path, path2,
                                             padX, padY_track, stepX, blockStep, 0, h, h2, h4, xScaling, nLevels, fLevelEnd,
-                                            text, faceColour, shadedFaceColour, strand, customPointSlop, ctx);
+                                            text, own, ownShaded, strand, customPointSlop, ctx);
 
                     } else {
                         if (f.selected) {
@@ -3363,8 +3381,8 @@ namespace Drawing {
                                             text, false, false, *p, strand, customPointSlop, ctx, true);
                             }
                         }
-                        SkPaint ownColour;  // a region of interest given its own colour
-                        const bool hasOwn = trk.kind == HGW::FType::ROI && f.colour != 0;
+                        SkPaint ownColour;  // a region of interest given its own colour, or a BED itemRgb
+                        const bool hasOwn = f.colour != 0;
                         if (hasOwn) { ownColour = faceColour; ownColour.setColor((SkColor)f.colour); }
                         drawTrackBlock(f.start, f.end, f.displayName(), rgn, rect, path, padX, padY_track, 0, h, stepX, featureHeight,
                                     xScaling, opts, canvas, fonts, any_text, true, false, fLevelEnd, f.vartype,
@@ -3571,11 +3589,11 @@ namespace Drawing {
         float yh = std::fmax((float) (fb_height * 0.0175), 10 * monitorScale);
 
         float chrom_name_text_bottom = fb_height - plot_gap - plot_gap + (fonts.overlayHeight / 2);
-        float regionIdx = 0;
+        int regionIdx = -1;
         for (auto& region: regions) {
+            regionIdx += 1;
 
             if (region.regionLen <= 0 || region.chromLen <= 0) {
-                regionIdx += 1;
                 continue;
             }
 
@@ -3704,7 +3722,6 @@ namespace Drawing {
                 canvas->restore();
 
             }
-            regionIdx += 1;
         }
     }
 

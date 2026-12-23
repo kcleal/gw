@@ -210,6 +210,7 @@ namespace Themes {
         ~IniOptions() {};
 
         mINI::INIStructure myIni, seshIni;
+        mINI::INIStructure iniSaved;  // myIni as last read or written, to tell which options changed here
         std::unordered_map<std::string, std::string> shift_keymap;
         BaseTheme theme;
         bool custom_theme_enabled{false};
@@ -217,6 +218,7 @@ namespace Themes {
         std::string custom_theme_name{"Custom"};
         std::vector<CustomTheme> custom_themes;
         bool custom_theme_file_checked{false};
+        bool custom_theme_loaded{false};  // the theme file was read, or written, by this process
         void ensureCustomThemesLoaded();
         bool selectThemeByName(const std::string& name);
         void storeCustomTheme();
@@ -291,6 +293,8 @@ namespace Themes {
         void getOptionsFromIni();
         void getOptionsFromSessionIni(mINI::INIStructure& seshIni);
         bool buildShiftKeymap();
+        int savedThreshold(const std::string &key);  // a [view_thresholds] number, or the usual one if it is not a number
+        bool writeIni(std::string &err);
         void saveIniChanges();
         void setTheme(std::string &theme_str);
         void saveCurrentSession(std::string& genome_path, std::string& ideogram_path, std::vector<std::string>& bam_paths,

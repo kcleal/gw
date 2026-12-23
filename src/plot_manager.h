@@ -36,6 +36,7 @@ struct ImFont;  // Forward declaration for Dear ImGui font handle
 #include "drawing.h"
 #include "glfw_keys.h"
 #include "hts_funcs.h"
+#include "navigation.h"
 #include "menu.h"
 #include "parser.h"
 #include "utils.h"
@@ -330,7 +331,10 @@ namespace Manager {
         float gapBandBottom() const;
         float gapScreenToLinear(float x, float y, int *inGap = nullptr) const;
         float gapLinearToScreen(float x, int regionIdx) const;
+        // The finished frame with the opened insertions and the centre line, as on screen
         void drawFrameWithGaps(SkCanvas *canvas, const sk_sp<SkImage> &image);
+        void drawPictureWithGaps(SkCanvas *canvas, const sk_sp<SkPicture> &picture);
+        void openGaps(SkCanvas *canvas, float bottom, const std::function<void(const SkRect &part, float shift)> &copy);
         void drawInsertionGap(SkCanvas *canvas, const InsGap &g);
         void drawCentreLines(SkCanvas *canvas);
         // max-view: regions longer than opts.max_view show coverage sampled from the index, no reads
@@ -436,6 +440,8 @@ namespace Manager {
 
         std::vector<HGW::GwTrack> tracks;  // tracks that are plotted at the bottom of screen
         std::string outLabelFile;
+        std::string labelsSaved;                  // what saveLabels() last wrote, to skip saves that change nothing
+        std::vector<std::string> labelFilesRead;  // label files whose rows are in inputLabels
 
         std::vector<Utils::Region> regions;
 
@@ -464,8 +470,9 @@ namespace Manager {
         Utils::SortType tileSortOption{Utils::SortType::NONE};
         int tileSortPos{-1};
 
-        // keys are variantFilename and variantId
-        ankerl::unordered_dense::map< std::string, ankerl::unordered_dense::map< std::string, Utils::Label>> inputLabels;
+        // Labels read from label files, and those of variant files since closed, by variant file name.
+        // An open variant file works on its own copy: see commitLabels()
+        Utils::LabelFiles inputLabels;
         ankerl::unordered_dense::map< std::string, ankerl::unordered_dense::set<std::string>> seenLabels;
 
         Themes::IniOptions opts;
@@ -598,6 +605,7 @@ namespace Manager {
 
         // Data loading functions
         void loadGenome(std::string genome_tag_or_path, std::ostream& outerr);
+        void loadGenomeTracks(std::ostream& outerr);
         bool addBam(std::string &bam_path);
         void removeBam(int index);
         bool addTrack(std::string &path, bool print_message, bool vcf_as_track, bool bed_as_track);
@@ -627,6 +635,7 @@ namespace Manager {
         // Show the current variant file's first variant (its blockStart) in the alignment view;
         // false for image sets and files with no usable variant, which stay as tiles
         bool showVariantFileInAlignmentView();
+        void resumeLabelling();  // start from the last variant given a label (--resume)
         bool setLiveVariantLabel(int choice); // label the variant shown in the alignment view
         // Overlays that change with time (fades) ask for a frame at this ImGui time; 0 = none
         // Framebuffer pixels kept free between the tracks and the ideogram for the variant label
@@ -656,6 +665,9 @@ namespace Manager {
         std::string matchIdeogramToReference();  // embedded ideogram matching the reference, or ""
         // removeIdeogram missing todo
         void loadSession();
+        void openSession(const std::string &path);  // throws, with nothing changed, if it can not be used
+        static std::string sessionProblem(mINI::INIStructure &s);
+        std::vector<std::string> sessionCommands() const;
 
         // State functions
         void fetchRefSeq(Utils::Region &rgn);
@@ -664,6 +676,8 @@ namespace Manager {
         void setLabelChoices(std::vector<std::string> & labels);
         void setOutLabelFile(const std::string &path);
         void clearCollections();
+        void showRegions(const std::vector<Utils::Region> &r);
+        void relinkCollections();
         void processBam();
         void resetCollectionRegionPtrs();
         void setScaling();
@@ -738,7 +752,11 @@ namespace Manager {
         std::future<std::shared_ptr<std::vector<FeatureName>>> featureNamesJob;
         std::string featureNamesKey;
         std::vector<Utils::Region> syncSnapshot;
+        Navigate::History visited;  // for the back and forward commands
         void drawSelectedBase(SkCanvas *canvas);
+        bool holdReads{false};  // keep the reads of every view, however long: the force_buffered_reads option
+        bool streamsReads(int regionLen) const;
+        void streamReads(Segs::ReadCollection &cl, SkCanvas *canvas);
         void runDraw(bool force_buffered_reads=false);
         void runDrawOnCanvas(SkCanvas *canvas, bool force_buffered_reads=false);
         void runDrawNoBuffer();  // draws to canvas managed by GwPlot (slower)
@@ -786,10 +804,13 @@ namespace Manager {
 
         std::pair<const uint8_t*, size_t> encodeToPng(int compression_level=6);
         std::pair<const uint8_t*, size_t> encodeToJpeg(int quality=80);
-        void saveLabels();
+        // Writes outLabelFile. False when there is none or it could not be written
+        bool saveLabels();
+        void commitLabels();  // the labels of the open variant files into inputLabels, before a file is closed
         void reopenVariantTracks();
         void applyLabelChoices();  // opts.labels changed
         void applyParseLabel();  // opts.parse_label changed
+        // Throws std::runtime_error, changing nothing, when the file holds no labels
         void loadLabels(const std::string &path);  // read a label file and re-apply it to the open variant files
 
         // Get properties

@@ -38,7 +38,7 @@
 #include "include/encode/SkPngEncoder.h"
 #include "include/encode/SkJpegEncoder.h"
 #include "include/encode/SkWebpEncoder.h"
-#include "include/docs/SkPDFDocument.h"
+#include "pdf_document.h"
 #include "include/core/SkPictureRecorder.h"
 #include "include/core/SkPicture.h"
 #ifndef __EMSCRIPTEN__
@@ -1019,34 +1019,47 @@ namespace Manager {
         return x + shift;
     }
 
-    // Copy the linear frame out with each column's gaps opened, then fill the gaps
+    // Opens each column's gaps in a frame: 'copy' draws part of the frame moved right by 'shift'
+    void GwPlot::openGaps(SkCanvas *canvas, float bottom, const std::function<void(const SkRect &part, float shift)> &copy) {
+        const float y0 = gapBandTop(), y1 = std::min(gapBandBottom(), bottom);
+        const size_t n = insGaps.size();
+        for (size_t i = 0; i < n;) {
+            const int r = insGaps[i].regionIdx;
+            size_t j = i;
+            while (j < n && insGaps[j].regionIdx == r) ++j;
+            const float right = regionLeft(r) + regionW(r) - gap;  // content past it is pushed out of view
+            for (size_t k = i; k < j; ++k) {
+                const InsGap &g = insGaps[k];
+                const float s = g.shift + g.w;
+                const float next = k + 1 < j ? insGaps[k + 1].x : right;
+                const float srcRight = std::min(next, right - s);
+                if (srcRight > g.x) copy(SkRect::MakeLTRB(g.x, y0, srcRight, y1), s);
+            }
+            for (size_t k = i; k < j; ++k) drawInsertionGap(canvas, insGaps[k]);
+            i = j;
+        }
+    }
+
     void GwPlot::drawFrameWithGaps(SkCanvas *canvas, const sk_sp<SkImage> &image) {
         Drawing::drawFrameImage(canvas, image);
-        if (!insGaps.empty()) {
-            const float y0 = gapBandTop(), y1 = std::min(gapBandBottom(), (float)image->height());
-            SkPaint src;
-            src.setBlendMode(SkBlendMode::kSrc);
-            const size_t n = insGaps.size();
-            for (size_t i = 0; i < n;) {
-                const int r = insGaps[i].regionIdx;
-                size_t j = i;
-                while (j < n && insGaps[j].regionIdx == r) ++j;
-                const float right = regionLeft(r) + regionW(r) - gap;  // content past it is pushed out of view
-                for (size_t k = i; k < j; ++k) {
-                    const InsGap &g = insGaps[k];
-                    const float s = g.shift + g.w;
-                    const float next = k + 1 < j ? insGaps[k + 1].x : right;
-                    const float srcRight = std::min(next, right - s);
-                    if (srcRight > g.x) {
-                        const SkRect from = SkRect::MakeLTRB(g.x, y0, srcRight, y1);
-                        canvas->drawImageRect(image, from, from.makeOffset(s, 0), SkSamplingOptions(), &src,
-                                              SkCanvas::kStrict_SrcRectConstraint);
-                    }
-                }
-                for (size_t k = i; k < j; ++k) drawInsertionGap(canvas, insGaps[k]);
-                i = j;
-            }
-        }
+        SkPaint src;
+        src.setBlendMode(SkBlendMode::kSrc);
+        openGaps(canvas, (float)image->height(), [&](const SkRect &part, float shift) {
+            canvas->drawImageRect(image, part, part.makeOffset(shift, 0), SkSamplingOptions(), &src,
+                                  SkCanvas::kStrict_SrcRectConstraint);
+        });
+        drawCentreLines(canvas);
+    }
+
+    void GwPlot::drawPictureWithGaps(SkCanvas *canvas, const sk_sp<SkPicture> &picture) {
+        canvas->drawPicture(picture);
+        openGaps(canvas, (float)fb_height, [&](const SkRect &part, float shift) {
+            canvas->save();
+            canvas->clipRect(part.makeOffset(shift, 0));
+            canvas->translate(shift, 0);
+            canvas->drawPicture(picture);
+            canvas->restore();
+        });
         drawCentreLines(canvas);
     }
 
@@ -1105,6 +1118,10 @@ namespace Manager {
                     if ((int)a.pos < g.pos && (int)a.reference_end > g.pos) {  // spans it, no insertion
                         canvas->drawRect(SkRect::MakeXYWH(x0, y + cl.pH * 0.5f - monitorScale * 0.5f, w, monitorScale), theme.lcJoins);
                     }
+                    continue;
+                }
+                if (qs + ql > b->core.l_qseq) {  // the record has no sequence: show the length only
+                    canvas->drawRect(SkRect::MakeXYWH(x0, y, std::max(bw * (float)ql, 1.0f), cl.pH), theme.fcIns);
                     continue;
                 }
                 const uint8_t *seq = bam_get_seq(b);
@@ -1405,7 +1422,7 @@ namespace Manager {
             cl.levelsStart.clear();
             cl.levelsEnd.clear();
             cl.linked.clear();
-            for (auto &a : cl.readQueue) a.y = -1;
+            for (auto &a : cl.readQueue) if (a.y != -2) a.y = -1;
             Segs::findY(cl, cl.readQueue, opts.link_op, opts, false, cl.region->getSortOption());
             cl.resetDrawState();
             repack = true;
@@ -1475,7 +1492,10 @@ namespace Manager {
             return false;
         }
         hts_set_fai_filename(f, reference.c_str());
-        hts_set_threads(f, opts.threads);
+        // A file that was cut short: HTSlib's reading threads can wait for ever on one, so it is read without them
+        const bool truncated = !Utils::isRemote(bam_path) && hts_check_EOF(f) == 0;
+        if (truncated) outerr << "Warning: " << bam_path << " has no end-of-file marker, it may be incomplete\n";
+        else hts_set_threads(f, opts.threads);
         sam_hdr_t *hdr = sam_hdr_read(f);
         hts_idx_t *idx = hdr ? sam_index_load2(f, bam_path.c_str(), Online::indexPath(bam_path)) : nullptr;
         if (!hdr || !idx) {
@@ -1494,33 +1514,32 @@ namespace Manager {
     }
 
     void GwPlot::addVariantTrack(std::string &path, int startIndex, bool cacheStdin, bool useFullPath) {
-        std::string variantFilename;
-        if (!useFullPath) {
-            std::filesystem::path fsp(path);
-#if defined(_WIN32) || defined(_WIN64)
-            std::wstring ws = fsp.filename().wstring();  // keep the path temporary's buffer alive
-        std::string p(ws.begin(), ws.end());
-        variantFilename = p;
-#else
-            variantFilename = fsp.filename();
-#endif
+        std::string baseName = std::filesystem::path(path).filename().string();
+        const bool sharedName = std::any_of(variantTracks.begin(), variantTracks.end(), [&](const HGW::GwVariantTrack &vt) {
+            return vt.fileName == baseName && vt.path != path;
+        });
+        auto inLabels = std::make_shared<Utils::LabelMap>();
+        std::string name = sharedName ? path : baseName;
+        if (Utils::endsWith(path, ".png")) {  // tiles: a label file names the image of each label
+            for (const auto &file : inputLabels) {
+                if (file.first != path && !Utils::endsWith(file.first, ".png")) continue;
+                for (const auto &item : file.second.items) inLabels->put(item.second);
+            }
         } else {
-            variantFilename = path;
+            auto it = inputLabels.find(path);
+            if (it == inputLabels.end() && !sharedName) it = inputLabels.find(baseName);
+            if (it != inputLabels.end()) *inLabels = it->second;
         }
+        auto seen = seenLabels.find(useFullPath && seenLabels.contains(path) ? path : name);
+        auto sLabels = std::make_shared<ankerl::unordered_dense::set<std::string>>();
+        if (seen != seenLabels.end()) *sLabels = seen->second;
 
-        std::shared_ptr<ankerl::unordered_dense::map < std::string, Utils::Label>>
-        inLabels = std::make_shared<ankerl::unordered_dense::map < std::string, Utils::Label>>
-        (inputLabels[variantFilename]);
-        std::shared_ptr<ankerl::unordered_dense::set < std::string>>
-        sLabels = std::make_shared<ankerl::unordered_dense::set < std::string>>
-        (seenLabels[variantFilename]);
-
-        variantTracks.push_back(
-                HGW::GwVariantTrack(path, cacheStdin, &opts, startIndex,
-                                    labelChoices,
-                                    inLabels,
-                                    sLabels)
-        );
+        HGW::GwVariantTrack track(path, cacheStdin, &opts, startIndex, labelChoices, inLabels, sLabels);
+        track.labelName = name;
+        const long current = currentVarTrack ? currentVarTrack - variantTracks.data() : -1;
+        variantTracks.push_back(std::move(track));
+        // The list may have moved in memory
+        if (current >= 0 && current < (long)variantTracks.size() - 1) currentVarTrack = &variantTracks[current];
         labelTableDialogOpen = true;
     }
 
@@ -1528,11 +1547,43 @@ namespace Manager {
         outLabelFile = path;
     }
 
+    void GwPlot::commitLabels() {
+        ankerl::unordered_dense::set<std::string> started;
+        for (auto &vt : variantTracks) {
+            const std::string &name = vt.type == HGW::TrackType::IMAGES ? vt.path : vt.labelName;
+            auto &kept = inputLabels[name];
+            // The file's own copy also knows which rows of an older label file were matched to a variant
+            if (vt.inputLabels && started.insert(name).second) kept = *vt.inputLabels;
+            for (size_t i = 0; i < vt.multiLabels.size(); ++i) {
+                auto &l = vt.multiLabels[i];
+                if (!(l.visited || l.clicked || !l.comment.empty() || !l.savedDate.empty())) continue;
+                if (!l.alleles.empty()) {  // replaces the row it came from, if that had no alleles
+                    Utils::Label old = l;
+                    old.alleles.clear();
+                    kept.erase(old);
+                }
+                l.sourceFile = vt.type != HGW::TrackType::IMAGES ? name
+                             : i < vt.image_glob.size() ? vt.image_glob[i].filename().string() : l.sourceFile;
+                kept.put(l);
+            }
+        }
+    }
+
     void GwPlot::loadLabels(const std::string &path) {
-        seenLabels.clear();
         std::string img;
         std::vector<std::string> labels = Utils::split_keep_empty_str(opts.labels, ',');
-        Utils::openLabels(path, img, inputLabels, labels, seenLabels);
+        Utils::LabelFiles loaded;
+        ankerl::unordered_dense::map<std::string, ankerl::unordered_dense::set<std::string>> seen;
+        if (Utils::openLabels(path, img, loaded, labels, seen) == 0) {
+            throw std::runtime_error("no labels found in " + path);
+        }
+        commitLabels();  // labels made so far stay, unless the file has its own for the same variant
+        for (auto &file : loaded) {
+            auto &kept = inputLabels[file.first];
+            for (auto &item : file.second.items) kept.put(item.second);
+        }
+        for (auto &file : seen) seenLabels[file.first].insert(file.second.begin(), file.second.end());
+        labelFilesRead.push_back(path);
         reopenVariantTracks();
     }
 
@@ -1560,11 +1611,11 @@ namespace Manager {
             vt.labelChoices = labels;
             for (auto &l : vt.multiLabels) rebuild(l);
             if (vt.inputLabels) {
-                for (auto &item : *vt.inputLabels) rebuild(item.second);
+                for (auto &item : vt.inputLabels->items) rebuild(item.second);
             }
         }
         for (auto &file : inputLabels) {
-            for (auto &item : file.second) rebuild(item.second);
+            for (auto &item : file.second.items) rebuild(item.second);
         }
         imageCache.clear();
         imageCacheQueue.clear();
@@ -1575,19 +1626,14 @@ namespace Manager {
     // The field parsed as the label changed (Settings > Labelling > parse_label): read the variant
     // files again. Labels set by hand are carried over; untouched ones take the newly parsed value.
     void GwPlot::applyParseLabel() {
+        commitLabels();
         for (auto &vt : variantTracks) {
             if (vt.type == HGW::TrackType::IMAGES) continue;
-            auto &kept = inputLabels[vt.fileName];
-            for (auto &l : vt.multiLabels) {
-                if (l.clicked) kept[l.variantId] = l;
-                else if (!l.savedDate.empty()) continue;  // labelled in an earlier session: already kept
-                else kept.erase(l.variantId);
-            }
-            if (vt.inputLabels) {  // loaded labels of variants not read yet
-                for (auto &item : *vt.inputLabels) {
-                    if (!kept.contains(item.first) && (item.second.clicked || !item.second.savedDate.empty()))
-                        kept[item.first] = item.second;
-                }
+            auto &kept = inputLabels[vt.labelName].items;
+            for (auto it = kept.begin(); it != kept.end();) {
+                const Utils::Label &l = it->second;
+                if (!l.clicked && l.savedDate.empty() && l.comment.empty()) it = kept.erase(it);
+                else ++it;
             }
         }
         seenLabels.clear();
@@ -1602,80 +1648,121 @@ namespace Manager {
     }
 
     void GwPlot::reopenVariantTracks() {
-        std::vector<std::string> current;
-        std::vector<int> idx;
-        for (auto &v : variantTracks) {
-            current.push_back(v.path);
-            idx.push_back(v.blockStart);
-        }
-        variantTracks.clear();
-        for (size_t i = 0; i < current.size(); ++i) {
-            addVariantTrack(current[i], idx[i], false, false);  // dont cache, dont use full path as filename
+        std::vector<HGW::GwVariantTrack> old;
+        old.swap(variantTracks);
+        currentVarTrack = nullptr;
+        for (auto &v : old) {
+            if (v.vcf.cacheStdin || v.path == "-") {
+                // Standard input can not be read again: apply the labels to what was read
+                auto it = inputLabels.find(v.labelName);
+                if (it != inputLabels.end()) {
+                    *v.inputLabels = it->second;
+                    for (auto &l : v.multiLabels) {
+                        const Utils::Label *saved = v.inputLabels->find(l.chrom, l.pos, l.variantId, l.alleles);
+                        if (!saved) continue;
+                        const std::string alleles = l.alleles, genotypes = l.genotypes;
+                        l = *saved;
+                        l.alleles = alleles;
+                        l.genotypes = genotypes;
+                    }
+                }
+                variantTracks.push_back(v);
+                continue;
+            }
+            addVariantTrack(v.path, v.blockStart, false, false);
+            variantTracks.back().labelName = v.labelName;
         }
         // the old tracks are gone: never leave the current-track pointer on one of them
         currentVarTrack = variantTracks.empty() ? nullptr
                         : &variantTracks[std::clamp(variantFileSelection, 0, (int)variantTracks.size() - 1)];
     }
 
-    void GwPlot::saveLabels() {
+    bool GwPlot::saveLabels() {
         if (outLabelFile.empty()) {
-            return;
+            return false;
         }
         std::string dateStr = Utils::dateTime();
-        std::ofstream f;
-        f.open(outLabelFile);
-        f << "#chrom\tpos\tvariant_ID\tlabel\tvar_type\tlabelled_date\tvariant_filename\tcomment\n";
+        std::ostringstream f;
+        f << Utils::LABEL_FILE_HEADER;
+        auto byPosition = [](const Utils::Label* a, const Utils::Label* b) {
+            return a->chrom != b->chrom ? a->chrom < b->chrom : a->pos != b->pos ? a->pos < b->pos
+                 : a->variantId != b->variantId ? a->variantId < b->variantId : a->alleles < b->alleles;
+        };
+        ankerl::unordered_dense::set<std::string> openNames;
         for (auto &vf: variantTracks) {
-            std::string fileName;
-            if (vf.type != HGW::TrackType::IMAGES) {
-                std::filesystem::path fsp(vf.path);
-#if defined(_WIN32) || defined(_WIN64)
-                std::wstring ws = fsp.filename().wstring();  // keep the path temporary's buffer alive
-            std::string p(ws.begin(), ws.end());
-            fileName = p;
-#else
-                fileName = fsp.filename();
-#endif
-            }
-            int i = 0;
+            const bool images = vf.type == HGW::TrackType::IMAGES;
+            openNames.insert(images ? vf.path : vf.labelName);
+            openNames.insert(vf.path);
             // Only variants the user has seen are written: ones shown as a tile or in the alignment
             // view, labelled or commented, or already in the label file that was loaded
-            ankerl::unordered_dense::set<std::string> written;
-            for (auto &l: vf.multiLabels) {
-                if (!(l.visited || l.clicked || !l.comment.empty())) {
-                    i += 1;
-                    continue;
-                }
-                written.insert(l.variantId);
-                if (vf.type == HGW::TrackType::IMAGES) {
-                    std::filesystem::path fsp(vf.image_glob[i]);
-#if defined(_WIN32) || defined(_WIN64)
-                    std::wstring ws = fsp.filename().wstring();  // keep the path temporary's buffer alive
-            std::string p(ws.begin(), ws.end());
-            fileName = p;
-#else
-                    fileName = fsp.filename();
-#endif
-                }
+            ankerl::unordered_dense::set<std::string> loaded;
+            for (size_t i = 0; i < vf.multiLabels.size(); ++i) {
+                auto &l = vf.multiLabels[i];
+                loaded.insert(Utils::LabelMap::key(l));
+                loaded.insert(Utils::LabelMap::key(l.chrom, l.pos, l.variantId, ""));
+                if (!(l.visited || l.clicked || !l.comment.empty())) continue;
+                std::string fileName = !images ? vf.labelName
+                                     : i < vf.image_glob.size() ? vf.image_glob[i].filename().string() : l.sourceFile;
                 Utils::saveLabels(l, f, dateStr, fileName);
-                i += 1;
             }
             // Labels from the loaded label file whose variants have not been read from the variant
             // file yet (it is read lazily) are carried over, so earlier work is never dropped
-            if (vf.type != HGW::TrackType::IMAGES && vf.inputLabels) {
-                ankerl::unordered_dense::set<std::string> loaded;
-                for (const auto &l: vf.multiLabels) loaded.insert(l.variantId);
-                std::vector<Utils::Label*> pending;
-                for (auto &item: *vf.inputLabels) {
-                    if (!loaded.contains(item.first) && !written.contains(item.first)) pending.push_back(&item.second);
-                }
-                std::sort(pending.begin(), pending.end(), [](const Utils::Label* a, const Utils::Label* b) {
-                    return a->chrom != b->chrom ? a->chrom < b->chrom : a->pos != b->pos ? a->pos < b->pos : a->variantId < b->variantId;
-                });
-                for (auto* l: pending) Utils::saveLabels(*l, f, dateStr, fileName);
+            if (!vf.inputLabels) continue;
+            std::vector<Utils::Label*> pending;
+            for (auto &item: vf.inputLabels->items) {
+                if (images) openNames.insert(item.second.sourceFile);
+                if (!loaded.contains(item.first)) pending.push_back(&item.second);
+            }
+            std::sort(pending.begin(), pending.end(), byPosition);
+            for (auto* l: pending) {
+                std::string fileName = images || l->sourceFile == vf.path ? l->sourceFile : vf.labelName;
+                Utils::saveLabels(*l, f, dateStr, fileName);
             }
         }
-        f.close();
+        // Labels of variant files that are not open: closed since, or only named in the label file
+        std::vector<std::string> closed;
+        for (const auto &file : inputLabels) {
+            if (!openNames.contains(file.first)) closed.push_back(file.first);
+        }
+        std::sort(closed.begin(), closed.end());
+        for (const auto &name : closed) {
+            std::vector<Utils::Label*> rows;
+            for (auto &item : inputLabels[name].items) rows.push_back(&item.second);
+            std::sort(rows.begin(), rows.end(), byPosition);
+            for (auto* l : rows) {
+                std::string fileName = l->sourceFile.empty() ? name : l->sourceFile;
+                Utils::saveLabels(*l, f, dateStr, fileName);
+            }
+        }
+
+        const std::string content = f.str(), path = Parse::tilde_to_home(outLabelFile);
+        std::error_code ec;
+        const bool exists = std::filesystem::exists(path, ec);
+        if (exists && labelsSaved == path + "\n" + content) return true;
+        // A label file from an earlier session that was not loaded is about to be replaced: keep a copy
+        if (exists && labelsSaved.rfind(path + "\n", 0) != 0
+            && std::none_of(labelFilesRead.begin(), labelFilesRead.end(), [&](const std::string &p) { return Utils::samePath(p, path); })) {
+            std::ifstream before(path, std::ios::binary);
+            std::stringstream text;
+            text << before.rdbuf();
+            const std::string was = text.str();
+            if (was.find('\n') != std::string::npos && was.find('\n') + 1 < was.size() && was != content) {
+                std::filesystem::copy_file(path, path + ".bak", std::filesystem::copy_options::overwrite_existing, ec);
+                std::ostream& out = terminalOutput ? std::cerr : outStr;
+                if (ec) {
+                    out << "Error: " << path << " holds labels that were not loaded, and could not be copied to " << path << ".bak. Labels not saved\n";
+                    return false;
+                }
+                out << "The labels already in " << path << " were kept as " << path << ".bak\n";
+            }
+        }
+        if (!Utils::writeFileAtomic(path, content)) {
+            std::ostream& outerr = terminalOutput ? std::cerr : outStr;
+            outerr << termcolor::red << "Error:" << termcolor::reset << " could not write the label file " << path << std::endl;
+            return false;
+        }
+        labelsSaved = path + "\n" + content;
+        return true;
     }
 
     void GwPlot::addIdeogram(const std::string &path) {
@@ -1811,16 +1898,16 @@ namespace Manager {
     void GwPlot::setVariantSite(std::string &chrom, long start, std::string &chrom2, long stop) {
         this->clearCollections();
         this->regions.clear();
-        long rlen = stop - start;
+        const long first = std::min(start, stop), last = std::max(start, stop);  // a breakend's mate may come first
         bool isTrans = chrom != chrom2;
-        if (!isTrans && rlen <= opts.split_view_size) {
+        if (!isTrans && last - first <= opts.split_view_size) {
             regions.resize(1);
             regions[0].chrom = chrom;
-            regions[0].start = (1 > start - opts.pad) ? 1 : start - opts.pad;
-            regions[0].end = stop + opts.pad;
-            regions[0].markers = {{start, stop}};
+            regions[0].start = (1 > first - opts.pad) ? 1 : first - opts.pad;
+            regions[0].end = last + opts.pad;
+            regions[0].markers = {{first, last}};
             if (opts.tlen_yscale) {
-                opts.max_tlen = stop - start;
+                opts.max_tlen = last - first;
             }
         } else {
             regions.resize(2);
@@ -1838,15 +1925,39 @@ namespace Manager {
         }
     }
 
+    // Why a session can not be opened, or "" when it can
+    std::string GwPlot::sessionProblem(mINI::INIStructure &s) {
+        if (!s.has("data") || !s.has("show")) return "session file is missing 'data' or 'show' headings";
+        const std::string genome = s["data"].has("genome_path") ? s["data"]["genome_path"] : "";
+        if (!genome.empty() && !Utils::isRemote(genome) && !std::filesystem::exists(genome)) {
+            return "the session's reference genome was not found: " + genome;
+        }
+        return "";
+    }
+
+    // Opens a session file in place of what is open. Nothing changes if it can not be used
+    void GwPlot::openSession(const std::string &path) {
+        mINI::INIStructure s;
+        mINI::INIFile file(path);
+        if (!file.read(s)) throw std::runtime_error("could not read " + path);
+        const std::string problem = sessionProblem(s);
+        if (!problem.empty()) throw std::runtime_error(problem);
+        opts.session_file = path;
+        opts.seshIni = s;
+        opts.getOptionsFromSessionIni(opts.seshIni);
+        opts.theme.setAlphas();
+        loadSession();
+        fetchRefSeqs();
+    }
+
     // read tracks and data from session, other options already read IniOptions::getOptionsFromSessionIni
     void GwPlot::loadSession() {
-        if (undo) undo->clear();
         mINI::INIFile file(opts.session_file);
         file.read(opts.seshIni);
-        if (!opts.seshIni.has("data") || !opts.seshIni.has("show")) {
-            std::cerr << "Error: session file is missing 'data' heading. Invalid session file\n";
-            std::exit(-1);
-        }
+        const std::string problem = sessionProblem(opts.seshIni);
+        if (!problem.empty()) throw std::runtime_error(problem);
+        commitLabels();  // of the files closed below: they are still saved
+        if (undo) undo->clear();
         reference = opts.seshIni["data"]["genome_path"];
         opts.genome_tag = opts.seshIni["data"]["genome_tag"];
         if (opts.seshIni["data"].has("ideogram_path")) {
@@ -1891,9 +2002,10 @@ namespace Manager {
             fai = resolveTwoBitReference(reference, opts.ini_path) ? fai_load_quiet(reference.c_str()) : nullptr;
             if (fai == nullptr) {
                 std::cerr << "Error: reference genome could not be opened " << reference << std::endl;
-                std::exit(-1);
+                reference.clear();
+            } else {
+                std::cout << "Genome:  " << reference << std::endl;
             }
-            std::cout << "Genome:  " << reference << std::endl;
 #endif
         }
 
@@ -1911,6 +2023,9 @@ namespace Manager {
         regions.clear();
         filters.clear();
         variantTracks.clear();
+        currentVarTrack = nullptr;
+        markers.clear();
+        regionSelection = 0;
         bams.clear();
         hiddenBams.clear();
         headers.clear();
@@ -1927,6 +2042,7 @@ namespace Manager {
                 std::cerr << item.first << " data file does not exists: " << item.second << std::endl;
                 continue;
             }
+            try {
             if (Utils::startsWith(item.first, "bam")) {
                 bam_paths.push_back(item.second);
                 bamKeys.push_back(item.first);
@@ -1944,6 +2060,10 @@ namespace Manager {
                 std::string v = item.second;
                 addVariantTrack(v, 0, false, true);
             }
+            } catch (...) {  // the rest of the session is still worth opening
+                if (Utils::startsWith(item.first, "track") && tracks.size() > trackKeys.size()) tracks.pop_back();
+                std::cerr << "Warning: could not open " << item.first << " of the session: " << item.second << std::endl;
+            }
         }
 
         if (mode == Show::TILED && variantTracks.empty()) {
@@ -1952,15 +2072,20 @@ namespace Manager {
 
         size_t count = 0;
         for (const auto &item: opts.seshIni["show"]) {
-            if (Utils::startsWith(item.first, "region")) {
-                std::string rgn = item.second;
-                regions.push_back(Utils::parseRegion(rgn));
-            } else if (Utils::startsWith(item.first, "mode")) {
-                mode = (item.second == "tiled") ? Show::TILED : Show::SINGLE;
-            } else if (Utils::startsWith(item.first, "var") && count < variantTracks.size()) {
-                variantTracks[count].iterateToIndex(std::stoi(item.second) + (opts.number.x * opts.number.y));
-                variantTracks[count].blockStart = std::stoi(item.second);
-                count += 1;
+            try {
+                if (Utils::startsWith(item.first, "region")) {
+                    std::string rgn = item.second;
+                    regions.push_back(Utils::parseRegion(rgn));
+                } else if (Utils::startsWith(item.first, "mode")) {
+                    mode = (item.second == "tiled") ? Show::TILED : Show::SINGLE;
+                } else if (Utils::startsWith(item.first, "var") && count < variantTracks.size()) {
+                    const int first = std::max(0, std::stoi(item.second));
+                    variantTracks[count].iterateToIndex(first + (opts.number.x * opts.number.y));
+                    variantTracks[count].blockStart = first;
+                    count += 1;
+                }
+            } catch (...) {
+                std::cerr << "Warning: " << item.first << " of the session was not understood: " << item.second << std::endl;
             }
         }
         if (opts.seshIni["show"].has("column_widths")) {
@@ -1999,8 +2124,16 @@ namespace Manager {
                 bam_fit.insert(bam_paths.back());
         }
         if (opts.seshIni.has("commands")) {
+            // Older sessions list commands that switch a display option on or off. The option itself is
+            // saved too, so giving the command again would undo it
+            static const std::set<std::string> toggles = {"edges", "egdes", "expand-tracks", "soft-clips", "sc", "mm",
+                                                          "mismatches", "ins", "insertions", "indels", "mods"};
+            std::vector<std::string> commands;
             for (auto &item: opts.seshIni["commands"]) {
-                inputText = item.second;
+                if (!toggles.count(item.second.substr(0, item.second.find(' ')))) commands.push_back(item.second);
+            }
+            for (const auto &c : commands) {
+                inputText = c;
                 commandProcessed();
             }
         }
@@ -2022,6 +2155,15 @@ namespace Manager {
             } catch (...) {}
         }
 
+        for (size_t i = 0; i < regions.size(); ++i) {
+            const std::string key = "sort" + std::to_string(i);
+            if (!show.has(key)) continue;
+            int option = 0, pos = 0;
+            if (std::sscanf(show[key].c_str(), "%d:%d", &option, &pos) == 2) {
+                regions[i].sortOption = static_cast<Utils::SortType>(option);
+                regions[i].sortPos = pos;
+            }
+        }
         // The variant file and variant on show. The old pointer belonged to the tracks cleared above.
         currentVarTrack = nullptr;
         liveVariantIndex = -1;
@@ -2058,6 +2200,38 @@ namespace Manager {
         redraw = true;
     }
 
+    // Commands that bring back what a session has no option for
+    std::vector<std::string> GwPlot::sessionCommands() const {
+        std::vector<std::string> out;
+        for (const auto &f : filters) out.push_back("filter " + f.filter_str);
+        for (const auto &t : tracks) {
+            if (t.kind == HGW::FType::INTRON && t.bamIndex >= 0) {
+                out.push_back(std::string("introns ") + (t.sashimi ? "sashimi " : "bars ") + std::to_string(t.bamIndex));
+            }
+            if (t.kind == HGW::FType::MOTIF) out.push_back("motif " + t.motif + " stay");
+            if (t.kind != HGW::FType::ROI || regions.empty()) continue;
+            for (const auto &chrom : t.allBlocks) {
+                for (const auto &b : chrom.second.data) {
+                    std::string c = "roi " + b.chrom + ":" + std::to_string(b.start) + "-" + std::to_string(b.end);
+                    if (!b.name.empty()) c += " " + b.name;
+                    if (b.colour != 0) {
+                        char hex[16];
+                        std::snprintf(hex, sizeof(hex), " #%06X%02X", b.colour & 0xFFFFFF, b.colour >> 24);
+                        c += hex;
+                    }
+                    out.push_back(c);
+                }
+            }
+        }
+        for (const auto &m : markers) {
+            out.push_back("marker " + m.chrom + ":" + std::to_string(m.start) + "-" + std::to_string(m.end));
+        }
+        if (!opts.colour_by_tag.empty()) out.push_back("colour-by " + opts.colour_by_tag);
+        if (opts.sync_regions) out.push_back("sync-regions on");
+        if (!target_qname.empty()) out.push_back("find " + target_qname);
+        return out;
+    }
+
     void GwPlot::saveSession(const std::string &output_session = "") {
         // Leaving GW with nothing open (e.g. the genome chooser was closed) keeps the previous
         // session, so it can still be offered next time
@@ -2065,7 +2239,7 @@ namespace Manager {
         std::vector<std::string> track_paths;
         std::vector<std::pair<std::string, std::string>> extraShow;
         for (const auto &item: tracks) {
-            if (item.kind != HGW::FType::ROI) {
+            if (item.kind != HGW::FType::ROI && item.kind != HGW::FType::INTRON && item.kind != HGW::FType::MOTIF) {  // those are saved as commands
                 if (item.height_fraction > 0.0) {  // a height set by dragging or track-height
                     extraShow.emplace_back("track_height" + std::to_string(track_paths.size()),
                                            std::to_string(item.height_fraction));
@@ -2084,6 +2258,10 @@ namespace Manager {
             }
             if (bamFit(i)) extraShow.emplace_back("bam_fit" + std::to_string(i), "1");
         }
+        for (size_t i = 0; i < regions.size(); ++i) {
+            if (regions[i].sortOption == Utils::SortType::NONE) continue;
+            extraShow.emplace_back("sort" + std::to_string(i), std::to_string((int)regions[i].sortOption) + ":" + std::to_string(regions[i].sortPos));
+        }
         const Show shownMode = (mode == Show::SETTINGS) ? last_mode : mode;
         if (!variantTracks.empty() && variantFileSelection >= 0 && variantFileSelection < (int)variantTracks.size()) {
             extraShow.emplace_back("selected_file", std::to_string(variantFileSelection));
@@ -2095,13 +2273,14 @@ namespace Manager {
         for (const auto &item: variantTracks) {
             variant_paths_info.push_back({item.path, item.blockStart});
         }
+        std::vector<std::string> commands = sessionCommands();
         int xpos, ypos;
         glfwGetWindowPos(window, &xpos, &ypos);
 
         int windX, windY;
         glfwGetWindowSize(window, &windX, &windY);
         opts.saveCurrentSession(reference, ideogram_path, bam_paths, track_paths, regions, variant_paths_info,
-                                commandsApplied, output_session, (int)shownMode, xpos, ypos, monitorScale, windX, windY, 0,  // todo sortReadBy
+                                commands, output_session, (int)shownMode, xpos, ypos, monitorScale, windX, windY, 0,  // todo sortReadBy
                                 extraShow);
     }
 
@@ -2201,49 +2380,7 @@ namespace Manager {
 
                 resizeTriggered = false;
 
-                sContext->abandonContext();
-                // sk_sp<const GrGLInterface> interface = GrGLMakeNativeInterface();
-
-                // if (!interface) {
-                //     interface = GrGLMakeAssembledInterface(
-                //             nullptr,
-                //             [](void*, const char* name) -> GrGLFuncPtr {
-                //                 return (GrGLFuncPtr)glfwGetProcAddress(name);
-                //             }
-                //     );
-                // }
-                
-                // Detect ES vs desktop
-                const char* glVersionStr = (const char*)glGetString(GL_VERSION);
-                bool usingGLES = (glVersionStr && strstr(glVersionStr, "OpenGL ES") != nullptr);
-
-                sk_sp<const GrGLInterface> interface;
-                if (usingGLES) {
-                    interface = GrGLMakeAssembledGLESInterface(
-                        nullptr,
-                        [](void*, const char* name) -> GrGLFuncPtr {
-                            return (GrGLFuncPtr)glfwGetProcAddress(name);
-                        }
-                    );
-                } else {
-                    interface = GrGLMakeNativeInterface();
-                    if (!interface) {
-                        interface = GrGLMakeAssembledInterface(
-                            nullptr,
-                            [](void*, const char* name) -> GrGLFuncPtr {
-                                return (GrGLFuncPtr)glfwGetProcAddress(name);
-                            }
-                        );
-                    }
-                }
-                if (!interface) {
-                    std::cerr << "Error: could not create OpenGL interface\n";
-                    std::exit(-1);
-                }
-
 #if !defined(OLD_SKIA) || OLD_SKIA == 0
-                sContext = GrDirectContexts::MakeGL(interface).release();
-
                 GrGLFramebufferInfo framebufferInfo;
                 framebufferInfo.fFBOID = 0;
                 framebufferInfo.fFormat = GL_RGBA8;
@@ -2263,6 +2400,7 @@ namespace Manager {
                 }
 
                 SkSurfaceProps props(0, kUnknown_SkPixelGeometry);
+                sSurface->unref();  // drawn on the old size of the window; the context is kept
                 sSurface = SkSurfaces::WrapBackendRenderTarget(
                         sContext,
                         backendRenderTarget,
@@ -2281,8 +2419,6 @@ namespace Manager {
                 auto imageInfo = SkImageInfo::MakeN32Premul(fb_width, fb_height);
                 rasterSurface = SkSurfaces::Raster(imageInfo);
 #else
-                sContext = GrDirectContext::MakeGL(interface).release();
-
                 GrGLFramebufferInfo framebufferInfo;
                 framebufferInfo.fFBOID = 0;
                 framebufferInfo.fFormat = GL_RGBA8;
@@ -2294,6 +2430,7 @@ namespace Manager {
                     std::exit(-1);
                 }
 
+                sSurface->unref();
                 sSurface = SkSurface::MakeFromBackendRenderTarget(sContext,
                                                                   backendRenderTarget,
                                                                   kBottomLeft_GrSurfaceOrigin,
@@ -2606,6 +2743,29 @@ namespace Manager {
     }
 #endif  // __EMSCRIPTEN__
 
+    // Replaces the regions on show. The reads held belong to the old ones
+    void GwPlot::showRegions(const std::vector<Utils::Region> &r) {
+        clearCollections();
+        regions = r;
+        regionSelection = 0;
+        processed = false;
+        redraw = true;
+    }
+
+    // The list of regions may have moved in memory, or lost some, since the reads were loaded
+    void GwPlot::relinkCollections() {
+        for (size_t i = collections.size(); i-- > 0;) {
+            auto &cl = collections[i];
+            if (cl.regionIdx >= 0 && cl.regionIdx < (int)regions.size()) {
+                cl.region = &regions[cl.regionIdx];
+            } else {
+                cl.clear();
+                collections.erase(collections.begin() + (long)i);
+            }
+        }
+        if (regionSelection >= (int)regions.size()) regionSelection = 0;
+    }
+
     void GwPlot::clearCollections() {
 //        regions.clear();
         for (auto &cl: collections) {
@@ -2616,6 +2776,26 @@ namespace Manager {
             }
         }
         collections.clear();
+    }
+
+    // Views at or beyond low_memory are drawn without holding their reads, unless linking needs them
+    bool GwPlot::streamsReads(int regionLen) const {
+        return regionLen >= opts.low_memory && opts.link_op == 0 && !holdReads;
+    }
+
+    void GwPlot::streamReads(Segs::ReadCollection &cl, SkCanvas *canvas) {
+        cl.keepIntrons = std::any_of(tracks.begin(), tracks.end(), [&](const HGW::GwTrack &t) {
+            return t.kind == HGW::FType::INTRON && t.bamIndex == cl.bamIdx;
+        });
+        if (opts.threads == 1) {
+            HGW::iterDraw(cl, bams[cl.bamIdx], headers[cl.bamIdx], indexes[cl.bamIdx],
+                          &regions[cl.regionIdx], (bool) opts.max_coverage,
+                          filters, opts, canvas, fonts, bam_paths, ctx);
+        } else {
+            HGW::iterDrawParallel(cl, bams[cl.bamIdx], headers[cl.bamIdx], indexes[cl.bamIdx],
+                                  opts.threads, &regions[cl.regionIdx], (bool) opts.max_coverage,
+                                  filters, opts, canvas, fonts, pool, bam_paths, ctx);
+        }
     }
 
     void GwPlot::processBam() {  // collect reads, calc coverage and find y positions on plot
@@ -2685,7 +2865,7 @@ namespace Manager {
                     collections[idx].mmVector.clear();
                 }
 
-                if (reg->end - reg->start < opts.low_memory || opts.link_op != 0) {
+                if (!streamsReads(reg->end - reg->start)) {
 
                     HGW::collectReadsAndCoverage(collections[idx], b, hdr_ptr, index, opts.threads, reg,
                                                  (bool) opts.max_coverage, filters, pool, parse_mods_threshold,
@@ -3288,7 +3468,7 @@ namespace Manager {
                         cl.levelsStart.clear();
                         cl.levelsEnd.clear();
                         cl.linked.clear();
-                        for (auto &a : cl.readQueue) a.y = -1;
+                        for (auto &a : cl.readQueue) if (a.y != -2) a.y = -1;
                         Segs::findY(cl, cl.readQueue, opts.link_op, opts, false, cl.region->getSortOption());
                         cl.resetDrawState();
                         repack = true;
@@ -3433,6 +3613,7 @@ namespace Manager {
             featureNames = featureNamesJob.get();
         }
         if (key == featureNamesKey) return;
+        if (featureNamesJob.valid()) return;  // reading the last set: replacing it would wait for it
         featureNamesKey = key;
         // In-memory tracks are read here, files with an index are scanned in the background
         auto names = std::make_shared<std::vector<FeatureName>>();
@@ -3462,7 +3643,11 @@ namespace Manager {
 
     void GwPlot::waitForFeatureNames() {
         updateFeatureNames();
-        if (featureNamesJob.valid()) featureNames = featureNamesJob.get();
+        if (featureNamesJob.valid()) {
+            featureNames = featureNamesJob.get();
+            updateFeatureNames();  // tracks opened meanwhile
+            if (featureNamesJob.valid()) featureNames = featureNamesJob.get();
+        }
     }
 
     const FeatureName* GwPlot::findFeatureName(const std::string &name) const {
@@ -3552,6 +3737,7 @@ namespace Manager {
     }
 
     void GwPlot::drawScreen(bool force_buffered_reads) {
+        visited.follow(*this);
         syncLinkedRegions();
         // Every alignment redraw can reflect visual edits (including track drags).
         // Preserve the alignment frame queue used for partial redraws, but retire
@@ -3654,22 +3840,12 @@ namespace Manager {
 
                 // No read rows (alignments off): reads at the top of the pane would still reach a
                 // pixel or two up into the coverage (edges, insertion marks), so draw none
-                if (!cl.skipDrawingReads && cl.bamIdx >= 0 && shownBams > 0 && cl.readH > 0) {
+                if (!cl.skipDrawingReads && cl.bamIdx >= 0 && shownBams > 0 && (cl.readH > 0 || streamsReads(cl.regionLen))) {
                     if (coverageOnly(*cl.region)) {
-                        drawCoverageOnlyNote(body, cl);
-                    } else if (cl.regionLen >= opts.low_memory && !force_buffered_reads) {
-                        assert (opts.link_op == 0);
-                        // low memory mode will be used
+                        if (cl.readH > 0) drawCoverageOnlyNote(body, cl);
+                    } else if (streamsReads(cl.regionLen)) {
                         cl.clear();
-                        if (opts.threads == 1) {
-                            HGW::iterDraw(cl, bams[cl.bamIdx], headers[cl.bamIdx], indexes[cl.bamIdx],
-                                          &regions[cl.regionIdx], (bool) opts.max_coverage,
-                                          filters, opts, body, fonts, bam_paths, ctx);
-                        } else {
-                            HGW::iterDrawParallel(cl, bams[cl.bamIdx], headers[cl.bamIdx], indexes[cl.bamIdx],
-                                                  opts.threads, &regions[cl.regionIdx], (bool) opts.max_coverage,
-                                                  filters, opts, body, fonts, pool, bam_paths, ctx);
-                        }
+                        streamReads(cl, body);
                     } else {
                         Drawing::drawCollection(opts, cl, body, fonts, bam_paths, ctx);
                     }
@@ -3703,6 +3879,7 @@ namespace Manager {
         {
             SkAutoCanvasRestore keep(canvasR, true);
             clipToPage(canvasR);
+            Navigate::updateMotifTracks(*this);
             Drawing::drawTracks(opts, canvasR, tracks, regions, fonts, ctx, &collections);
         }
         Drawing::drawChromLocation(opts, fonts, regions, ideogram, canvasR, ctx);
@@ -3719,6 +3896,7 @@ namespace Manager {
     }
 
     void GwPlot::drawScreenNoBuffer() {
+        visited.follow(*this);
         syncLinkedRegions();
         if (!variantTracks.empty()) imageCache.clear();
         //        std::chrono::high_resolution_clock::time_point initial = std::chrono::high_resolution_clock::now();
@@ -4486,7 +4664,7 @@ namespace Manager {
         fb_width = width;
         fb_height = height;
         showUIOverlay = false;
-        regions = currentVarTrack->multiRegions[index];
+        showRegions(currentVarTrack->multiRegions[index]);
         for (auto& rgn : regions) {
             rgn.sortOption = tileSortOption;
             rgn.sortPos = tileSortPos;
@@ -4629,7 +4807,7 @@ namespace Manager {
                     rect.setXYWH(b.xStart, b.yStart, newWidth, newHeight);
                 }
                 rasterCanvas->drawImageRect(img, rect, sampOpts);
-                if (currentVarTrack->multiLabels.empty()) {
+                if (i >= (int)currentVarTrack->multiLabels.size()) {
                     ++i; continue;
                 }
                 if (i - bStart != mouseOverTileIndex) {
@@ -4653,6 +4831,8 @@ namespace Manager {
 
     void GwPlot::runDrawOnCanvas(SkCanvas *canvas, bool force_buffered_reads) {
         fetchRefSeqs();
+        if (force_buffered_reads && !holdReads) processed = false;  // the reads held may be none
+        holdReads = force_buffered_reads;
         if (coverageOnlyStale()) processed = false;
         processBam();
         setScaling();
@@ -4678,23 +4858,13 @@ namespace Manager {
             clipToPage(canvas);  // a saved PDF or SVG shows the page as it is scrolled on screen
             canvas->drawPaint(opts.theme.bgPaint);
 
-            if (!cl.skipDrawingReads && cl.bamIdx >= 0 && !bams.empty() && cl.readH > 0) {  // none with no read rows
+            if (!cl.skipDrawingReads && cl.bamIdx >= 0 && !bams.empty() && (cl.readH > 0 || streamsReads(cl.regionLen))) {  // none with no read rows
 
                 if (coverageOnly(*cl.region)) {
-                    drawCoverageOnlyNote(canvas, cl);
-                } else if (cl.regionLen >= opts.low_memory && !force_buffered_reads) {
-                    assert (opts.link_op == 0);
-                    // low memory mode will be used
+                    if (cl.readH > 0) drawCoverageOnlyNote(canvas, cl);
+                } else if (streamsReads(cl.regionLen)) {
                     cl.clear();
-                    if (opts.threads == 1) {
-                        HGW::iterDraw(cl, bams[cl.bamIdx], headers[cl.bamIdx], indexes[cl.bamIdx],
-                                      &regions[cl.regionIdx], (bool) opts.max_coverage,
-                                      filters, opts, canvas, fonts, bam_paths, ctx);
-                    } else {
-                        HGW::iterDrawParallel(cl, bams[cl.bamIdx], headers[cl.bamIdx], indexes[cl.bamIdx],
-                                              opts.threads, &regions[cl.regionIdx], (bool) opts.max_coverage,
-                                              filters, opts, canvas, fonts, pool, bam_paths, ctx);
-                    }
+                    streamReads(cl, canvas);
                 } else {
                     Drawing::drawCollection(opts, cl, canvas, fonts, bam_paths, ctx);
                 }
@@ -4713,6 +4883,7 @@ namespace Manager {
         {
             SkAutoCanvasRestore keep(canvas, true);
             clipToPage(canvas);
+            Navigate::updateMotifTracks(*this);
             Drawing::drawTracks(opts, canvas, tracks, regions, fonts, ctx, &collections);
         }
         Drawing::drawChromLocation(opts, fonts, regions, ideogram, canvas, ctx);
@@ -4729,7 +4900,7 @@ namespace Manager {
 //        std::chrono::high_resolution_clock::time_point initial = std::chrono::high_resolution_clock::now();
         const int shownBams = visibleBams();
         if (shownBams == 0) {
-            if (!bams.empty()) runDrawOnCanvas(canvas, false);  // all hidden: tracks only
+            runDrawOnCanvas(canvas, false);  // none open, or all hidden: tracks only
             return;
         }
         canvas->drawPaint(opts.theme.bgPaint);
@@ -4814,16 +4985,8 @@ namespace Manager {
 
             if (!cl.skipDrawingReads && coverageOnly(*cl.region)) {
                 drawCoverageOnlyNote(canvas, cl);
-            } else if (!cl.skipDrawingReads && cl.readH > 0) {  // none with no read rows
-                if (opts.threads == 1) {
-                    HGW::iterDraw(cl, bams[cl.bamIdx], headers[cl.bamIdx], indexes[cl.bamIdx],
-                                  &regions[cl.regionIdx], (bool) opts.max_coverage,
-                                  filters, opts, canvas, fonts, bam_paths, ctx);
-                } else {
-                    HGW::iterDrawParallel(cl, bams[cl.bamIdx], headers[cl.bamIdx], indexes[cl.bamIdx],
-                                          opts.threads, &regions[cl.regionIdx], (bool) opts.max_coverage,
-                                          filters, opts, canvas, fonts, pool, bam_paths, ctx);
-                }
+            } else if (!cl.skipDrawingReads) {
+                streamReads(cl, canvas);
             }
             canvas->restore();
         }
@@ -4835,6 +4998,7 @@ namespace Manager {
         Drawing::drawRef(opts, regions, canvas, fonts, ctx);
         Drawing::drawTranslationTrack(opts, regions, canvas, fonts, ctx, translation_hover_frame, translation_hover_active);
         Drawing::drawBorders(opts, canvas, tracks, ctx);
+        Navigate::updateMotifTracks(*this);
         Drawing::drawTracks(opts, canvas, tracks, regions, fonts, ctx, &collections);
         Drawing::drawChromLocation(opts, fonts, regions, ideogram, canvas, ctx);
         if (selectedBasePos >= 0) {
@@ -4917,7 +5081,7 @@ namespace Manager {
         for (auto &cl: collections) {
             cl.resetDrawState();
         }
-        auto pdfDocument = SkPDF::MakeDocument(&buffer);
+        auto pdfDocument = PdfExport::makeDocument(&buffer);
         SkCanvas *canvas = pdfDocument->beginPage(opts.dimensions.x, opts.dimensions.y);
         setImageSize(opts.dimensions.x, opts.dimensions.y);
         if (opts.link_op == 0 && !force_buffered_reads) {

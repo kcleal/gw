@@ -355,6 +355,7 @@ namespace Themes {
             custom_theme_name = custom_themes[selected].name;
             theme_str = custom_themes[selected].base;
             custom_theme_colors = custom_themes[selected].colors;
+            custom_theme_loaded = true;
             custom_theme_error.clear();
             return true;
         } catch (const std::runtime_error& e) { custom_theme_error = e.what(); return false;
@@ -365,8 +366,13 @@ namespace Themes {
         try {
             // Disabled built-in themes must not change a saved custom theme's base.
             if (custom_theme_enabled || custom_theme_save_pending || custom_themes.empty()) storeCustomTheme();
-            std::ofstream out(customThemePath());
-            if (!out) throw std::runtime_error("Cannot write " + customThemePath().string());
+            const std::filesystem::path path = customThemePath();
+            // A file with a mistake in it was not loaded: keep it beside the new one
+            if (!custom_theme_loaded && std::filesystem::exists(path)) {
+                std::error_code ec;
+                std::filesystem::copy_file(path, path.string() + ".bak", std::filesystem::copy_options::skip_existing, ec);
+            }
+            std::ostringstream out;
             out << "{\n  \"version\": 1,\n  \"themes\": [";
             for (size_t i = 0; i < custom_themes.size(); ++i) {
                 const auto& saved = custom_themes[i];
@@ -385,8 +391,9 @@ namespace Themes {
                 }
                 out << "\n      }\n    }";
             }
-            out << "\n  ]\n}\n"; out.flush();
-            if (!out) throw std::runtime_error("Cannot save theme JSON");
+            out << "\n  ]\n}\n";
+            if (!Utils::writeFileAtomic(path.string(), out.str())) throw std::runtime_error("Cannot write " + path.string());
+            custom_theme_loaded = true;
             custom_theme_error.clear(); return true;
         } catch (const std::runtime_error& e) { custom_theme_error = e.what(); return false;
         } catch (const std::exception& e) { custom_theme_error = e.what(); return false; }
@@ -402,8 +409,8 @@ namespace Themes {
             myIni["general"]["theme"] = theme_str;
             myIni["custom_theme"]["enabled"] = custom_theme_enabled ? "true" : "false";
             myIni["custom_theme"]["name"] = custom_theme_name;
-            mINI::INIFile file(ini_path);
-            if (!file.write(myIni, true)) throw std::runtime_error("Cannot save " + ini_path);
+            std::string err;
+            if (!writeIni(err)) throw std::runtime_error("Cannot save the settings: " + err);
 #ifdef __EMSCRIPTEN__
             saveIniChanges(); // Also flush MemFS to IndexedDB.
 #endif

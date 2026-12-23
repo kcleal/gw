@@ -106,9 +106,10 @@ namespace Segs {
 
     struct EXPORT Align {
         bam1_t *delegate;
-        int cov_start, cov_end, orient_pattern, left_soft_clip, right_soft_clip, y, edge_type, sort_tag;
-        uint32_t pos, reference_end;
-        bool has_SA;
+        // Zero until align_init reads the record: reads are moved about before then
+        int cov_start{0}, cov_end{0}, orient_pattern{0}, left_soft_clip{0}, right_soft_clip{0}, y{0}, edge_type{0}, sort_tag{0};
+        uint32_t pos{0}, reference_end{0};
+        bool has_SA{false};
         std::vector<ABlock> blocks;
         std::vector<InsItem> any_ins;
         std::vector<ModItem> any_mods;
@@ -190,6 +191,13 @@ namespace Segs {
     typedef ankerl::unordered_dense::map< std::string, std::vector< Align* >, StringHash, std::equal_to<>> map_t;
     typedef ankerl::unordered_dense::map< std::string, int, StringHash, std::equal_to<>> qname_y_map_t;
 
+    // One splice (an N in the CIGAR) of one read
+    struct RawIntron {
+        int donor;     // first intronic ref base (0-based)
+        int acceptor;  // first exonic ref base after the intron
+        int8_t strand;     // 1 fwd, 2 rev, 0 unknown
+    };
+
     class EXPORT ReadCollection {
     public:
         ReadCollection() {};
@@ -219,6 +227,10 @@ namespace Segs {
         int rowLimit(int ylim) const { return rows > 0 ? rows : ylim; }
         // Fit (autoscale) state, used only when the pane is fitted: GwPlot::fitCollection
         std::vector<int> expandedInsPos;
+        // Splices of the reads, kept when they are drawn without being held and a splice-junction
+        // track needs them
+        bool keepIntrons{false};
+        std::vector<RawIntron> introns;
         std::vector<float> sampledCov;    // max-view: depth in evenly spaced bins; reads are not loaded
         std::string sampledChrom;         // the region sampledCov was made for
         int sampledStart{0}, sampledEnd{0};
