@@ -54,7 +54,7 @@
  * 2. Add function to run_command_map below
  * 3. Describe it in commands() in help.cpp. The terminal help, the Help window and the command box all
  *    use that entry, and its flags say whether it is listed and if it runs as soon as it is picked
- * 4. If it changes a setting, add the setting to settings() in help.cpp and register it with optionFromStr,
+ * 4. For a new setting, add the setting to settings() in help.cpp and register it with optionFromStr,
  *    getCommandSwitchValue, applyBoolOption, applyKeyboardKeyOption etc as needed
  * 5. Optionally add a setting to .gw.ini
  * 6. If new option should be saved in a session add it to saveCurrentSession in themes.cpp
@@ -2152,6 +2152,23 @@ namespace Commands {
         return reason;
     }
 
+    int colourFromName(const std::string& name) {
+#define P(paint) {#paint, Themes::GwPaint::paint}
+        static const std::unordered_map<std::string, int> paints = {
+            P(bgPaint), P(bgMenu), P(fcNormal), P(fcDel), P(fcDup), P(fcInvF), P(fcInvR), P(fcTra),
+            P(fcIns), P(fcSoftClip), P(fcA), P(fcT), P(fcC), P(fcG), P(fcN), P(fcCoverage), P(fcTrack),
+            P(fcNormal0), P(fcDel0), P(fcDup0), P(fcInvF0), P(fcInvR0), P(fcTra0), P(fcSoftClip0),
+            P(fcBigWig), P(mate_fc), P(mate_fc0), P(ecMateUnmapped), P(ecSplit), P(ecSelected), P(lcJoins),
+            P(lcCoverage), P(lcLightJoins), P(lcGTFJoins), P(lcLabel), P(lcBright), P(lcGap), P(tcDel),
+            P(tcIns), P(tcLabels), P(tcBackground), P(fcMarkers), P(fcRoi), P(fcSelectedBase),
+            P(fcSelectedCodon), P(lcSelectedBase), P(lcCodonTick), P(fc5mc), P(fc5hmc), P(fcOther),
+            P(fcUnmod), P(fcDelDot), P(fcAccent),
+        };
+#undef P
+        auto it = paints.find(name);
+        return it == paints.end() ? -1 : it->second;
+    }
+
     Err update_colour(Plot* p, std::string& command, std::vector<std::string> parts, std::ostream& out) {
         p->redraw = true;
         if (parts.size() != 6) {
@@ -2169,54 +2186,10 @@ namespace Commands {
         refreshKeepingOrder(p);
         Themes::GwPaint e{};
         std::string &c = parts[1];
-        if (c == "bgPaint") { e = Themes::GwPaint::bgPaint; }
-        else if (c == "bgMenu") { e = Themes::GwPaint::bgMenu; }
-        else if (c == "fcNormal") { e = Themes::GwPaint::fcNormal; }
-        else if (c == "fcDel") { e = Themes::GwPaint::fcDel; }
-        else if (c == "fcDup") { e = Themes::GwPaint::fcDup; }
-        else if (c == "fcInvF") { e = Themes::GwPaint::fcInvF; }
-        else if (c == "fcInvR") { e = Themes::GwPaint::fcInvR; }
-        else if (c == "fcTra") { e = Themes::GwPaint::fcTra; }
-        else if (c == "fcIns") { e = Themes::GwPaint::fcIns; }
-        else if (c == "fcSoftClip") { e = Themes::GwPaint::fcSoftClip; }
-        else if (c == "fcA") { e = Themes::GwPaint::fcA; }
-        else if (c == "fcT") { e = Themes::GwPaint::fcT; }
-        else if (c == "fcC") { e = Themes::GwPaint::fcC; }
-        else if (c == "fcG") { e = Themes::GwPaint::fcG; }
-        else if (c == "fcN") { e = Themes::GwPaint::fcN; }
-        else if (c == "fcCoverage") { e = Themes::GwPaint::fcCoverage; }
-        else if (c == "fcTrack") { e = Themes::GwPaint::fcTrack; }
-        else if (c == "fcNormal0") { e = Themes::GwPaint::fcNormal0; }
-        else if (c == "fcDel0") { e = Themes::GwPaint::fcDel0; }
-        else if (c == "fcDup0") { e = Themes::GwPaint::fcDup0; }
-        else if (c == "fcInvF0") { e = Themes::GwPaint::fcInvF0; }
-        else if (c == "fcInvR0") { e = Themes::GwPaint::fcInvR0; }
-        else if (c == "fcTra0") { e = Themes::GwPaint::fcTra0; }
-        else if (c == "fcSoftClip0") { e = Themes::GwPaint::fcSoftClip0; }
-        else if (c == "fcBigWig") { e = Themes::GwPaint::fcBigWig; }
-        else if (c == "mate_fc") { e = Themes::GwPaint::mate_fc; }
-        else if (c == "mate_fc0") { e = Themes::GwPaint::mate_fc0; }
-        else if (c == "ecMateUnmapped") { e = Themes::GwPaint::ecMateUnmapped; }
-        else if (c == "ecSplit") { e = Themes::GwPaint::ecSplit; }
-        else if (c == "ecSelected") { e = Themes::GwPaint::ecSelected; }
-        else if (c == "lcJoins") { e = Themes::GwPaint::lcJoins; }
-        else if (c == "lcCoverage") { e = Themes::GwPaint::lcCoverage; }
-        else if (c == "lcLightJoins") { e = Themes::GwPaint::lcLightJoins; }
-        else if (c == "lcGTFJoins") { e = Themes::GwPaint::lcGTFJoins; }
-        else if (c == "lcLabel") { e = Themes::GwPaint::lcLabel; }
-        else if (c == "lcBright") { e = Themes::GwPaint::lcBright; }
-        else if (c == "lcGap") { e = Themes::GwPaint::lcGap; }
-        else if (c == "tcDel") { e = Themes::GwPaint::tcDel; }
-        else if (c == "tcIns") { e = Themes::GwPaint::tcIns; }
-        else if (c == "tcLabels") { e = Themes::GwPaint::tcLabels; }
-        else if (c == "tcBackground") { e = Themes::GwPaint::tcBackground; }
-        else if (c == "fcMarkers") { e = Themes::GwPaint::fcMarkers; }
-        else if (c == "fcRoi") { e = Themes::GwPaint::fcRoi; }
-        else if (c == "fcSelectedBase") { e = Themes::GwPaint::fcSelectedBase; }
-        else if (c == "fcSelectedCodon") { e = Themes::GwPaint::fcSelectedCodon; }
-        else if (c == "lcSelectedBase") { e = Themes::GwPaint::lcSelectedBase; }
-        else if (c == "lcCodonTick") { e = Themes::GwPaint::lcCodonTick; }
-        else if (c =="fc5mc") {
+        const int named = colourFromName(c);
+        if (named >= 0) e = (Themes::GwPaint)named;
+        // Modifications have a paint for each level of certainty
+        if (c == "fc5mc") {
             e = Themes::GwPaint::fc5mc;
             alpha = 63;
             for (size_t i=0; i < 4; ++i) {
@@ -2240,8 +2213,6 @@ namespace Commands {
                 alpha += 64;
             }
         }
-        else if (c == "fcDelDot") { e = Themes::GwPaint::fcDelDot; }
-        else if (c == "fcAccent") { e = Themes::GwPaint::fcAccent; }
         else if (c == "fcUnmod") {
             e = Themes::GwPaint::fcUnmod;
             alpha = 63;
@@ -2269,7 +2240,7 @@ namespace Commands {
             refreshKeepingOrder(p);
             return Err::NONE;
         }
-        else {
+        else if (named < 0) {
             return Err::OPTION_NOT_UNDERSTOOD;
         }
         p->opts.theme.setPaintARGB(e, alpha, red, green, blue);
@@ -3822,6 +3793,53 @@ namespace Commands {
     // Command functions capture these parameters only
     #define PARAMS [](Commands::Plot* p, std::string& command, std::vector<std::string>& parts, std::ostream& out) -> Err
 
+    // 'set' lists the settings, 'set NAME' shows one, and 'set NAME VALUE' changes and saves it, as the
+    // Settings window does
+    static void set_command(Plot* p, const std::string& command, std::ostream& out) {
+        std::istringstream words(command);
+        std::string name, value;
+        words >> name >> name;
+        std::getline(words, value);  // the rest, as names of files and tracks may have spaces
+        Utils::trim(value);
+        if (command == "set" || name == "set") name.clear();
+        std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return c == '-' ? '_' : (char)std::tolower(c); });
+        auto show = [&](const Help::Setting& s) {
+            out << termcolor::green << s.key << termcolor::reset << " = " << Menu::settingValue(p->opts, s.key) << "\n";
+        };
+        if (name.empty()) {
+            for (const auto& s : Help::settings()) show(s);
+            return;
+        }
+        const Help::Setting* setting = Help::findSetting(name);
+        if (!setting) {
+            out << termcolor::red << "Error:" << termcolor::reset << " no setting called '" << name << "'; 'set' lists them\n";
+            return;
+        }
+        if (value.empty()) {
+            show(*setting);
+            out << setting->summary << "\n";
+            return;
+        }
+        if (!p->window) {  // a script or a server should not change what is saved
+            out << termcolor::red << "Error:" << termcolor::reset << " settings can only be changed in the GW window\n";
+            return;
+        }
+        if (p->undo) p->undo->absorb();
+        const std::string problem = Menu::changeSetting(p, name, value);
+        if (!problem.empty()) {
+            out << termcolor::red << "Error:" << termcolor::reset << " " << problem << "\n";
+            return;
+        }
+        refreshKeepingOrder(p);
+        if (p->undo) p->undo->absorb();  // the file keeps the change, so undo does not take back half of it
+        show(*setting);
+        if (!p->opts.saveSettings()) {
+            out << termcolor::red << "Error:" << termcolor::reset << " not saved: " << p->opts.settings_save_error << "\n";
+        } else if (name == "font" || name == "threads") {
+            out << "Used from the next start\n";
+        }
+    }
+
     using CommandMap = std::unordered_map<std::string,
                                           std::function<Err(Plot*, std::string&, std::vector<std::string>&, std::ostream& out)>>;
 
@@ -3943,7 +3961,7 @@ namespace Commands {
     }
 
     std::vector<std::string> commandNames() {
-        std::vector<std::string> names = {"undo", "redo"};  // handled before the map
+        std::vector<std::string> names = {"undo", "redo", "set"};  // handled before the map
         for (const auto& c : commandMap()) names.push_back(c.first);
         return names;
     }
@@ -3958,6 +3976,12 @@ namespace Commands {
                 if (step.empty()) out << "Nothing to " << command << "\n";
                 else out << (undoing ? "Undid: " : "Redid: ") << step << "\n";
             }
+            p->redraw = true;
+            p->inputText = "";
+            return;
+        }
+        if (command == "set" || Utils::startsWith(command, "set ")) {  // saved, so not a step, nor part of a session
+            set_command(p, command, out);
             p->redraw = true;
             p->inputText = "";
             return;

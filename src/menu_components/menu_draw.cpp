@@ -22,7 +22,7 @@ namespace Menu {
 
 void warnRestart() {
     std::cerr << termcolor::yellow
-              << "\nPlease click the save button and restart gw to apply changes"
+              << "\nRestart GW to use the new window size"
               << termcolor::reset << std::endl;
 }
 

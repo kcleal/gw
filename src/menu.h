@@ -57,6 +57,11 @@ namespace Menu {
 
     void processTextEntry(Themes::IniOptions &opts, std::string &inputText);
 
+    // Change a setting listed in help.cpp as the Settings window does, without saving it. Returns what is
+    // wrong with the value, or "" if it was applied
+    EXPORT std::string changeSetting(Manager::GwPlot* plot, const std::string& key, const std::string& value);
+    EXPORT std::string settingValue(const Themes::IniOptions& opts, const std::string& key);  // as saved, or ""
+
     int getCommandSwitchValue(Themes::IniOptions &opts, std::string &cmd_s, bool &drawLine);
 
     // Cached settings preview uses a file-independent example and production drawing.

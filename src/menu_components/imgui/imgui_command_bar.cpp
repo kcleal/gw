@@ -309,8 +309,14 @@ void drawUsage(Manager::GwPlot* plot, const CommandBarState& s, float barTop) {
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings |
                  ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_AlwaysAutoResize);
     ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
-    ImGui::Text("%s %s", c->name, c->args);
-    const std::string more = std::string(c->summary) + ".  'help " + c->name + "' for more";
+    const Help::Setting* setting = nullptr;
+    if (std::strcmp(c->name, "set") == 0) {  // once one is named, what that is
+        const std::string rest = s.buf + 4;
+        setting = Help::findSetting(rest.substr(0, rest.find(' ')));
+    }
+    if (setting) ImGui::Text("set %s value", setting->key);
+    else ImGui::Text("%s %s", c->name, c->args);
+    const std::string more = setting ? setting->summary : std::string(c->summary) + ".  'help " + c->name + "' for more";
     if (ImGui::GetIO().DisplaySize.x - ImGui::GetItemRectMax().x > ImGui::CalcTextSize(more.c_str()).x + charW * 5) ImGui::SameLine(0, charW * 3);
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
     ImGui::TextUnformatted(more.c_str());

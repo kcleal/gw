@@ -37,6 +37,12 @@ page. With `scroll`, hold `CTRL` and use the wheel to zoom.
 Each section can also be opened from the command bar: `settings`, `general`, `genomes`,
 `interaction`, `labelling`, `navigation`, `tracks`, `thresholds`, `keymap`.
 
+`set NAME VALUE` changes one setting from the command bar and saves it, e.g. `set ylim 100`. Main
+menu → Help → Settings lists them all: click a name to fill in its command with the present value.
+
+`splice_cluster_eps` and `min_junction_reads` (General) set how [splice junctions]({{ site.baseurl }}/guide/tracks.html#splice-junctions)
+are merged and how many reads one needs.
+
 ## Reference genomes
 
 A reference genome is a unique genome-tag (e.g. `hg19`, `t2t`) plus a local or online FASTA path.

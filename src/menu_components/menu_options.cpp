@@ -69,6 +69,7 @@ Option optionFromStr(std::string &name,
         {"variant_distance", Int},
         {"mods_qual_threshold", Int},
         {"translation_code", Int},
+        {"splice_cluster_eps", Int}, {"min_junction_reads", Int},
         {"mod", Int}, {"low_memory", Int}, {"max_view", Int},
 
         {"scroll_speed", Float},
@@ -137,6 +138,8 @@ void applyIntOption(Option &new_opt, Themes::IniOptions &opts) {
         else if (new_opt.name == "variant_distance") { opts.variant_distance = std::max(1, v); }
         else if (new_opt.name == "mods_qual_threshold") { opts.mods_qual_threshold = std::min(std::max(0, v), 255); new_opt.value = std::to_string(opts.mods_qual_threshold); }
         else if (new_opt.name == "translation_code") { opts.translation_code = std::max(1, v); }
+        else if (new_opt.name == "splice_cluster_eps") { opts.splice_cluster_eps = std::max(0, v); }
+        else if (new_opt.name == "min_junction_reads") { opts.min_junction_reads = std::max(1, v); }
         else if (new_opt.name == "low_memory") { opts.low_memory = std::max(1, v); }
         else if (new_opt.name == "max_view") { opts.max_view = std::max(0, v); }
         else {

@@ -33,6 +33,7 @@ namespace Help {
     //   prose         consecutive lines are one paragraph, blank lines separate paragraphs
     //   # Heading
     //   - term | meaning
+    //   + term | meaning     a term that can follow the command, so the Help window can fill it in
     //   > example     # comment
     struct Command {
         const char* name;
@@ -54,8 +55,11 @@ namespace Help {
         enum Kind { Text, Heading, Term, Example, Gap } kind;
         std::string text;     // paragraph, heading, term, or the command to type
         std::string meaning;  // of a term, or the comment after an example
+        bool fills = false;   // a term given with '+'
     };
     EXPORT std::vector<ManualLine> parseManual(const char* manual);
+    // What the Help window puts in the command box: the command, ready for its arguments or the one given
+    EXPORT std::string startOf(const Command& c, const std::string& argument = "");
 
     struct HotKey {
         Category category;
@@ -68,12 +72,13 @@ namespace Help {
     std::string keyName(int glfwKey);
 
     struct Setting {
-        const char* section;
+        const char* section;  // as on the pages of the Settings window
         const char* key;
         const char* summary;
     };
     EXPORT const std::vector<Setting>& settings();
-    EXPORT const char* settingSummary(const std::string& key);  // nullptr if unknown
+    EXPORT const Setting* findSetting(const std::string& key);  // nullptr if unknown
+    EXPORT const char* settingSummary(const std::string& key);
 
     // What the marks in the plot mean. The Help window draws each glyph with the theme's colours
     enum class Glyph {

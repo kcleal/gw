@@ -18,4 +18,7 @@ namespace Commands {
     // Every name a command can be typed as, for checking that each has help
     EXPORT std::vector<std::string> commandNames();
 
+    // The Themes::GwPaint that 'colour NAME' sets, or -1
+    EXPORT int colourFromName(const std::string& name);
+
 }

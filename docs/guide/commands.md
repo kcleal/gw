@@ -20,7 +20,9 @@ Unrecognised text is echoed to the terminal — useful for notes.
 - `help COMMAND` or `man COMMAND` gives the details, with examples
 - `help key` explains the colours and symbols
 
-In the GW window these open the Help window. The text is also printed to the terminal.
+In the GW window these open the Help window. The text is also printed to the terminal. There, click
+the name of a command, one of its options or an example to put it in the command bar, ready to
+change or run.
 
 Commands can also be applied at launch: `gw hg38 -b a.bam -r chr1 -c 'sort strand'`.
 
@@ -829,6 +831,21 @@ Sub-commands save specific data:
     save genome hg38         # reference genome by tag
     save labels labels.tsv   # label table
     save session s.ini       # session file
+
+<br>
+
+- ## set
+
+Change a setting and save it, as in the settings panel. It applies straight away and is kept in
+`.gw.ini`, while commands such as `ylim` last until GW closes. `undo` does not change a saved
+setting back. The names are those of the settings panel; `on` and `off` also work for `true` and
+`false`. Settings can only be changed from the GW window, not in a script.
+
+    set                      # list every setting and its value
+    set ylim                 # show one
+    set ylim 100
+    set mouse_wheel scroll
+    set labels PASS,FAIL
 
 <br>
 

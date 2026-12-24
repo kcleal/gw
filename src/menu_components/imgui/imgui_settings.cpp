@@ -99,6 +99,18 @@ static void applySettingValue(const std::string& key, Themes::MenuTable mt, Opti
         case Path:
             applyPathOption(opt, opts);
             break;
+        case Bool:
+            applyBoolOption(opt, opts);
+            if (plot && key == "dock_windows") plot->setAllDocked(opts.dock_windows);
+            if (plot && key == "mods_unmodified") {
+                plot->processed = false;  // reads are drawn again, not just the cached image
+                plot->imageCache.clear();
+                plot->imageCacheQueue.clear();
+            }
+            break;
+        case ThemeOption: applyThemeOption(opt, opts); break;
+        case LinkOption: applyLinkOption(opt, opts); break;
+        case WheelOption: applyWheelOption(opt, opts); break;
         default:
             applyStringOption(opt, opts);
             if (plot) {
@@ -109,6 +121,97 @@ static void applySettingValue(const std::string& key, Themes::MenuTable mt, Opti
             break;
     }
     if (plot) plot->redraw = true;
+}
+
+static bool settingTable(const std::string& key, Themes::MenuTable& mt) {
+    const Help::Setting* s = Help::findSetting(key);
+    if (!s) return false;
+    static const std::unordered_map<std::string, Themes::MenuTable> tables = {
+        {"General", Themes::MenuTable::GENERAL}, {"View thresholds", Themes::MenuTable::VIEW_THRESHOLDS},
+        {"Navigation", Themes::MenuTable::NAVIGATION}, {"Interaction", Themes::MenuTable::INTERACTION},
+        {"Labelling", Themes::MenuTable::LABELLING}};
+    auto it = tables.find(s->section);
+    if (it == tables.end()) return false;
+    mt = it->second;
+    return true;
+}
+
+std::string settingValue(const Themes::IniOptions& opts, const std::string& key) {
+    Themes::MenuTable mt;
+    if (!settingTable(key, mt)) return "";
+    if (key == "theme" && opts.custom_theme_enabled) return "custom:" + opts.custom_theme_name;
+    const auto section = opts.myIni.get(getMenuKey(mt));
+    return section.has(key) ? section.get(key) : "";
+}
+
+std::string changeSetting(Manager::GwPlot* plot, const std::string& key, const std::string& typed) {
+    Themes::MenuTable mt;
+    if (!settingTable(key, mt)) return "no setting called '" + key + "'";
+    std::string name = key, value = typed;
+    const OptionKind kind = optionFromStr(name, mt, value).kind;
+    auto number = [&](double low, double high) {
+        double v = 0;
+        size_t used = 0;
+        try { v = std::stod(value, &used); } catch (...) {}
+        return used == value.size() && v >= low && v <= high;  // false for nan
+    };
+    switch (kind) {
+        case Bool:
+            for (const char* yes : {"on", "yes", "1", "True"}) if (value == yes) value = "true";
+            for (const char* no : {"off", "no", "0", "False"}) if (value == no) value = "false";
+            if (value != "true" && value != "false") return key + " is true or false";
+            break;
+        case Int: {
+            const bool zero = key == "soft_clip" || key == "max_view" || key == "mods_qual_threshold" || key == "splice_cluster_eps";
+            int low = zero ? 0 : 1, high = 999999999;
+            if (key == "font_size") { low = 6; high = 48; }
+            if (key == "mods_qual_threshold") high = 255;
+            if (!isDigits(value) || !number(low, high))
+                return key + " is a whole number" + (high < 999999999 ? " from " + std::to_string(low) + " to " + std::to_string(high)
+                                                                      : ", " + std::to_string(low) + " or more");
+            break;
+        }
+        case Float: {
+            const bool share = key == "tabix_track_height";
+            if (!number(0, share ? 1 : 1000)) return key + (share ? " is a number from 0 to 1" : " is a number, 0 or more");
+            break;
+        }
+        case IntByInt: {
+            const int most = key == "number" ? 50 : 20000;
+            int x = 0, y = 0, end = 0;
+            if (std::sscanf(value.c_str(), "%dx%d%n", &x, &y, &end) != 2 || end != (int)value.size() || x < 1 || y < 1 || x > most || y > most)
+                return key + " is a width and height, such as " + (key == "number" ? "3x3" : "1366x768");
+            break;
+        }
+        case KeyboardKey: {
+            std::unordered_map<std::string, int> keys;
+            Keys::getKeyTable(keys);
+            for (auto& c : value) c = (char)std::toupper((unsigned char)c);
+            if (!keys.count(value)) return "there is no key called " + value;
+            break;
+        }
+        case LinkOption:
+            if (value != "none" && value != "sv" && value != "all") return "link is none, sv or all";
+            break;
+        case WheelOption:
+            if (value != "zoom" && value != "scroll") return "mouse_wheel is zoom or scroll";
+            break;
+        case ThemeOption: {
+            plot->opts.ensureCustomThemesLoaded();
+            const auto base = Themes::baseThemeNames();
+            const std::string own = value.rfind("custom:", 0) == 0 ? value.substr(7) : value;
+            bool known = std::find(base.begin(), base.end(), value) != base.end();
+            for (const auto& saved : plot->opts.custom_themes) known = known || saved.name == own;
+            if (!known) return "no theme called '" + value + "'";
+            break;
+        }
+        default: break;
+    }
+    applySettingValue(key, mt, kind, value, plot->opts, plot);
+    if (kind == ThemeOption) {
+        for (auto& t : plot->tracks) t.setPaint(t.isSignal() ? plot->opts.theme.fcBigWig : plot->opts.theme.fcTrack);
+    }
+    return "";
 }
 
 // Call straight after the field's widget. Returns true when a value was applied.
@@ -179,14 +282,7 @@ static bool renderIniWidget(
     if (opt.kind == Bool) {
         bool b = (val == "true" || val == "1" || val == "on" || val == "t");
         if (ImGui::Checkbox(key.c_str(), &b)) {
-            opt.value = b ? "true" : "false";
-            applyBoolOption(opt, opts);
-            if (plot && key == "dock_windows") plot->setAllDocked(b);
-            if (plot && (key == "mods_unmodified")) {
-                plot->processed = false;  // reads are drawn again, not just the cached image
-                plot->imageCache.clear();
-                plot->imageCacheQueue.clear();
-            }
+            applySettingValue(key, mt, Bool, b ? "true" : "false", opts, plot);
             changed = true;
         }
 
@@ -198,7 +294,7 @@ static bool renderIniWidget(
             for (const auto& baseName : Themes::baseThemeNames()) {
                 const char* base = baseName.c_str();
                 if (ImGui::Selectable(base, !opts.custom_theme_enabled && opts.theme_str == base)) {
-                    opt.value = base; applyThemeOption(opt, opts); changed = true;
+                    applySettingValue(key, mt, ThemeOption, base, opts, plot); changed = true;
                 }
             }
             if (!opts.custom_themes.empty()) ImGui::Separator();
@@ -206,7 +302,7 @@ static bool renderIniWidget(
                 const auto name = opts.custom_themes[i].name;
                 ImGui::PushID((int)i);
                 if (ImGui::Selectable(name.c_str(), opts.custom_theme_enabled && opts.custom_theme_name == name)) {
-                    opt.value = "custom:" + name; applyThemeOption(opt, opts); changed = true;
+                    applySettingValue(key, mt, ThemeOption, "custom:" + name, opts, plot); changed = true;
                 }
                 ImGui::PopID();
             }
@@ -221,8 +317,7 @@ static bool renderIniWidget(
 
         ImGui::SetNextItemWidth(130.f);
         if (ImGui::Combo(key.c_str(), &cur, links, 3)) {
-            opt.value = links[cur];
-            applyLinkOption(opt, opts);
+            applySettingValue(key, mt, LinkOption, links[cur], opts, plot);
             changed = true;
         }
 
@@ -231,8 +326,7 @@ static bool renderIniWidget(
         int cur = val == "scroll" ? 1 : 0;
         ImGui::SetNextItemWidth(130.f);
         if (ImGui::Combo(key.c_str(), &cur, modes, 2)) {
-            opt.value = modes[cur];
-            applyWheelOption(opt, opts);
+            applySettingValue(key, mt, WheelOption, modes[cur], opts, plot);
             changed = true;
         }
 

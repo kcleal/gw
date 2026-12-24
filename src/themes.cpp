@@ -1068,6 +1068,11 @@ namespace Themes {
             sub["translation_code"] = "1";
             update_ini = true;
         }
+        // In memory only: the user's file is not rewritten for these
+        if (sub.has("splice_cluster_eps")) readNumber(sub["splice_cluster_eps"], splice_cluster_eps);
+        else sub["splice_cluster_eps"] = std::to_string(splice_cluster_eps);
+        if (sub.has("min_junction_reads")) readNumber(sub["min_junction_reads"], min_junction_reads);
+        else sub["min_junction_reads"] = std::to_string(min_junction_reads);
         if (sub.has("session_file")) {
             session_file = sub["session_file"];
         }  // defer update to saveCurrentSession

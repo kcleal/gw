@@ -115,24 +115,24 @@ An expression is '{property} {operation} {value}', with spaces between them.
 > filter flag & 2048
 > filter seq contains TTAGGG
 # Numeric properties
-- mapq | Mapping quality
-- flag | Bit flag
-- ~flag | Bit-wise NOT flag
-- tlen | Template length
-- abs-tlen | Absolute template length
-- pos | Alignment start position
-- ref-end | Alignment end position
-- soft-clips | The longer of the left and right soft-clips
-- pnext | Position of the mate
-- seq-len | Sequence length
++ mapq | Mapping quality
++ flag | Bit flag
++ ~flag | Bit-wise NOT flag
++ tlen | Template length
++ abs-tlen | Absolute template length
++ pos | Alignment start position
++ ref-end | Alignment end position
++ soft-clips | The longer of the left and right soft-clips
++ pnext | Position of the mate
++ seq-len | Sequence length
 - tags | NM, CM, FI, HO, MQ, SM, TC, UQ, AS, HP
 # Text properties
-- name | Read name
-- rname | Chromosome name
-- rnext | Chromosome name of the mate
-- cigar | CIGAR string
-- seq | Read sequence
-- seq-rc | Reverse complement of the read sequence
++ name | Read name
++ rname | Chromosome name
++ rnext | Chromosome name of the mate
++ cigar | CIGAR string
++ seq | Read sequence
++ seq-rc | Reverse complement of the read sequence
 - tags | RG, BC, BX, RX, LB, MD, MI, PU, SA, MC
 # Operations
 - == | Equal to; also '=' or 'eq'
@@ -142,9 +142,17 @@ An expression is '{property} {operation} {value}', with spaces between them.
 - omit | The text does not contain this
 - at | For SA tags: a split alignment at a chromosome, point or interval
 # Flags by name
-paired, proper-pair, unmapped, munmap, reverse, mreverse, read1, read2, secondary, dup, supplementary
-> filter paired
-> filter read1
++ paired | Paired-end read
++ proper-pair | Both reads of the pair align as expected
++ unmapped | The read is not aligned
++ munmap | The mate is not aligned
++ reverse | Reverse strand
++ mreverse | The mate is on the reverse strand
++ read1 | First read of the pair
++ read2 | Second read of the pair
++ secondary | Secondary alignment
++ duplicate | Marked as a duplicate
++ supplementary | Supplementary alignment
 # Pair patterns
 > filter pattern == del      # deletion-like
 > filter pattern == inv_f    # inversion, both reads forward
@@ -187,15 +195,15 @@ Click a read first.
 )"},
     {"sort", "", "group/position", "Sort reads into groups, by the base at a position, or both", C::Reads, BasicMenu, R"(
 A group sorts every region shown. A position sorts the regions that contain it.
-- strand | Forward and reverse
-- hap | Haplotype (HP tag)
-- orientation | Pair orientation
-- first-strand | Strand of the first read in the pair
-- read-order | First or second in the pair
-- supplementary | Supplementary alignments
-- duplicate | Duplicates
-- split | Reads with a supplementary alignment
-- none | Back to the usual order
++ strand | Forward and reverse
++ hap | Haplotype (HP tag)
++ orientation | Pair orientation
++ first-strand | Strand of the first read in the pair
++ read-order | First or second in the pair
++ supplementary | Supplementary alignments
++ duplicate | Duplicates
++ split | Reads with a supplementary alignment
++ none | Back to the usual order
 > sort hap
 > sort 6400234         # by the base at this position
 > sort strand 120000   # by strand, then position
@@ -217,51 +225,55 @@ Give a name from the list, then alpha, red, green and blue, each from 0 to 255. 
 > colour fcNormal 255 255 0 0    # normal reads in red
 > colour track0 255 0 200 0      # the first track in green
 # Background and menus
-- bgPaint | Background
-- bgMenu | Menu background
-- fcAccent | Accent of the menus and dialogs
++ bgPaint | Background
++ bgMenu | Menu background
++ fcAccent | Accent of the menus and dialogs
 # Reads
-- fcNormal | Normal reads
-- fcDel | Deletion-pattern pairs
-- fcDup | Duplication-pattern pairs
-- fcInvF | Inversion-pattern pairs, both reads forward
-- fcInvR | Inversion-pattern pairs, both reads reverse
-- fcTra | Translocation-pattern pairs
-- fcIns | Insertions
-- fcSoftClip | Soft-clips when zoomed out
-- fcDelDot | Dot marking a large deletion when zoomed out
-- lcGap | Line across a gap within a read
++ fcNormal | Normal reads
++ fcDel | Deletion-pattern pairs
++ fcDup | Duplication-pattern pairs
++ fcInvF | Inversion-pattern pairs, both reads forward
++ fcInvR | Inversion-pattern pairs, both reads reverse
++ fcTra | Translocation-pattern pairs
++ fcIns | Insertions
++ fcSoftClip | Soft-clips when zoomed out
++ fcDelDot | Dot marking a large deletion when zoomed out
++ lcGap | Line across a gap within a read
 Add 0 to a read colour for reads with mapping quality 0: fcNormal0, fcDel0, fcDup0, fcInvF0, fcInvR0, fcTra0, fcSoftClip0.
 # Read outlines
-- ecMateUnmapped | Reads whose mate is unmapped
-- ecSplit | Split reads
-- ecSelected | Selected reads
++ ecMateUnmapped | Reads whose mate is unmapped
++ ecSplit | Split reads
++ ecSelected | Selected reads
 # Bases
-- fcA fcT fcC fcG fcN | Bases and mismatches
-- fc5mc | 5-Methylcytosine
-- fc5hmc | 5-Hydroxymethylcytosine
-- fcOther | Other base modifications
-- fcUnmod | Bases called as unmodified
-- fcSelectedBase | Column of the selected reference base
-- fcSelectedCodon | Codon of the selected base
-- lcSelectedBase | Outline of the selected base and codon
-- lcCodonTick | Codon boundaries
++ fcA | Base A, in the reference and mismatches
++ fcT | Base T
++ fcC | Base C
++ fcG | Base G
++ fcN | Base N
++ fc5mc | 5-Methylcytosine
++ fc5hmc | 5-Hydroxymethylcytosine
++ fcOther | Other base modifications
++ fcUnmod | Bases called as unmodified
++ fcSelectedBase | Column of the selected reference base
++ fcSelectedCodon | Codon of the selected base
++ lcSelectedBase | Outline of the selected base and codon
++ lcCodonTick | Codon boundaries
 # Coverage, tracks and markers
-- fcCoverage | Coverage
-- fcTrack | Tracks
-- fcBigWig | BigWig signal
-- fcMarkers | Markers
++ fcCoverage | Coverage
++ fcTrack | Tracks
++ fcBigWig | BigWig signal
++ fcMarkers | Markers
 # Lines and text
-- lcCoverage | Outline of coverage
-- lcJoins | Joins
-- lcLightJoins | Lighter joins
-- lcGTFJoins | Joins within genes
-- lcLabel | Label outlines
-- lcBright | Bright edges
-- tcDel | Deletion sizes
-- tcIns | Insertion sizes
-- tcLabels | Labels
-- tcBackground | Text background
++ lcCoverage | Outline of coverage
++ lcJoins | Joins
++ lcLightJoins | Lighter joins
++ lcGTFJoins | Joins within genes
++ lcLabel | Label outlines
++ lcBright | Bright edges
++ tcDel | Deletion sizes
++ tcIns | Insertion sizes
++ tcLabels | Labels
++ tcBackground | Text background
 )"},
     {"colour-by", "color-by", "tag/off", "Colour reads by the value of a tag", C::Display, NoFlags, R"(
 Each value gets its own colour. Whole numbers 1, 2, 3... take the colours in order, so haplotypes HP 1 and 2 are always blue and orange. Other values, such as read groups and cell barcodes, are given one of 12 colours. Reads without the tag keep their usual colour, and reads with mapping quality 0 stay faint.
@@ -433,8 +445,8 @@ Junctions come from the reads loaded, and nearby ends on the same strand are mer
 > introns sashimi
 > introns bars 1
 # Settings
-- splice_cluster_eps | Junction ends this close (bp) are merged
-- min_junction_reads | Reads needed to draw a junction
+> set splice_cluster_eps 5    # merge junction ends this close (bp)
+> set min_junction_reads 10   # reads needed to draw a junction
 )"},
     {"marker", "", "region", "Mark a position or region with triangles", C::Tracks, NoFlags, R"(
 Markers stay in place when you move elsewhere.
@@ -583,6 +595,14 @@ Panning, zooming and dragging are not recorded, except for a jump made on the ch
 )"},
     {"redo", "", "", "Redo the last change that was undone", C::General, RunsNow, ""},
     {"refresh", "r", "", "Remove all filters and draw again", C::General, RunsNow | BasicMenu, ""},
+    {"set", "", "setting? value?", "Change a setting and save it", C::General, NoFlags, R"(
+The same as changing it in the Settings window: it applies now, and is kept in .gw.ini for next time. Commands such as 'ylim' last only until GW closes. For settings that are on or off, 'on' and 'off' also work. Saved settings are not changed back by 'undo'.
+> set                      # list every setting and its value
+> set ylim                 # show one
+> set ylim 100
+> set mouse_wheel scroll
+> set labels PASS,FAIL
+)"},
     {"settings", "general genomes interaction labelling navigation tracks thresholds keymap", "", "Open Settings", C::General, RunsNow, R"(
 The name of a page opens Settings there: general, genomes, interaction, labelling, navigation, tracks, thresholds or keymap.
 > settings
@@ -662,10 +682,10 @@ std::vector<ManualLine> parseManual(const char* manual) {
         } else if (line.compare(0, 2, "# ") == 0) {
             lines.push_back({ManualLine::Heading, line.substr(2), ""});
             joining = false;
-        } else if (line.compare(0, 2, "- ") == 0) {
+        } else if (line.compare(0, 2, "- ") == 0 || line.compare(0, 2, "+ ") == 0) {
             const size_t bar = line.find(" | ");
             lines.push_back({ManualLine::Term, trimmed(line.substr(2, bar == std::string::npos ? bar : bar - 2)),
-                             bar == std::string::npos ? "" : trimmed(line.substr(bar + 3))});
+                             bar == std::string::npos ? "" : trimmed(line.substr(bar + 3)), line[0] == '+'});
             joining = false;
         } else if (line.compare(0, 2, "> ") == 0) {
             const std::string body = line.substr(2);
@@ -682,6 +702,12 @@ std::vector<ManualLine> parseManual(const char* manual) {
     }
     while (!lines.empty() && lines.back().kind == ManualLine::Gap) lines.pop_back();
     return lines;
+}
+
+std::string startOf(const Command& c, const std::string& argument) {
+    std::string text = c.name;
+    if (!argument.empty()) return text + " " + argument + " ";
+    return c.args[0] ? text + " " : text;
 }
 
 // ---------------------------------------------------------------- Hot keys
@@ -761,6 +787,7 @@ const std::vector<Setting>& settings() {
         {"General", "mods", "Show base modifications [true, false]"},
         {"General", "mods_qual_threshold", "Show modifications with a probability above this [0-255]"},
         {"General", "mods_unmodified", "Experimental: also draw bases called as unmodified, in their own colour"},
+        {"General", "scroll_speed", "Scrolling speed (higher is faster)"},
         {"General", "translation_code", "NCBI genetic code used for translation (1 is the default)"},
         {"General", "splice_cluster_eps", "Splice junction ends this close (bp) are merged"},
         {"General", "min_junction_reads", "Reads needed to draw a splice junction"},
@@ -772,7 +799,6 @@ const std::vector<Setting>& settings() {
         {"View thresholds", "variant_distance", "Variants longer than this (bp) are left out of VCF/BCF tracks"},
         {"View thresholds", "low_memory", "Reads are not kept in memory for regions above this size (bp)"},
         {"View thresholds", "max_view", "Regions longer than this (bp) show coverage only, estimated from the index, and no reads (default 10 Mb); 0 is off"},
-        {"Navigation", "scroll_speed", "Scrolling speed (higher is faster)"},
         {"Navigation", "mouse_wheel", "What the mouse wheel does: zoom in and out, or scroll the reads, track or page under the pointer (CTRL + wheel then zooms) [zoom, scroll]"},
         {"Navigation", "scroll_right", "Key to scroll right"},
         {"Navigation", "scroll_left", "Key to scroll left"},
@@ -792,9 +818,14 @@ const std::vector<Setting>& settings() {
     return all;
 }
 
-const char* settingSummary(const std::string& key) {
-    for (const auto& s : settings()) if (key == s.key) return s.summary;
+const Setting* findSetting(const std::string& key) {
+    for (const auto& s : settings()) if (key == s.key) return &s;
     return nullptr;
+}
+
+const char* settingSummary(const std::string& key) {
+    const Setting* s = findSetting(key);
+    return s ? s->summary : nullptr;
 }
 
 // ---------------------------------------------------------------- Colours and symbols

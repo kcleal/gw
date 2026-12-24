@@ -243,6 +243,8 @@ void drawGlyph(ImDrawList* dl, ImVec2 c, const Help::Symbol& symbol, Manager::Gw
     }
 }
 
+const ImVec2 buttonPad(6, 2);  // around the text of the buttons for the command box
+
 void openUrl(const char* url) {
 #ifdef __EMSCRIPTEN__
     EM_ASM({ window.open(UTF8ToString($0), '_blank', 'noopener'); }, url);
@@ -252,25 +254,58 @@ void openUrl(const char* url) {
 #endif
 }
 
-// A command to try. A click puts it in the command box to be changed or run
-void example(Manager::GwPlot* plot, const Help::ManualLine& l) {
+// Put a command in the command box, to be changed or run from there
+void fillCommandBox(Manager::GwPlot* plot, const std::string& text) {
+    if (plot->mode == Manager::Show::SETTINGS) {  // which covers the command box
+        plot->mode = plot->last_mode;
+        plot->processed = false;
+        plot->redraw = true;
+    }
+    plot->setCommandCapture(true);  // clears the text
+    plot->setCommandText(text);
+}
+
+// Everything that can be put in the command box is one of these: an outlined button with its name
+void commandButton(Manager::GwPlot* plot, const char* label, const std::string& command, bool accent) {
     const auto& pl = Themes::UI::palette();
     ImGui::PushStyleColor(ImGuiCol_Button, pl.card);
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6, 2));
-    const bool picked = ImGui::Button(l.text.c_str());
+    if (accent) ImGui::PushStyleColor(ImGuiCol_Text, pl.accent);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, buttonPad);
+    const bool picked = ImGui::Button(label);
     ImGui::PopStyleVar();
+    ImGui::PopStyleColor(accent ? 2 : 1);
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("Put '%s' in the command box", command.c_str());
+    if (picked) fillCommandBox(plot, command);
+}
+
+void mutedText(const char* text) {
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextWrapped("%s", text);
     ImGui::PopStyleColor();
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("Put this in the command box");
-    if (!l.meaning.empty()) {
-        if (ImGui::GetContentRegionMax().x - ImGui::GetItemRectSize().x > 160.0f) ImGui::SameLine();
-        ImGui::PushStyleColor(ImGuiCol_Text, pl.textMuted);
-        ImGui::TextWrapped("%s", l.meaning.c_str());
-        ImGui::PopStyleColor();
+}
+
+float buttonWidth(const char* label) { return ImGui::CalcTextSize(label).x + buttonPad.x * 2; }
+
+// A command to try
+void example(Manager::GwPlot* plot, const Help::ManualLine& l) {
+    commandButton(plot, l.text.c_str(), l.text, false);
+    if (l.meaning.empty()) return;
+    if (ImGui::GetContentRegionMax().x - ImGui::GetItemRectSize().x > 160.0f) ImGui::SameLine();
+    ImGui::PushStyleColor(ImGuiCol_Text, Themes::UI::palette().textMuted);
+    ImGui::TextWrapped("%s", l.meaning.c_str());
+    ImGui::PopStyleColor();
+}
+
+// The command with one of its arguments. Colours come with their value now, ready to change
+std::string withArgument(Manager::GwPlot* plot, const Help::Command& c, const std::string& argument) {
+    std::string text = Help::startOf(c, argument);
+    const int paint = std::strcmp(c.name, "colour") == 0 ? Commands::colourFromName(argument) : -1;
+    if (paint >= 0) {
+        int a = 0, r = 0, g = 0, b = 0;
+        plot->opts.theme.getPaintARGB(paint, a, r, g, b);
+        text += std::to_string(a) + " " + std::to_string(r) + " " + std::to_string(g) + " " + std::to_string(b);
     }
-    if (picked) {
-        plot->setCommandCapture(true);  // clears the text
-        plot->setCommandText(l.text);
-    }
+    return text;
 }
 
 void drawManual(Manager::GwPlot* plot, const Help::Command& c) {
@@ -290,10 +325,16 @@ void drawManual(Manager::GwPlot* plot, const Help::Command& c) {
             case Help::ManualLine::Term: {
                 if (i == 0 || lines[i - 1].kind != l.kind) {
                     termW = 0;
-                    for (size_t j = i; j < lines.size() && lines[j].kind == l.kind; ++j) termW = std::max(termW, ImGui::CalcTextSize(lines[j].text.c_str()).x);
+                    for (size_t j = i; j < lines.size() && lines[j].kind == l.kind; ++j) termW = std::max(termW, lines[j].fills ? buttonWidth(lines[j].text.c_str()) : ImGui::CalcTextSize(lines[j].text.c_str()).x);
                     termW = std::min(termW, ImGui::GetContentRegionAvail().x * 0.45f) + 16.0f;
                 }
                 const float x = ImGui::GetCursorPosX();
+                if (l.fills) {
+                    commandButton(plot, l.text.c_str(), withArgument(plot, c, l.text), true);
+                    ImGui::SameLine(x + termW - ImGui::GetWindowContentRegionMin().x + ImGui::GetStyle().WindowPadding.x);
+                    ImGui::TextWrapped("%s", l.meaning.c_str());
+                    break;
+                }
                 ImGui::PushStyleColor(ImGuiCol_Text, pl.accent);
                 ImGui::PushTextWrapPos(x + termW - 8.0f);
                 ImGui::TextUnformatted(l.text.c_str());
@@ -323,29 +364,62 @@ HelpState& helpState() {
     return s;
 }
 
+// A name that goes in the command box when clicked, and what it means: beside it, or under it in a narrow
+// window. 'open' is null if there is no more to see, else the rest of the row was clicked when it returns true
+bool helpRow(Manager::GwPlot* plot, const char* name, const std::string& command, const char* summary, float nameCol, const bool* open) {
+    const auto& pl = Themes::UI::palette();
+    const float full = ImGui::GetContentRegionAvail().x, pad = open ? 5.0f : 3.0f, arrow = open ? 18.0f : 0.0f;
+    const float lineH = ImGui::GetTextLineHeight(), buttonH = lineH + buttonPad.y * 2;
+    if (full < nameCol + 270.0f) nameCol = 0.0f;
+    const float textX = arrow + (nameCol > 0 ? nameCol : buttonPad.x), wrap = std::max(60.0f, full - textX - 6.0f);
+    const float textY = nameCol > 0 ? buttonPad.y : buttonH + 2.0f;
+    const float h = std::max(buttonH, textY + ImGui::CalcTextSize(summary, nullptr, false, wrap).y) + pad * 2;
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    bool clicked = false;
+    if (open) {
+        ImGui::SetNextItemAllowOverlap();  // the button is on top of the row
+        clicked = ImGui::InvisibleButton("##row", ImVec2(full, h));
+        if (ImGui::IsItemHovered() || *open) dl->AddRectFilled(p, ImVec2(p.x + full, p.y + h), Themes::UI::u32(*open ? pl.accentSoft : pl.hover), 5.0f);
+        ImGui::RenderArrow(dl, ImVec2(p.x + 3, p.y + pad + buttonPad.y + lineH * 0.15f), Themes::UI::u32(pl.textMuted), *open ? ImGuiDir_Down : ImGuiDir_Right, 0.7f);
+    } else {
+        ImGui::Dummy(ImVec2(full, h));
+    }
+    dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(p.x + textX, p.y + pad + textY), Themes::UI::u32(pl.text), summary, nullptr, wrap);
+    // The button is inside the space just taken, so the layout carries on from after the row
+    const ImGuiWindowTempData after = ImGui::GetCurrentWindow()->DC;
+    ImGui::SetCursorScreenPos(ImVec2(p.x + arrow, p.y + pad));
+    commandButton(plot, name, command, true);
+    auto& dc = ImGui::GetCurrentWindow()->DC;
+    dc.CursorPos = after.CursorPos;
+    dc.CursorPosPrevLine = after.CursorPosPrevLine;
+    dc.CurrLineSize = after.CurrLineSize;
+    dc.PrevLineSize = after.PrevLineSize;
+    dc.CurrLineTextBaseOffset = after.CurrLineTextBaseOffset;
+    dc.PrevLineTextBaseOffset = after.PrevLineTextBaseOffset;
+    dc.IsSameLine = after.IsSameLine;
+    dc.IsSetPos = after.IsSetPos;
+    return clicked;
+}
+
+// The place in view, for the row about typing one
+std::string placeInView(const Manager::GwPlot* plot) {
+    if (plot->regions.empty()) return "chr1:1-20000";
+    auto region = plot->regions[std::clamp(plot->regionSelection, 0, (int)plot->regions.size() - 1)];
+    return region.toString();
+}
+
 // The command and what it does on one row, and its manual under it once clicked
 void commandRow(Manager::GwPlot* plot, const Help::Command& c) {
     auto& s = helpState();
-    const auto& pl = Themes::UI::palette();
     ImGui::PushID(c.name);
-    const bool isOpen = s.open == c.name;
-    const ImVec2 p = ImGui::GetCursorScreenPos();
-    const float full = ImGui::GetContentRegionAvail().x, pad = 5.0f, arrow = 18.0f;
-    const float lineH = ImGui::GetTextLineHeight();
-    const float nameCol = full > 420.0f ? 150.0f : 0.0f;  // narrow windows put the summary under the name
-    const float textX = arrow + nameCol, wrap = std::max(60.0f, full - textX - 6.0f);
-    const float textY = nameCol > 0 ? 0.0f : lineH + 2.0f;
-    const float h = std::max(lineH, textY + ImGui::CalcTextSize(c.summary, nullptr, false, wrap).y) + pad * 2;
-    if (ImGui::InvisibleButton("##row", ImVec2(full, h))) s.open = isOpen ? "" : c.name;
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    if (ImGui::IsItemHovered() || isOpen) dl->AddRectFilled(p, ImVec2(p.x + full, p.y + h), Themes::UI::u32(isOpen ? pl.accentSoft : pl.hover), 5.0f);
+    const bool isOpen = s.open == c.name, isPlace = std::strcmp(c.name, "[locus]") == 0;
+    const float arrow = 18.0f, top = ImGui::GetCursorPosY();
+    if (helpRow(plot, c.name, isPlace ? placeInView(plot) : Help::startOf(c), c.summary, 160.0f, &isOpen)) s.open = isOpen ? "" : c.name;
     if (isOpen && s.scrollToOpen) {
-        ImGui::SetScrollHereY(0.0f);
+        ImGui::SetScrollFromPosY(top - ImGui::GetScrollY(), 0.0f);
         s.scrollToOpen = false;
     }
-    ImGui::RenderArrow(dl, ImVec2(p.x + 3, p.y + pad + lineH * 0.15f), Themes::UI::u32(pl.textMuted), isOpen ? ImGuiDir_Down : ImGuiDir_Right, 0.7f);
-    dl->AddText(ImVec2(p.x + arrow, p.y + pad), Themes::UI::u32(pl.accent), c.name);
-    dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(p.x + textX, p.y + pad + textY), Themes::UI::u32(pl.text), c.summary, nullptr, wrap);
     if (isOpen) {
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, 5.0f));
         ImGui::Indent(arrow);
@@ -406,7 +480,7 @@ int drawCommands(Manager::GwPlot* plot, const char* query) {
     return n;
 }
 
-// Two columns: names in the text colour, meanings beside them
+// Two columns: actions, and their keys
 bool beginPairs(const char* id) {
     if (!ImGui::BeginTable(id, 2, ImGuiTableFlags_SizingStretchProp)) return false;
     ImGui::TableSetupColumn("a", ImGuiTableColumnFlags_WidthStretch, 0.42f);
@@ -414,14 +488,12 @@ bool beginPairs(const char* id) {
     return true;
 }
 
-void pairRow(const char* a, const char* b, bool accentFirst) {
+void pairRow(const char* a, const char* b) {
     ImGui::TableNextRow();
     ImGui::TableNextColumn();
-    ImGui::PushStyleColor(ImGuiCol_Text, accentFirst ? Themes::UI::palette().accent : Themes::UI::palette().text);
     ImGui::TextWrapped("%s", a);
-    ImGui::PopStyleColor();
     ImGui::TableNextColumn();
-    ImGui::PushStyleColor(ImGuiCol_Text, accentFirst ? Themes::UI::palette().text : Themes::UI::palette().accent);
+    ImGui::PushStyleColor(ImGuiCol_Text, Themes::UI::palette().accent);
     ImGui::TextWrapped("%s", b);
     ImGui::PopStyleColor();
 }
@@ -444,31 +516,33 @@ int drawHotKeys(Manager::GwPlot* plot, const char* query) {
                 open = beginPairs(heading);
             }
             ++n;
-            if (open) pairRow(k.action, keys.c_str(), false);
+            if (open) pairRow(k.action, keys.c_str());
         }
     }
     if (open) ImGui::EndTable();
     return n;
 }
 
-int drawSettingsHelp(Manager::GwPlot*, const char* query) {
+int drawSettingsHelp(Manager::GwPlot* plot, const char* query) {
     int n = 0;
     const char* section = "";
-    bool open = false;
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, 2.0f));
     for (const auto& setting : Help::settings()) {
         if (!Help::matches(query, {setting.key, setting.summary})) continue;
         const char* wanted = query[0] ? "Settings" : setting.section;
         if (std::strcmp(section, wanted) != 0) {
-            if (open) ImGui::EndTable();
             if (n) ImGui::Dummy(ImVec2(0, 8));
             section = wanted;
             Themes::UI::sectionHeading(section);
-            open = beginPairs(section);
         }
         ++n;
-        if (open) pairRow(setting.key, setting.summary, true);
+        ImGui::PushID(setting.key);
+        ImGui::BeginDisabled(static_cast<bool>(plot->remoteCommand));  // these are saved here, not on the server
+        helpRow(plot, setting.key, std::string("set ") + setting.key + " " + settingValue(plot->opts, setting.key), setting.summary, 200.0f, nullptr);
+        ImGui::EndDisabled();
+        ImGui::PopID();
     }
-    if (open) ImGui::EndTable();
+    ImGui::PopStyleVar();
     return n;
 }
 
@@ -576,7 +650,7 @@ void drawImGuiHelpDialog(Manager::GwPlot* plot, bool* p_open, bool& redraw) {
         const char* turnTo = s.tab;
         tab(keyTab, [&] { drawSymbols(plot, ""); });
         tab(commandTab, [&] {
-            ImGui::TextDisabled("Press / and type one. Click a command here for examples.");
+            mutedText("Click a name to put it in the command box, or its row for examples.");
             ImGui::Spacing();
             drawCommands(plot, "");
         });
@@ -587,6 +661,8 @@ void drawImGuiHelpDialog(Manager::GwPlot* plot, bool* p_open, bool& redraw) {
         });
         tab(settingTab, [&] {
             if (ImGui::Button("Open Settings")) execCommand(plot, "settings", redraw);
+            ImGui::Spacing();
+            mutedText("Click a name to change it from the command box: it comes with the value it has now.");
             ImGui::Spacing();
             drawSettingsHelp(plot, "");
         });
