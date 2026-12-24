@@ -457,6 +457,11 @@ namespace Drawing {
         {66, 133, 214}, {232, 125, 44}, {52, 168, 104}, {196, 82, 160}, {218, 186, 46}, {62, 190, 206},
         {190, 70, 62}, {128, 122, 214}, {140, 170, 50}, {226, 120, 160}, {120, 96, 70}, {150, 150, 150}}};
 
+    SkColor getTagColour(int i) {
+        const auto &c = kTagColours[(size_t)i % kTagColours.size()];
+        return SkColorSetRGB(c[0], c[1], c[2]);
+    }
+
     struct TagPalette {
         std::array<SkPaint, kTagColours.size()> fc, fc0;  // mapq > 0 and mapq 0 (fainter, as the theme's)
         char tag[2]{0, 0};
@@ -2676,7 +2681,7 @@ namespace Drawing {
         drawCodingTranslation(opts, canvas, fonts, trk, rgn, faceColour, padX, y + padY, h, xScaling, ctx);
     }
 
-    inline SkColor getIntronColor(float support) {
+    SkColor getIntronColor(float support) {
         // stolen from https://vega.github.io/vega/docs/schemes/
         // The 30 colours, built once (thread-safe: a static initialised by a lambda)
         static const std::array<SkColor, 30> precomputedColors = [] {

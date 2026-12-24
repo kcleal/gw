@@ -83,7 +83,7 @@ The button at the top-left (1).
 | **Command bar** | Show or hide the command bar |
 | **Output** | Text output from tools and commands |
 | **Settings** | The [settings dialog]({{ site.baseurl }}/guide/settings.html) |
-| **Help** | Help and the hotkey list |
+| **Help** | What every colour and symbol means, all the commands with examples, hot keys, settings, and a search over them all |
 
 Files can also be dropped onto the window.
 

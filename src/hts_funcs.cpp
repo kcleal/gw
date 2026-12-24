@@ -11,6 +11,7 @@
 #include <fstream>
 #include <functional>
 #include <future>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <sstream>
@@ -27,6 +28,9 @@
 #include "BS_thread_pool.h"
 #include "termcolor.h"
 #include "bigWig.h"
+extern "C" {
+#include "bwCommon.h"  // the index and block readers, which have no C++ guard
+}
 #include "glob_cpp.hpp"
 #include "natsort.hpp"
 #include "drawing.h"
@@ -2511,6 +2515,68 @@ namespace HGW {
         handles->signal = bigWig_intervals = o;
     }
 
+    // The lowest and highest value in each of n equal bins of s-e; lo > hi where there is no data.
+    // Read from the coarsest summary in the file that is still finer than the bins, or from the values
+    // themselves if there is none. False if the file could not be read.
+    // (libBigWig's own bwStats is not part of the copy in lib/libBigWig)
+    static bool bigWigExtremes(bigWigFile_t *fp, const char *chrom, uint32_t tid, uint32_t s, uint32_t e, uint32_t n,
+                               std::vector<float> &lo, std::vector<float> &hi) {
+        lo.assign(n, std::numeric_limits<float>::infinity());
+        hi.assign(n, -std::numeric_limits<float>::infinity());
+        const uint64_t span = e - s;
+        auto add = [&](uint32_t start, uint32_t end, float low, float high) {
+            start = std::max(start, s);
+            end = std::min(end, e);
+            if (start >= end || std::isnan(low) || std::isnan(high)) return;
+            const uint64_t last = std::min<uint64_t>(n - 1, (uint64_t)(end - 1 - s) * n / span);
+            for (uint64_t i = (uint64_t)(start - s) * n / span; i <= last; ++i) {
+                lo[i] = std::min(lo[i], low);
+                hi[i] = std::max(hi[i], high);
+            }
+        };
+        const bwZoomHdr_t *zoom = fp->hdr->zoomHdrs;
+        int level = -1;
+        for (int i = 0; zoom && i < fp->hdr->nLevels; ++i) {
+            if (zoom->indexOffset[i] && zoom->level[i] <= span / n && (level < 0 || zoom->level[i] > zoom->level[level])) level = i;
+        }
+        if (level < 0) {
+            bwOverlappingIntervals_t *o = bwGetOverlappingIntervals(fp, chrom, s, e);
+            if (!o) return false;
+            for (uint32_t i = 0; i < o->l; ++i) add(o->start[i], o->end[i], o->value[i], o->value[i]);
+            bwDestroyOverlappingIntervals(o);
+            return true;
+        }
+        if (!zoom->idx[level]) zoom->idx[level] = bwReadIndex(fp, zoom->indexOffset[level]);  // freed with the file
+        if (!zoom->idx[level] || !zoom->idx[level]->root) return false;
+        bwOverlapBlock_t *blocks = walkRTreeNodes(fp, zoom->idx[level]->root, tid, s, e);
+        if (!blocks) return false;
+        // A summary is 32 bytes: chromosome, start, end, bases with data, then min, max, sum and sum of squares
+        struct Summary { uint32_t tid, start, end, bases; float min, max, sum, sumSquares; };
+        static_assert(sizeof(Summary) == 32, "as in the file");
+        std::vector<unsigned char> raw, plain(fp->hdr->bufSize);
+        bool ok = true;
+        for (uint64_t b = 0; ok && b < blocks->n; ++b) {
+            raw.resize(blocks->size[b]);
+            if (raw.empty()) continue;
+            ok = bwSetPos(fp, blocks->offset[b]) == 0 && bwRead(raw.data(), raw.size(), 1, fp) == 1;
+            if (!ok) break;
+            const unsigned char *data = raw.data();
+            uLongf size = (uLongf)raw.size();
+            if (fp->hdr->bufSize) {
+                size = fp->hdr->bufSize;
+                ok = uncompress(plain.data(), &size, raw.data(), (uLong)raw.size()) == Z_OK;
+                data = plain.data();
+            }
+            for (size_t at = 0; ok && at + sizeof(Summary) <= size; at += sizeof(Summary)) {
+                Summary r;
+                std::memcpy(&r, data + at, sizeof(r));
+                if (r.tid == tid && r.bases) add(r.start, r.end, r.min, r.max);
+            }
+        }
+        destroyBWOverlapBlock(blocks);
+        return ok;
+    }
+
     // The values about the region as intervals. Wide views use the summaries bigWig files hold, so
     // a whole chromosome is as quick as a gene
     void GwTrack::fetchBigWig(const Utils::Region *rgn) {
@@ -2535,29 +2601,26 @@ namespace HGW {
             return;
         }
         const uint32_t n = 4000;
-        double *hi = bwStats(bigWig_fp, name.c_str(), (uint32_t)s, (uint32_t)e, n, bwStatsType::max);
-        double *lo = bwStats(bigWig_fp, name.c_str(), (uint32_t)s, (uint32_t)e, n, bwStatsType::min);
+        std::vector<float> lo, hi;
+        if (!bigWigExtremes(bigWig_fp, name.c_str(), tid, (uint32_t)s, (uint32_t)e, n, lo, hi)) return;
         auto *o = (bwOverlappingIntervals_t *) calloc(1, sizeof(bwOverlappingIntervals_t));
-        if (hi && lo && o) {
-            o->start = (uint32_t *) malloc(sizeof(uint32_t) * n);
-            o->end = (uint32_t *) malloc(sizeof(uint32_t) * n);
-            o->value = (float *) malloc(sizeof(float) * n);
-            if (o->start && o->end && o->value) {
-                o->m = n;
-                for (uint32_t i = 0; i < n; ++i) {
-                    if (std::isnan(hi[i]) || std::isnan(lo[i])) continue;
-                    o->start[o->l] = (uint32_t)(s + (e - s) * i / n);
-                    o->end[o->l] = (uint32_t)(s + (e - s) * (i + 1) / n);
-                    o->value[o->l] = (float)(std::fabs(lo[i]) > std::fabs(hi[i]) ? lo[i] : hi[i]);  // the taller way
-                    ++o->l;
-                }
-                handles->signal = bigWig_intervals = o;
-                o = nullptr;
-            }
+        if (!o) return;
+        o->start = (uint32_t *) malloc(sizeof(uint32_t) * n);
+        o->end = (uint32_t *) malloc(sizeof(uint32_t) * n);
+        o->value = (float *) malloc(sizeof(float) * n);
+        if (!o->start || !o->end || !o->value) {
+            bwDestroyOverlappingIntervals(o);
+            return;
         }
-        free(hi);
-        free(lo);
-        if (o) bwDestroyOverlappingIntervals(o);
+        o->m = n;
+        for (uint32_t i = 0; i < n; ++i) {
+            if (lo[i] > hi[i]) continue;  // no data here
+            o->start[o->l] = (uint32_t)(s + (e - s) * i / n);
+            o->end[o->l] = (uint32_t)(s + (e - s) * (i + 1) / n);
+            o->value[o->l] = std::fabs(lo[i]) > std::fabs(hi[i]) ? lo[i] : hi[i];  // the taller way
+            ++o->l;
+        }
+        handles->signal = bigWig_intervals = o;
     }
 
     void GwTrack::open(const std::string &p, bool add_to_dict=true) {

@@ -38,6 +38,9 @@
 
 namespace Drawing {
 
+    SkColor getIntronColor(float support);  // of a splice junction with this many reads
+    SkColor getTagColour(int i);            // of the i-th value with 'colour-by TAG'
+
     void drawFrameImage(SkCanvas* canvas, const sk_sp<SkImage>& image);
 
     struct drawContext {

@@ -208,13 +208,17 @@ endif
 	-mv $(SHARED_TARGET) libgw
 
 # Regression checks use temporary fixtures and do not open native windows.
-.PHONY: test-startup test-ui
+.PHONY: test-startup test-ui test-help
 test-startup: $(TARGET)
 	python3 test/test_startup_validation.py
 
 test-ui: $(filter-out ./src/main.o,$(OBJECTS))
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -UNDEBUG test/test_ui_interactions.cpp $(filter-out ./src/main.o,$(OBJECTS)) $(LDFLAGS) $(LDLIBS) -o /tmp/gw-ui-interactions
 	/tmp/gw-ui-interactions
+
+test-help: $(filter-out ./src/main.o,$(OBJECTS))
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) test/test_help.cpp $(filter-out ./src/main.o,$(OBJECTS)) $(LDFLAGS) $(LDLIBS) -o /tmp/gw-help-test
+	/tmp/gw-help-test
 
 # Optional native server. Neither oat++ nor server code is part of the default target.
 GW_SERVER_DIR ?= ../gw-server

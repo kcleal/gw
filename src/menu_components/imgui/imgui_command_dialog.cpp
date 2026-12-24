@@ -24,6 +24,7 @@
 
 #include <GLFW/glfw3.h>
 #include "ui_style.h"
+#include "help.h"
 
 
 namespace Menu {
@@ -34,6 +35,25 @@ namespace Menu {
 
 static void appendCommandOutput(Manager::GwPlot* plot, const std::string& text) {
     plot->appendCommandOutput(text);
+}
+
+// A small "?" that says what a command does, and opens the Help window at it when clicked
+static void helpMark(Manager::GwPlot* plot, const char* topic, const char* tip = nullptr) {
+    const Help::Command* c = Help::findCommand(topic);
+    const ImVec2 size = ImGui::CalcTextSize("?");
+    const float side = ImGui::GetFrameHeight();
+    const ImVec2 p = ImGui::GetCursorScreenPos(), mid(p.x + side * 0.5f, p.y + side * 0.5f);
+    ImGui::PushID(topic);
+    ImGui::PushID(tip ? tip : "");
+    if (ImGui::InvisibleButton("##help", ImVec2(side, side))) plot->openHelp(topic);
+    ImGui::PopID();
+    ImGui::PopID();
+    const bool over = ImGui::IsItemHovered();
+    const ImU32 col = ImGui::GetColorU32(over ? ImGuiCol_Text : ImGuiCol_TextDisabled);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddCircle(mid, side * 0.36f, col, 0, 1.2f);
+    dl->AddText(ImVec2(mid.x - size.x * 0.5f, mid.y - size.y * 0.5f), col, "?");
+    if (over) ImGui::SetTooltip("%s\nClick for more", tip ? tip : c ? c->summary : topic);
 }
 
 // Returns the captured command output (empty in remote mode)
@@ -613,11 +633,7 @@ void drawImGuiCommandDialog(Manager::GwPlot* plot,
             }
         }
         ImGui::SameLine();
-        ImGui::TextDisabled("(?)");
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            ImGui::SetTooltip("Type a filter expression and press Enter.\n"
-                              "Examples:  mapq >= 30   flag & 1024   ~flag & 512");
-        }
+        helpMark(plot, "filter");
     }
 
     // -------------------------------------------------------------------------
@@ -671,12 +687,7 @@ void drawImGuiCommandDialog(Manager::GwPlot* plot,
             redraw = true;
         }
         ImGui::SameLine();
-        ImGui::TextDisabled("(?)");
-        if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip(
-                "Maximum distance in bp between donor or acceptor positions "
-                "that are merged into one canonical intron.");
-        }
+        helpMark(plot, "introns", Help::settingSummary("splice_cluster_eps"));
 
         int minR = opts.min_junction_reads;
         if (ImGui::SliderInt("Min support", &minR, 1, 50)) {
@@ -684,12 +695,7 @@ void drawImGuiCommandDialog(Manager::GwPlot* plot,
             redraw = true;
         }
         ImGui::SameLine();
-        ImGui::TextDisabled("(?)");
-        if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip(
-                "Minimum number of reads supporting a junction before it "
-                "is drawn.");
-        }
+        helpMark(plot, "introns", Help::settingSummary("min_junction_reads"));
     }
 
     // -------------------------------------------------------------------------
@@ -973,7 +979,7 @@ void drawImGuiCommandDialog(Manager::GwPlot* plot,
         }
 
         ImGui::SetNextItemWidth(
-            ImGui::GetContentRegionAvail().x - 60.f);
+            ImGui::GetContentRegionAvail().x - 60.f - ImGui::GetFrameHeight());
 
         bool enter_pressed =
             ImGui::InputTextWithHint("##sort_pos",
@@ -994,6 +1000,8 @@ void drawImGuiCommandDialog(Manager::GwPlot* plot,
             execCommand(plot, cmd, redraw);
             sort_pos[0] = '\0';
         }
+        ImGui::SameLine();
+        helpMark(plot, "sort");
     }
 
     ImGui::End();

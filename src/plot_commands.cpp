@@ -32,6 +32,7 @@
 #include "parser.h"
 #include "plot_manager.h"
 #include "menu_components/imgui/imgui_circos.h"
+#include "help.h"
 #include "term_out.h"
 #include "themes.h"
 
@@ -51,14 +52,10 @@
 /* Notes for adding new commands:
  * 1. Make a new function, accepting a pointer to a GwPlot instance and any other args
  * 2. Add function to run_command_map below
- * 3. Add documentation in term_out.cpp - quick help in menu.cpp text as well as a manual in term_out.cpp
- * 4. Register command in the menu functions if needed:
- *     register with optionFromStr function
- *     add to relevant functions
- *         getCommandSwitchValue applyBoolOption, applyKeyboardKeyOption etc
- *     add a tool tip in drawMenu
- *     if the function should be in the pop-up menu, add to commandList (and commandToolTip) in menu.h
- *     if the function should be applied straight away add to exec in menu.h
+ * 3. Describe it in commands() in help.cpp. The terminal help, the Help window and the command box all
+ *    use that entry, and its flags say whether it is listed and if it runs as soon as it is picked
+ * 4. If it changes a setting, add the setting to settings() in help.cpp and register it with optionFromStr,
+ *    getCommandSwitchValue, applyBoolOption, applyKeyboardKeyOption etc as needed
  * 5. Optionally add a setting to .gw.ini
  * 6. If new option should be saved in a session add it to saveCurrentSession in themes.cpp
  *    Loading from a session should also be detailed in loadSession in plot_manager.cpp
@@ -126,11 +123,19 @@ namespace Commands {
         return Err::NONE;
     }
 
+    // In the GW window the Help window opens at the topic. The terminal gets the text as well if there is
+    // one, but not the Output window. Anything without a window of its own just gets the text
     Err getHelp(Plot* p, std::string& command, std::vector<std::string>& parts, std::ostream& out) {
-        if (command == "h" || command == "help" || command == "man") {
-            Term::help(p->opts, out);
-        } else if (parts.size() == 2) {
-            Term::manuals(parts[1], out);
+        std::string topic;
+        for (size_t i = 1; i < parts.size(); ++i) topic += (i > 1 ? " " : "") + parts[i];
+        const bool known = topic.empty() || topic == "key" || topic == "hotkeys" || Help::findCommand(topic);
+        const bool inWindow = known && p->showUIOverlay && p->window;
+        if (inWindow) p->openHelp(topic);
+        if (!inWindow || p->terminalOutput) {
+            std::ostream& text = inWindow ? std::cout : out;
+            if (topic.empty()) Term::help(p->opts, text);
+            else if (topic == "hotkeys") Help::printHotKeys(p->opts, text);
+            else Term::manuals(topic, text);
         }
         p->redraw = false;
         p->processed = true;
@@ -3817,49 +3822,12 @@ namespace Commands {
     // Command functions capture these parameters only
     #define PARAMS [](Commands::Plot* p, std::string& command, std::vector<std::string>& parts, std::ostream& out) -> Err
 
-    // Note the function map will be cached after first call. plt is bound, but parts are updated with each call
-    void run_command_map(Plot* p, std::string& command, std::ostream& out) {
-        if (command == "undo" || command == "redo") {  // neither is a step itself, or saved with a session
-            const bool undoing = command == "undo";
-            if (!p->undo) {
-                out << termcolor::red << "Error:" << termcolor::reset << " " << command << " is only available in the GW window\n";
-            } else {
-                const std::string step = undoing ? p->undo->undo() : p->undo->redo();
-                if (step.empty()) out << "Nothing to " << command << "\n";
-                else out << (undoing ? "Undid: " : "Redid: ") << step << "\n";
-            }
-            p->redraw = true;
-            p->inputText = "";
-            return;
-        }
-        Undo::CommandScope undoScope(p->undo, command);
-        if (Utils::startsWith(command, "'") || Utils::startsWith(command, "\"")) {
-            command.erase(command.begin(), command.begin() + 1);
-            // The comment goes on the variant in the alignment view, or the tile under the pointer.
-            // Nothing is printed: the comment shows in the Variants panel
-            if (!p->variantTracks.empty() && p->currentVarTrack != nullptr) {
-                int i = (p->mode == Manager::Show::SINGLE && p->liveVariantIndex >= 0)
-                        ? p->liveVariantIndex : p->mouseOverTileIndex + p->currentVarTrack->blockStart;
-                if (i >= 0 && i < (int)p->currentVarTrack->multiLabels.size()) {
-                    p->currentVarTrack->multiLabels[i].comment = command;
-                    ++Utils::labelEdits;
-                    p->redraw = true;
-                    p->processed = false;
-                    for (auto &cl : p->collections) {
-                        cl.resetDrawState();
-                    };
-                }
-            }
-            command = "";
-            return;
-        }
-        std::vector<std::string> parts = splitCommand(command);
-        if (parts.empty()) {
-            command = "";
-            return;
-        }
-        static std::unordered_map<std::string,
-                                  std::function<Err(Plot*, std::string&, std::vector<std::string>&, std::ostream& out)>> functionMap = {
+    using CommandMap = std::unordered_map<std::string,
+                                          std::function<Err(Plot*, std::string&, std::vector<std::string>&, std::ostream& out)>>;
+
+    // Every command, made on the first call. The parts of a command are passed each time it runs
+    static const CommandMap& commandMap() {
+        static const CommandMap functionMap = {
 
                 {":",        PARAMS { return noOp(p); }},
                 {"/",        PARAMS { return noOp(p); }},
@@ -3885,6 +3853,7 @@ namespace Commands {
                 {"mods",     PARAMS { return mods(p, parts, out); }},
                 {"edges",    PARAMS { return edges(p); }},
                 {"soft-clips",  PARAMS { return soft_clips(p); }},
+                {"sc",          PARAMS { return soft_clips(p); }},
                 {"log2-cov",  PARAMS { return log2_cov(p); }},
                 {"expand-tracks", PARAMS { return expand_tracks(p); }},
                 {"colour-by", PARAMS { return colour_by(p, parts, out); }},
@@ -3970,11 +3939,59 @@ namespace Commands {
                 {"ideogram", PARAMS { return ideogram_command(p, parts, out); }},
 
         };
+        return functionMap;
+    }
 
+    std::vector<std::string> commandNames() {
+        std::vector<std::string> names = {"undo", "redo"};  // handled before the map
+        for (const auto& c : commandMap()) names.push_back(c.first);
+        return names;
+    }
+
+    void run_command_map(Plot* p, std::string& command, std::ostream& out) {
+        if (command == "undo" || command == "redo") {  // neither is a step itself, or saved with a session
+            const bool undoing = command == "undo";
+            if (!p->undo) {
+                out << termcolor::red << "Error:" << termcolor::reset << " " << command << " is only available in the GW window\n";
+            } else {
+                const std::string step = undoing ? p->undo->undo() : p->undo->redo();
+                if (step.empty()) out << "Nothing to " << command << "\n";
+                else out << (undoing ? "Undid: " : "Redid: ") << step << "\n";
+            }
+            p->redraw = true;
+            p->inputText = "";
+            return;
+        }
+        Undo::CommandScope undoScope(p->undo, command);
+        if (Utils::startsWith(command, "'") || Utils::startsWith(command, "\"")) {
+            command.erase(command.begin(), command.begin() + 1);
+            // The comment goes on the variant in the alignment view, or the tile under the pointer.
+            // Nothing is printed: the comment shows in the Variants panel
+            if (!p->variantTracks.empty() && p->currentVarTrack != nullptr) {
+                int i = (p->mode == Manager::Show::SINGLE && p->liveVariantIndex >= 0)
+                        ? p->liveVariantIndex : p->mouseOverTileIndex + p->currentVarTrack->blockStart;
+                if (i >= 0 && i < (int)p->currentVarTrack->multiLabels.size()) {
+                    p->currentVarTrack->multiLabels[i].comment = command;
+                    ++Utils::labelEdits;
+                    p->redraw = true;
+                    p->processed = false;
+                    for (auto &cl : p->collections) {
+                        cl.resetDrawState();
+                    };
+                }
+            }
+            command = "";
+            return;
+        }
+        std::vector<std::string> parts = splitCommand(command);
+        if (parts.empty()) {
+            command = "";
+            return;
+        }
         const Navigate::Place before = Navigate::currentPlace(*p);
-        auto it = functionMap.find(parts[0]);
+        auto it = commandMap().find(parts[0]);
         Err res;
-        if (it != functionMap.end()) {
+        if (it != commandMap().end()) {
             res = it->second(p, command, parts, out);  // Execute the mapped function
             if (res == Err::NONE && parts.size() == 2) {
                 if (parts[0] == "goto") p->rememberRecent("recent-regions", parts[1]);

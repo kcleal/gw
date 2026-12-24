@@ -12,6 +12,7 @@
 #include <strings.h>
 #include <vector>
 
+#include "help.h"
 #include "menu.h"
 #include "plot_manager.h"
 
@@ -67,7 +68,7 @@ void updateMatches(CommandBarState& s) {
     s.matchedFor = key;
     s.matches.clear();
     const size_t len = std::strlen(s.buf);
-    for (const char* cmd : commandList) {
+    for (const char* cmd : Help::listedCommands()) {
         if (std::strncmp(cmd, s.buf, len) == 0 && cmd[len] != '\0') s.matches.emplace_back(cmd);
     }
     s.commandMatches = s.matches.size();
@@ -82,10 +83,7 @@ bool isFeatureRow(const CommandBarState& s, int i) { return i >= (int)s.commandM
 
 // Commands that run as soon as they are picked from the list
 bool runsWithoutArguments(const Manager::GwPlot* plot, const char* cmd) {
-    for (const char* e : exec) {
-        if (std::strcmp(e, cmd) == 0) return true;
-    }
-    return std::strcmp(cmd, "online") == 0 && !plot->opts.genome_tag.empty();
+    return Help::runsNow(cmd) || (std::strcmp(cmd, "online") == 0 && !plot->opts.genome_tag.empty());
 }
 
 int commandBarCallback(ImGuiInputTextCallbackData* data) {
@@ -210,13 +208,19 @@ int drawCommandList(Manager::GwPlot* plot, CommandBarState& s, float barTop) {
     const int n = (int)s.matches.size();
 
     float longest = 0;
-    for (const char* cmd : commandList) longest = std::max(longest, ImGui::CalcTextSize(cmd).x);
+    for (const char* cmd : Help::listedCommands()) longest = std::max(longest, ImGui::CalcTextSize(cmd).x);
     const float tagW = ImGui::CalcTextSize("  feature").x;
     for (int i = (int)s.commandMatches; i < n; ++i) longest = std::max(longest, ImGui::CalcTextSize(s.matches[i].c_str()).x + tagW);
     const float roomAbove = barTop - plot->topMenuSpace / ms - padT * 2;
     const int rows = std::max(1, std::min({n, 12, (int)((roomAbove - padT * 2) / step)}));
     const float scrollbar = n > rows ? ImGui::GetStyle().ScrollbarSize : 0;
-    const float width = std::min(io.DisplaySize.x, textX + longest + charW * 2 + scrollbar);
+    // What each command does goes beside its name where there is room. Widths are of every command, so
+    // the list does not change size as the text is typed
+    float widest = 0;
+    for (const char* cmd : Help::listedCommands()) widest = std::max(widest, ImGui::CalcTextSize(Help::findCommand(cmd)->summary).x);
+    const float summaryX = textX + longest + charW * 3;
+    const bool summaries = s.commandMatches > 0 && io.DisplaySize.x - summaryX > charW * 30;
+    const float width = std::min(io.DisplaySize.x, (summaries ? summaryX + widest : textX + longest) + charW * 2 + scrollbar);
     const float height = std::floor(rows * step + padT * 2);
 
     ImGui::SetNextWindowPos(ImVec2(0, barTop - height), ImGuiCond_Always);
@@ -272,11 +276,48 @@ int drawCommandList(Manager::GwPlot* plot, CommandBarState& s, float barTop) {
             dl->PathStroke(markCol, 0, std::max(1.f, 1.5f / ms + 0.5f));
         }
         dl->AddText(ImVec2(textX, p.y + padT * 0.5f), textCol, cmd);
+        if (summaries) {
+            const ImVec2 at(summaryX, p.y + padT * 0.5f);
+            const float right = p.x + rowW - charW;
+            ImGui::PushStyleColor(ImGuiCol_Text, dimCol);
+            ImGui::RenderTextEllipsis(dl, at, ImVec2(right, p.y + step), right, Help::findCommand(name)->summary, nullptr, nullptr);
+            ImGui::PopStyleColor();
+        }
     }
     ImGui::End();
     ImGui::PopStyleColor(2);
     ImGui::PopStyleVar(5);
     return chosen;
+}
+
+// Above the bar once a command is being given its arguments: what they are, and what it does
+void drawUsage(Manager::GwPlot* plot, const CommandBarState& s, float barTop) {
+    if (!std::strchr(s.buf, ' ')) return;
+    const Help::Command* c = Help::findCommand(s.buf);
+    if (!c) return;
+    const Themes::BaseTheme& theme = plot->opts.theme;
+    const float ms = std::max(1.f, plot->monitorScale);
+    const float padT = ImGui::GetTextLineHeight() * 0.3f, charW = ImGui::CalcTextSize("0").x;
+    ImGui::SetNextWindowPos(ImVec2(0, barTop), ImGuiCond_Always, ImVec2(0, 1));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(ImGui::GetIO().DisplaySize.x, FLT_MAX));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(25.f + 14.f / ms, padT * 1.5f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 10.f / ms);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.f);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, paintColor(theme.bgMenu));
+    ImGui::PushStyleColor(ImGuiCol_Text, paintColor(theme.tcDel));
+    ImGui::Begin("##command_usage", nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings |
+                 ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_AlwaysAutoResize);
+    ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
+    ImGui::Text("%s %s", c->name, c->args);
+    const std::string more = std::string(c->summary) + ".  'help " + c->name + "' for more";
+    if (ImGui::GetIO().DisplaySize.x - ImGui::GetItemRectMax().x > ImGui::CalcTextSize(more.c_str()).x + charW * 5) ImGui::SameLine(0, charW * 3);
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextUnformatted(more.c_str());
+    ImGui::PopStyleColor();
+    ImGui::End();
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(3);
 }
 
 } // namespace
@@ -407,6 +448,7 @@ void drawImGuiCommandBar(Manager::GwPlot* plot, bool& redraw) {
         }
     } else {
         s.popupHeld = false;
+        if (active) drawUsage(plot, s, barTop);
     }
 
     // The loop sleeps between events; a pending focus change needs one more frame

@@ -26,6 +26,7 @@
 #include "drawing.h"
 #include "plot_commands.h"
 #include "menu.h"
+#include "help.h"
 #include "imgui.h"
 #include "segments.h"
 #include "termcolor.h"
@@ -49,13 +50,13 @@ namespace Manager {
     };
     TipBounds getToolTipBounds(std::string &inputText) {
         if (inputText.empty()) {
-            return {0, (int)  Menu::commandToolTip.size()-1, ""};
+            return {0, (int)  Help::basicCommands().size()-1, ""};
         }
         int max_i = 0;
         int min_i = 0;
         int idx = 0;
         bool any_matches = false;
-        for (const auto &cmd : Menu::commandToolTip) {
+        for (const auto &cmd : Help::basicCommands()) {
             std::string cmd_s = cmd;
             if (Utils::startsWith(cmd_s, inputText) || Utils::startsWith(inputText, cmd_s)) {
                 if (min_i == 0 && idx) {
@@ -69,9 +70,9 @@ namespace Manager {
             idx += 1;
         }
         if (any_matches) {
-            return {min_i, max_i, Menu::commandToolTip[max_i]};
+            return {min_i, max_i, Help::basicCommands()[max_i]};
         } else {
-            return {0, (int)Menu::commandToolTip.size()-1, ""};
+            return {0, (int)Help::basicCommands().size()-1, ""};
         }
     }
 
@@ -478,11 +479,11 @@ namespace Manager {
                 }
             } else {
                 if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER ) {
-                    std::string inputText2 = Menu::commandToolTip[commandToolTipIndex];
+                    std::string inputText2 = Help::basicCommands()[commandToolTipIndex];
                     int charIndex2 = (int)inputText2.size();
                     if (Utils::startsWith(inputText2, inputText)) {
                         // immediately execute functions that don't need additional args
-                        if ( std::find( Menu::exec.begin(), Menu::exec.end(), inputText2) != Menu::exec.end() || (inputText2 == "online" && !opts.genome_tag.empty())) {
+                        if ( Help::runsNow(inputText2) || (inputText2 == "online" && !opts.genome_tag.empty())) {
                             captureText = false;
                             processText = true;
                             shiftPress = false;
@@ -3855,7 +3856,7 @@ namespace Manager {
             float yy = (y2 < y) ? y2 : y;
             float padT = fonts.overlayHeight * 0.3;
 
-            for (int idx=0; idx < (int)Menu::commandToolTip.size(); idx++) {
+            for (int idx=0; idx < (int)Help::basicCommands().size(); idx++) {
                 if (!inputText.empty() && (idx < tip_lb || idx > tip_ub)) {
                     continue;
                 }

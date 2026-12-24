@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "menu.h"
+#include "help.h"
 #include "termcolor.h"
 #include "gw_version.h"
 
@@ -321,49 +322,7 @@ void drawMenu(SkCanvas *canvas, Themes::IniOptions &opts, Themes::Fonts &fonts, 
         }
         else if (opts.menu_table == Themes::MenuTable::GENOMES) { tip = "Use ENTER key to select genome, or RIGHT_ARROW key to edit path"; }
         else if (opts.menu_table == Themes::MenuTable::SHIFT_KEYMAP) { tip = "Change characters selected when using shift+key"; }
-        else if (opts.menu_level == "theme") { tip = "Choose dark, igv, slate, tide, frost, okabe, okabe-light, or a saved custom theme"; }
-        else if (opts.menu_level == "dimensions") { tip = "The starting dimensions in pixels of the gw window"; }
-        else if (opts.menu_level == "indel_length") { tip = "Indels with this length (or greater) will be labelled with text"; }
-        else if (opts.menu_level == "ylim") { tip = "The y-limit, or number of rows of reads in the image"; }
-        else if (opts.menu_level == "coverage") { tip = "Turn coverage on or off [true, false]"; }
-        else if (opts.menu_level == "log2_cov") { tip = "Change the y-scale of the coverage track to log2 [true, false]"; }
-        else if (opts.menu_level == "expand_tracks") { tip = "Expand overlapping track features [true, false]"; }
-        else if (opts.menu_level == "scale_bar") { tip = "Add scale bars [true, false]"; }
-        else if (opts.menu_level == "vcf_as_tracks") { tip = "Drag-and-dropped vcf/bcf files will be added as a track if true, or image-tiles otherwise [true, false]"; }
-        else if (opts.menu_level == "bed_as_tracks") { tip = "Drag-and-dropped bed files will be added as a track if true, or image-tiles otherwise [true, false]"; }
-        else if (opts.menu_level == "link") { tip = "Change which reads are linked [none, sv, all]"; }
-        else if (opts.menu_level == "split_view_size") { tip = "Structural variants greater than this size will be drawn as two regions"; }
-        else if (opts.menu_level == "threads") { tip = "The number of threads to use for file readings"; }
-        else if (opts.menu_level == "pad") { tip = "The number of bases to pad a region by"; }
-        else if (opts.menu_level == "scroll_speed") { tip = "The speed of scrolling, increase for faster speeds"; }
-        else if (opts.menu_level == "mouse_wheel") { tip = "What the mouse wheel does: zoom, or scroll the pane under the pointer [zoom, scroll]"; }
-        else if (opts.menu_level == "read_y_gap") { tip = "The y-axis gap between rows of alignments"; }
-        else if (opts.menu_level == "tabix_track_height") { tip = "The space taken up by tracks from tab separated files"; }
-        else if (opts.menu_level == "soft_clip") { tip = "The distance in base-pairs when soft-clips become visible"; }
-        else if (opts.menu_level == "small_indel") { tip = "The distance in base-pairs when small indels become visible"; }
-        else if (opts.menu_level == "snp") { tip = "The distance in base-pairs when snps become visible"; }
-        else if (opts.menu_level == "mod") { tip = "The distance in base-pairs when mods become visible"; }
-        else if (opts.menu_level == "edge_highlights") { tip = "The distance in base-pairs when edge-highlights become visible"; }
-        else if (opts.menu_level == "low_memory") { tip = "The distance in base-pairs when using low-memory mode (reads are not buffered in this mode)"; }
-        else if (opts.menu_level == "mods") { tip = "Display modified bases"; }
-        else if (opts.menu_level == "mods_qual_threshold") { tip = "Threshold (>) for displaying modified bases [0-255]"; }
-        else if (opts.menu_level == "scroll_right") { tip = "Keyboard key to use for scrolling right"; }
-        else if (opts.menu_level == "scroll_left") { tip = "Keyboard key to use for scrolling left"; }
-        else if (opts.menu_level == "scroll_down") { tip = "Keyboard key to use for scrolling down"; }
-        else if (opts.menu_level == "scroll_up") { tip = "Keyboard key to use for scrolling up"; }
-        else if (opts.menu_level == "zoom_in") { tip = "Keyboard key to use for zooming in"; }
-        else if (opts.menu_level == "zoom_out") { tip = "Keyboard key to use for zooming out"; }
-        else if (opts.menu_level == "cycle_link_mode") { tip = "Keyboard key to use for cycling link mode"; }
-        else if (opts.menu_level == "find_alignments") { tip = "Keyboard key to use for highlighting all alignments from template"; }
-        else if (opts.menu_level == "number") { tip = "The number of images to show at one time"; }
-        else if (opts.menu_level == "parse_label") { tip = "Information to parse from vcf file"; }
-        else if (opts.menu_level == "labels") { tip = "Choice of labels to use"; }
-        else if (opts.menu_level == "font") { tip = "Change the font"; }
-        else if (opts.menu_level == "font_size") { tip = "Change the font size"; }
-        else if (opts.menu_level == "track_label_parser_rules") { tip = "Format-specific label rules for GTF/GFF3 tracks, e.g. GTF:gene_name;GFF3:Name"; }
-        else if (opts.menu_level == "variant_distance") { tip = "For VCF/BCF tracks, ignore variants with start and end further than this distance"; }
-        else if (opts.menu_level == "sv_arcs") { tip = "Draw arcs instead of blocks for VCF/BCF track files"; }
-        else if (opts.menu_level == "data_labels") { tip = "Add labels for data tracks"; }
+        else if (const char* summary = Help::settingSummary(opts.menu_level)) { tip = summary; }
 
     } else {
         if (opts.control_level == "close") { tip = "Close settings"; }

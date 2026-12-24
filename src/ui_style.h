@@ -7,6 +7,7 @@
 #pragma once
 
 #include "imgui.h"
+#include "imgui_internal.h"  // ImMax
 
 namespace Themes {
     class BaseTheme;
@@ -67,6 +68,25 @@ namespace Themes {
         // Drop-in for ImGui::BeginTabItem() that draws tabs as pills: the selected one is filled
         // with the accent, others show a subtle fill on hover
         bool tabItem(const char* label, bool* p_open = nullptr, ImGuiTabItemFlags flags = 0);
+
+        // One line of a key: a mark drawn as it is in the plot, on the plot's background, beside its
+        // meaning, which wraps to the window. draw(drawList, centre) is given the middle of a box
+        // keyGlyphSize wide and high. Call with no vertical item spacing, so the backgrounds join up
+        inline constexpr ImVec2 keyGlyphSize{84.0f, 26.0f};
+        template <class Draw>
+        void keyRow(const char* text, ImU32 background, Draw&& draw) {
+            const ImVec2 p = ImGui::GetCursorScreenPos();
+            const float gap = 14.0f, pad = 4.0f;
+            const float wrap = ImMax(80.0f, ImGui::GetContentRegionAvail().x - keyGlyphSize.x - gap);
+            const ImVec2 size = ImGui::CalcTextSize(text, nullptr, false, wrap);
+            const float h = ImMax(keyGlyphSize.y, size.y + pad * 2);
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            dl->AddRectFilled(p, ImVec2(p.x + keyGlyphSize.x, p.y + h), background);
+            draw(dl, ImVec2(p.x + keyGlyphSize.x * 0.5f, p.y + h * 0.5f));
+            dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(p.x + keyGlyphSize.x + gap, p.y + (h - size.y) * 0.5f),
+                        ImGui::GetColorU32(ImGuiCol_Text), text, nullptr, wrap);
+            ImGui::Dummy(ImVec2(keyGlyphSize.x + gap + size.x, h));
+        }
 
         // ImGui::CollapsingHeader() on a flat, neutral band from the theme, without an outline
         bool collapsingHeader(const char* label, ImGuiTreeNodeFlags flags = 0);

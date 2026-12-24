@@ -5,6 +5,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 #include "plot_manager.h"
 
 namespace Commands {
@@ -13,5 +14,8 @@ namespace Commands {
     bool var_record(Manager::GwPlot* p, int selectedRow, std::string& record);
 
     void run_command_map(Manager::GwPlot* p, std::string& command, std::ostream& out);
+
+    // Every name a command can be typed as, for checking that each has help
+    EXPORT std::vector<std::string> commandNames();
 
 }

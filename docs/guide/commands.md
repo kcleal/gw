@@ -13,9 +13,14 @@ Commands are an optional, faster route to actions that are also in the menus and
 [Tools panel]({{ site.baseurl }}/guide/interface.html#tools-panel).
 
 Open the command bar with `/` (or click it at the bottom of the window). A list of every command
-appears and narrows as you type. Type `help` for a summary, or `man COMMAND` for details.
-Unrecognised text is echoed to the terminal — useful for notes. `↑` / `↓` cycles through command
-history.
+appears, with what each does, and narrows as you type. `↑` / `↓` cycles through command history.
+Unrecognised text is echoed to the terminal — useful for notes.
+
+- `help` lists every command and hot key
+- `help COMMAND` or `man COMMAND` gives the details, with examples
+- `help key` explains the colours and symbols
+
+In the GW window these open the Help window. The text is also printed to the terminal.
 
 Commands can also be applied at launch: `gw hg38 -b a.bam -r chr1 -c 'sort strand'`.
 
@@ -149,7 +154,7 @@ fcInvF         - face-colour inversion-forward pattern reads (++ pairs)
 fcInvR         - face-colour inversion-reverse pattern reads (-- pairs)
 fcTra          - face-colour translocation pattern reads
 fcIns          - face-colour insertion blocks
-fcSoftClips    - face-colour soft-clips when zoomed-out
+fcSoftClip     - face-colour soft-clips when zoomed-out
 fcA            - face-colour A mismatch
 fcT            - face-colour T mismatch
 fcC            - face-colour C mismatch
@@ -164,8 +169,7 @@ fcDup0         - face-colour duplication pattern reads with mapq=0
 fcInvF0        - face-colour inversion-forward pattern reads (++ pairs) with mapq=0
 fcInvR0        - face-colour inversion-reverse pattern reads (-- pairs) with mapq=0
 fcTra0         - face-colour translocation pattern reads with mapq=0
-fcIns0         - face-colour insertion blocks with mapq=0
-fcSoftClips0   - face-colour soft-clips when zoomed-out with mapq=0
+fcSoftClip0    - face-colour soft-clips when zoomed-out with mapq=0
 fcMarkers      - face-colour of markers
 fc5mc          - face-colour of 5-Methylcytosine
 fc5hmc         - face-colour of 5-Hydroxymethylcytosine

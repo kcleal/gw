@@ -124,6 +124,8 @@ namespace Manager {
         float commandBarSpace{0};      // framebuffer pixels reserved for the command bar, set by setScaling()
         bool openDialogOpen{false};
         bool helpDialogOpen{false};
+        std::string helpTopic;         // what the Help window should turn to: a command, "key" or "hotkeys"
+        void openHelp(const std::string& topic) { helpTopic = topic; helpDialogOpen = true; }
         bool closeDialogOpen{false};
         bool trackManagerOpen{false};
         bool labelTableDialogOpen{false};

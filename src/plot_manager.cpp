@@ -62,6 +62,7 @@
 #include "plot_commands.h"
 #endif
 #include "menu.h"
+#include "help.h"
 #include "segments.h"
 #include "termcolor.h"
 #include "term_out.h"
@@ -4429,8 +4430,8 @@ namespace Manager {
                 canvas->drawTextBlob(blob, x + 14, yy + (fonts.overlayHeight * 1.3) + padT + padT, opts.theme.tcDel);
             }
             if (mode != SETTINGS && (commandToolTipIndex != -1 || !inputText.empty())) {
-                if (inputText.empty() && yy - (Menu::commandToolTip.size() * (fonts.overlayHeight+ padT)) < covY) {
-                    sk_sp<SkTextBlob> blob = SkTextBlob::MakeFromString(Menu::commandToolTip[commandToolTipIndex], fonts.overlay);
+                if (inputText.empty() && yy - (Help::basicCommands().size() * (fonts.overlayHeight+ padT)) < covY) {
+                    sk_sp<SkTextBlob> blob = SkTextBlob::MakeFromString(Help::basicCommands()[commandToolTipIndex], fonts.overlay);
                     SkPaint grey;
                     grey.setColor(SK_ColorGRAY);
                     canvas->drawTextBlob(blob, x + 14 + fonts.overlayWidth + fonts.overlayWidth, yy + (fonts.overlayHeight * 1.3) + padT + padT, grey);
@@ -4439,7 +4440,7 @@ namespace Manager {
                 SkPaint tip_paint = opts.theme.lcBright;
                 tip_paint.setAntiAlias(true);
                 float n = 0;
-                for (const auto &cmd : Menu::commandToolTip) {
+                for (const auto &cmd : Help::basicCommands()) {
                     std::string cmd_s = cmd;
                     if (!inputText.empty() && !Utils::startsWith(cmd_s, inputText)) {
                         continue;
@@ -4457,7 +4458,7 @@ namespace Manager {
                     canvas->drawRoundRect(rect, 10, 10, bg);
                 }
 
-                for (const auto &cmd : Menu::commandToolTip) {
+                for (const auto &cmd : Help::basicCommands()) {
                     std::string cmd_s = cmd;
                     if (!inputText.empty() && !Utils::startsWith(cmd_s, inputText)) {
                         continue;
@@ -4469,7 +4470,7 @@ namespace Manager {
                     sk_sp<SkTextBlob> blob = SkTextBlob::MakeFromString(cmd, fonts.overlay);
                     canvas->drawTextBlob(blob, x + (fonts.overlayWidth * 3), yy, opts.theme.tcDel);
                     tip_paint.setStyle(SkPaint::kStrokeAndFill_Style);
-                    if (commandToolTipIndex >= 0 && Menu::commandToolTip[commandToolTipIndex] == cmd) {
+                    if (commandToolTipIndex >= 0 && Help::basicCommands()[commandToolTipIndex] == cmd) {
                         canvas->drawCircle(x + (fonts.overlayWidth), yy - (fonts.overlayHeight*0.5), 3, tip_paint);
                     }
                     tip_paint.setStyle(SkPaint::kStroke_Style);

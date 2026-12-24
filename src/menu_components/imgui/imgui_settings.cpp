@@ -1,4 +1,5 @@
 #include "menu.h"
+#include "help.h"
 #include "menu_components/online_genome_utils.h"
 
 #include "imgui.h"
@@ -18,64 +19,6 @@ namespace Menu {
 // Flag shared between renderNamePathTable (button) and drawImGuiSettings (popup).
 static bool openOnlineGenomesPopup = false;
 #endif
-
-static const char* getOptionTooltip(const std::string& key) {
-    static const std::unordered_map<std::string, const char*> tips = {
-        {"theme", "Choose a built-in or saved custom theme"},
-        {"dimensions", "Starting window dimensions in pixels (WxH). Requires restart."},
-        {"indel_length", "Indels >= this length will be labelled with text"},
-        {"ylim", "Number of rows of reads shown"},
-        {"coverage", "Show coverage track [true, false]"},
-        {"log2_cov", "Log2 scale for coverage track [true, false]"},
-        {"expand_tracks", "Expand overlapping track features [true, false]"},
-        {"scale_bar", "Show scale bars [true, false]"},
-        {"vcf_as_tracks", "Drop VCF/BCF files as tracks instead of image tiles [true, false]"},
-        {"bed_as_tracks", "Drop BED files as tracks instead of image tiles [true, false]"},
-        {"link", "Link reads by [none, sv, all]"},
-        {"split_view_size", "SVs larger than this size are drawn as two regions"},
-        {"threads", "Number of threads for file reading"},
-        {"pad", "Base-pair padding around a region"},
-        {"scroll_speed", "Scrolling speed (higher = faster)"},
-        {"mouse_wheel", "What the mouse wheel does: zoom in and out, or scroll the reads, track or page under the pointer (ctrl + wheel then zooms) [zoom, scroll]"},
-        {"read_y_gap", "Vertical gap between alignment rows"},
-        {"tabix_track_height", "Height of tabix track panel"},
-        {"soft_clip", "Distance (bp) at which soft-clips become visible"},
-        {"small_indel", "Distance (bp) at which small indels become visible"},
-        {"snp", "Distance (bp) at which SNPs become visible"},
-        {"mod", "Distance (bp) at which base modifications become visible"},
-        {"edge_highlights", "Distance (bp) at which edge highlights become visible"},
-        {"mods", "Display modified bases"},
-        {"mods_qual_threshold", "Threshold for displaying modified bases [0–255]"},
-        {"mods_unmodified", "Experimental: also draw bases called as unmodified, in their own colour"},
-        {"translation_code", "NCBI genetic code number for translation (default 1)"},
-        {"font", "Font name"},
-        {"font_size", "Font size"},
-        {"track_label_parser_rules", "Format-specific label rules for GTF/GFF3 tracks"},
-        {"variant_distance", "Ignore VCF/BCF track variants spanning more than this distance"},
-        {"sv_arcs", "Draw arcs instead of blocks for VCF/BCF tracks"},
-        {"data_labels", "Add labels for data tracks"},
-        {"dock_windows", "Dock Tools, Variants and the info popups (read, coverage, track, sequence) on the right [true, false]"},
-        {"session_file", "Path to the session file used to save/restore state"},
-        {"labels", "Comma-separated label choices shown in the label table"},
-        {"parse_label", "Field of the variant file read as the label, e.g. filter, qual or info.SU"},
-        {"number", "Tiled image grid dimensions (e.g. 3x3)"},
-        {"find_alignments", "Keyboard key to open the find-alignments dialog"},
-        {"repeat_command", "Keyboard key to repeat the last command"},
-        {"cycle_link_mode", "Keyboard key to cycle link mode (none/sv/all)"},
-        {"scroll_right", "Keyboard key to scroll right"},
-        {"scroll_left", "Keyboard key to scroll left"},
-        {"scroll_up", "Keyboard key to scroll up"},
-        {"scroll_down", "Keyboard key to scroll down"},
-        {"zoom_out", "Keyboard key to zoom out"},
-        {"zoom_in", "Keyboard key to zoom in"},
-        {"low_memory", "Read collections above this length use low-memory mode"},
-        {"max_view", "Regions longer than this (bp) show coverage only, estimated from the index, and no reads (default 10 Mb); 0 is off"},
-        {"centre_line", "Draw a line down the middle of each region; zoomed in, it frames the centre base [true, false]"}
-    };
-
-    auto it = tips.find(key);
-    return (it != tips.end()) ? it->second : nullptr;
-}
 
 // ----------------------------------------------------------------------------
 // Applying typed values
@@ -318,7 +261,7 @@ static bool renderIniWidget(
         changed = trackSettingEdit(key, mt, opt.kind, edited, buf, opts, plot);
     }
 
-    const char* tip = getOptionTooltip(key);
+    const char* tip = Help::settingSummary(key);
     if (tip && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
         ImGui::SetTooltip("%s", tip);
 
