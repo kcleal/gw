@@ -77,7 +77,7 @@ namespace Help {
         const char* summary;
     };
     EXPORT const std::vector<Setting>& settings();
-    EXPORT const Setting* findSetting(const std::string& key);  // nullptr if unknown
+    EXPORT const Setting* findSetting(const std::string& key);  // any case, '-' or '_'; nullptr if unknown
     EXPORT const char* settingSummary(const std::string& key);
 
     // What the marks in the plot mean. The Help window draws each glyph with the theme's colours

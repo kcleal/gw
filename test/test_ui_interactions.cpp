@@ -696,6 +696,37 @@ static void testAlignmentJump() {
     assert(plot.collections[0].vScroll==1);
 }
 
+static void testAlignmentJumpScrolls() {
+    // A part of a split read, or a mate, that is stacked below the rows shown is scrolled to
+    for (auto sort:{Utils::SortType::NONE,Utils::SortType::STRAND}) {
+        Themes::IniOptions options;options.threads=1;options.ylim=4;
+        std::vector<std::string> paths{"test/test.bam"},tracks;
+        std::vector<Utils::Region> regions{Utils::Region("chr1",21500,22300),Utils::Region("chr1",21000,21300)};
+        Manager::GwPlot plot("test/test.fa",paths,options,regions,tracks);
+        plot.terminalOutput=false;plot.setImageSize(1000,700);plot.makeRasterSurface();
+        for(auto&r:plot.regions)r.sortOption=sort;
+        plot.processed=false;plot.drawScreen();
+        struct Hidden{std::string qname,mate;int pos,mpos,len;};
+        std::vector<Hidden> hidden;
+        for(auto&a:plot.collections[0].readQueue)if(a.y==-1)
+            hidden.push_back({bam_get_qname(a.delegate),"",(int)a.delegate->core.pos,(int)a.delegate->core.mpos,(int)(a.reference_end-a.pos)});
+        assert(hidden.size()>10);
+        auto row=[&](int pos,const std::string&qname){for(auto&a:plot.collections[0].readQueue)
+            if(a.delegate->core.pos==pos&&qname==bam_get_qname(a.delegate))return a.y;return -3;};
+        int scrolled=0;
+        for(size_t i=0;i<hidden.size();i+=hidden.size()/8+1){
+            const auto&h=hidden[i];
+            plot.alignmentJumpViews.clear();
+            plot.jumpToAlignment(0,"chr1",h.pos+1,h.len,h.qname);plot.drawScreen();
+            const int y=row(h.pos,h.qname);
+            assert(y>=0&&y<plot.collections[0].rowLimit(plot.opts.ylim));
+            assert(plot.collections[0].rowLimit(plot.opts.ylim)<=4&&plot.collections[1].vScroll==0);
+            scrolled+=plot.collections[0].vScroll>0;
+        }
+        assert(scrolled>0);
+    }
+}
+
 static void testSortAllRegions() {
     // A sort reaches every region shown side by side and every BAM pane, not only the
     // selected region; re-stacking rows keeps each region's own sort
@@ -1878,7 +1909,7 @@ int main() {
     testMaxView();
     testInversionPairLabels();
     testLinkedPanKeepsRows();
-    testAlignmentJump();
+    testAlignmentJump();testAlignmentJumpScrolls();
     testSortAllRegions();
     testPageScroll();
     testPageFootTab();

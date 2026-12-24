@@ -11,9 +11,13 @@
 #include <string>
 #include <sstream>
 #include <unordered_map>
+#include <unordered_set>
 #include <functional>
 #include <vector>
 #include <queue>
+#include <cmath>
+#include <cstring>
+#include <regex>
 #include <htslib/sam.h>
 #include <htslib/hts.h>
 #include <htslib/bgzf.h>
@@ -30,6 +34,7 @@
 #endif
 
 #include "parser.h"
+#include "plot_commands.h"
 #include "plot_manager.h"
 #include "menu_components/imgui/imgui_circos.h"
 #include "help.h"
@@ -108,6 +113,167 @@ namespace Commands {
     // The error for a chromosome that chromKnown() rejected
     Err unknownChrom(Plot* p) {
         return (p->fai || !p->headers.empty()) ? Err::CHROM_NOT_IN_REFERENCE : Err::NO_REFERENCE;
+    }
+
+    static Err problem(std::ostream& out, const std::string& text) {
+        out << termcolor::red << "Error:" << termcolor::reset << " " << text << "\n";
+        return Err::SILENT;
+    }
+
+    static std::string lowerCase(std::string s) {
+        std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+        return s;
+    }
+
+    // The arguments of a command as one string
+    static std::string argumentText(const std::vector<std::string>& parts) {
+        std::string text;
+        for (size_t i = 1; i < parts.size(); ++i) text += (i > 1 ? " " : "") + parts[i];
+        return text;
+    }
+
+    static bool parseOnOff(const std::string& text, bool& on) {
+        const std::string v = lowerCase(text);
+        if (v == "on" || v == "true" || v == "1") on = true;
+        else if (v == "off" || v == "false" || v == "0") on = false;
+        else return false;
+        return true;
+    }
+
+    // All of the text is a whole number of at least 'low'
+    static bool wholeNumber(const std::string& text, int low, int& value) {
+        try {
+            size_t used = 0;
+            const int v = std::stoi(text, &used);
+            if (used != text.size() || v < low) return false;
+            value = v;
+            return true;
+        } catch (...) {
+            return false;
+        }
+    }
+
+    static Utils::Region* activeRegion(Plot* p) {
+        if (p->regions.empty()) return nullptr;
+        return &p->regions[std::clamp(p->regionSelection, 0, (int)p->regions.size() - 1)];
+    }
+
+    static int centreOf(const Utils::Region& r) { return r.start + (r.end - r.start) / 2; }  // where the centre line is
+
+    // A place as typed: "chr1:100-200", with k and mb for thousands and millions, or only a position or
+    // range, which is then on the chromosome of the active region. Throws when it is not a place
+    struct Place {
+        Utils::Region region;
+        bool relative = false;  // no chromosome was given
+        bool single = false;    // one position, when relative
+        std::string text() const {
+            return region.chrom + ":" + std::to_string(region.start) + (region.end == region.start + 1 ? "" : "-" + std::to_string(region.end));
+        }
+    };
+
+    static Place readPlace(Plot* p, std::string text) {
+#define NUMBER "([0-9][0-9,]*(?:\\.[0-9]+)?)([kKmM][bB]?)?"
+        static const std::regex numbers(NUMBER "(?:[- \t]" NUMBER ")?");
+        static const std::regex located("(.+?)[: \t]" NUMBER "(?:[-: \t]" NUMBER ")?");
+#undef NUMBER
+        auto bases = [](std::string digits, const std::string& unit) {
+            digits.erase(std::remove(digits.begin(), digits.end(), ','), digits.end());
+            if (unit.empty() && digits.find('.') != std::string::npos) throw std::runtime_error("not a position");
+            const double scale = unit.empty() ? 1 : (unit[0] == 'k' || unit[0] == 'K') ? 1e3 : 1e6;
+            return (int)std::min(std::round(std::stod(digits) * scale), 2e9);
+        };
+        Utils::trim(text);
+        Place place;
+        std::smatch m;
+        std::string asName = text;
+        toGenomeName(p, asName);
+        if (std::regex_match(text, m, numbers) && !chromKnown(p, asName)) {  // 10 is a chromosome if there is one
+            const Utils::Region* active = activeRegion(p);
+            if (!active) throw std::runtime_error("no region is open");
+            place.relative = true;
+            place.single = !m[3].matched;
+            place.region.chrom = active->chrom;
+            place.region.start = bases(m[1], m[2]);
+            place.region.end = place.single ? place.region.start + 1 : bases(m[3], m[4]);
+            if (place.region.start > place.region.end) throw std::runtime_error("the end is before the start");
+            return place;
+        }
+        if (std::regex_match(text, m, located) && (m[3].matched || m[5].matched)) {
+            const std::string start = std::to_string(bases(m[2], m[3]));
+            text = m[1].str() + ":" + start + (m[4].matched ? "-" + std::to_string(bases(m[4], m[5])) : "");
+        }
+        place.region = Utils::parseRegion(text);
+        toGenomeName(p, place.region.chrom);
+        return place;
+    }
+
+    // To look at a position given without a chromosome: a window of the active region's size around it
+    static void widenToView(Plot* p, Place& place) {
+        const Utils::Region* active = activeRegion(p);
+        if (!place.relative || !place.single || !active) return;
+        const int size = std::max(1, active->end - active->start);
+        Utils::Region& r = place.region;
+        r.start = std::max(1, r.start - size / 2);
+        r.end = r.start + size;
+        if (active->chromLen > 0 && r.end > active->chromLen) {
+            r.end = active->chromLen;
+            r.start = std::max(1, r.end - size);
+        }
+    }
+
+    // False only when it is certain that there is no such chromosome
+    static bool chromPossible(Plot* p, const std::string& chrom) {
+        return chromKnown(p, chrom) || (!p->fai && p->headers.empty());
+    }
+
+    static std::string trackLabel(const HGW::GwTrack& trk);
+
+    // A file or track named by a command: bam0, track0 or var0, a number alone when only one kind is
+    // meant, or its label. Part of a label will do if 'partly' and nothing else has it. Any case.
+    // 'kinds' has a letter for each kind allowed: b, t, v
+    struct DataRef {
+        char kind = 0;
+        int index = -1;
+    };
+
+    static bool findData(Plot* p, const std::string& target, const std::string& kinds, bool partly, DataRef& found, std::ostream& out) {
+        auto allowed = [&](char kind) { return kinds.find(kind) != std::string::npos; };
+        auto count = [&](char kind) { return kind == 'b' ? (int)p->bam_paths.size() : kind == 't' ? (int)p->tracks.size() : (int)p->variantTracks.size(); };
+        auto label = [&](char kind, int i) {
+            return kind == 'b' ? p->bamLabel(i) : kind == 't' ? trackLabel(p->tracks[i]) : p->variantTracks[i].fileName;
+        };
+        const std::string wanted = lowerCase(target);
+        static const std::pair<const char*, char> prefixes[] = {{"bam", 'b'}, {"track", 't'}, {"var", 'v'}, {"", 0}};
+        for (const auto& prefix : prefixes) {
+            const char kind = prefix.second ? prefix.second : kinds.size() == 1 ? kinds[0] : 0;
+            if (!allowed(kind) || !kind || !Utils::startsWith(wanted, prefix.first)) continue;
+            const std::string digits = wanted.substr(std::strlen(prefix.first));
+            if (digits.empty() || digits.find_first_not_of("0123456789") != std::string::npos) continue;
+            int index = -1;
+            if (!wholeNumber(digits, 0, index) || index >= count(kind)) {
+                problem(out, std::string("there is no ") + (kind == 'b' ? "bam" : kind == 't' ? "track" : "var") + digits + "; 'name' lists what is open");
+                return false;
+            }
+            found = {kind, index};
+            return true;
+        }
+        std::vector<DataRef> same, exact, part;
+        for (const char kind : kinds) {
+            for (int i = 0; i < count(kind); ++i) {
+                const std::string name = label(kind, i), lower = lowerCase(name);
+                if (name == target) same.push_back({kind, i});
+                if (lower == wanted) exact.push_back({kind, i});
+                else if (partly && !wanted.empty() && lower.find(wanted) != std::string::npos) part.push_back({kind, i});
+            }
+        }
+        const auto& hits = !same.empty() ? same : !exact.empty() ? exact : part;
+        if (hits.size() == 1) {
+            found = hits[0];
+            return true;
+        }
+        if (hits.empty()) problem(out, "nothing open is called '" + target + "'; 'name' lists what is");
+        else problem(out, "'" + target + "' matches " + std::to_string(hits.size()) + " names; 'name' lists them with numbers");
+        return false;
     }
 
     Err noOp(Plot* p) {
@@ -498,7 +664,6 @@ namespace Commands {
         }
         p->opts.sync_regions = parts.size() == 2 ? parts[1] == "on" : !p->opts.sync_regions;
         p->syncSnapshot.clear();
-        out << "Regions " << (p->opts.sync_regions ? "pan and zoom together" : "move on their own") << "\n";
         p->redraw = true;
         return Err::NONE;
     }
@@ -517,11 +682,25 @@ namespace Commands {
             out << termcolor::red << "Error:" << termcolor::reset << " usage 'colour-by TAG' or 'colour-by off'\n";
             return Err::SILENT;
         }
-        const std::string &tag = parts[1];
+        std::string tag = parts[1];
+        // Tags are case-sensitive: hp is taken for HP when that is what the reads have
+        auto onReads = [&](const std::string& name) {
+            for (const auto& cl : p->collections) {
+                for (const auto& read : cl.readQueue) if (bam_aux_get(read.delegate, name.c_str())) return true;
+            }
+            return false;
+        };
+        if (tag.size() == 2) {
+            std::string upper = tag;
+            for (auto& c : upper) c = (char)std::toupper((unsigned char)c);
+            if (upper != tag && !onReads(tag) && onReads(upper)) tag = upper;
+        }
         if (tag == "off" || tag == "none") {
             p->opts.colour_by_tag.clear();
         } else if (tag.size() == 2 && std::isalpha((unsigned char) tag[0]) && std::isalnum((unsigned char) tag[1])) {
             p->opts.colour_by_tag = tag;
+            const bool loaded = std::any_of(p->collections.begin(), p->collections.end(), [](const Segs::ReadCollection& cl) { return !cl.readQueue.empty(); });
+            if (loaded && !onReads(tag)) out << "None of the reads in view have the tag " << tag << "\n";
         } else {
             out << termcolor::red << "Error:" << termcolor::reset << " '" << tag << "' is not a SAM tag; tags are two characters, e.g. HP or RG\n";
             return Err::SILENT;
@@ -729,68 +908,69 @@ namespace Commands {
         p->redraw = true;
     }
 
-    Err add_marker_command(Plot* p, std::vector<std::string>& parts, std::ostream& out) {
+    // 'marker' alone marks the centre of the active region, where the centre line is drawn. The command is
+    // remembered with its full position, as the view may be elsewhere when it is run again
+    Err add_marker_command(Plot* p, std::string& command, std::vector<std::string>& parts, std::ostream& out) {
+        Place place;
         if (parts.size() < 2) {
-            out << "Usage: marker <chrom:start-end>  or  marker <chrom> <pos> [end]\n";
-            return Err::OPTION_NOT_UNDERSTOOD;
-        }
-        std::string chrom;
-        int pos, end;
-        if (parts.size() == 2) {
-            // Accept region string format: chr1:15000-20000
-            try {
-                Utils::Region rgn = Utils::parseRegion(parts[1]);
-                chrom = rgn.chrom;
-                pos   = rgn.start;
-                end   = rgn.end;
-            } catch (...) {
-                out << "marker: could not parse '" << parts[1] << "' as a region\n";
-                return Err::OPTION_NOT_SUPPORTED;
-            }
+            const Utils::Region* view = activeRegion(p);
+            if (!view) return Err::EMPTY_REGIONS;
+            place.region.chrom = view->chrom;
+            place.region.start = std::max(1, centreOf(*view));
+            place.region.end = place.region.start + 1;
         } else {
-            chrom = parts[1];
             try {
-                pos = std::stoi(parts[2]);
-                end = (parts.size() >= 4) ? std::stoi(parts[3]) : pos + 1;
+                place = readPlace(p, argumentText(parts));
             } catch (...) {
-                out << "marker: invalid position\n";
-                return Err::OPTION_NOT_SUPPORTED;
+                return problem(out, "'" + argumentText(parts) + "' is not a position, such as chr1:15000 or 15,000");
             }
+            if (!chromPossible(p, place.region.chrom)) return unknownChrom(p);
         }
+        command = "marker " + place.text();
         // Markers are kept on the plot, not the regions, so they persist across navigation
-        p->markers.push_back({chrom, pos, end});
+        p->markers.push_back({place.region.chrom, place.region.start, place.region.end});
         markers_changed(p);
         return Err::NONE;
     }
 
-    Err remove_marker_command(Plot* p, std::vector<std::string>& parts, std::ostream& out) {
+    // Of the intervals of the active region that are in view, how far each is from the centre line: used to
+    // find the nearest, and of those the shortest. False when it is out of view
+    static bool distanceFromCentre(const Utils::Region& view, const std::string& chrom, int start, int end, std::pair<int, int>& distance) {
+        if (chrom != view.chrom || start > view.end || end < view.start) return false;
+        const int centre = centreOf(view);
+        distance = {centre < start ? start - centre : centre >= end ? centre - end + 1 : 0, end - start};
+        return true;
+    }
+
+    // 'remove-marker' alone removes the one nearest the centre line
+    Err remove_marker_command(Plot* p, std::string& command, std::vector<std::string>& parts, std::ostream& out) {
         if (parts.size() < 2) {
-            out << "Usage: remove-marker <chrom:pos>  or  remove-marker <chrom> <pos>\n";
-            return Err::OPTION_NOT_UNDERSTOOD;
-        }
-        std::string chrom;
-        int pos;
-        if (parts.size() == 2) {
-            try {
-                Utils::Region rgn = Utils::parseRegion(parts[1]);
-                chrom = rgn.chrom;
-                pos   = rgn.start;
-            } catch (...) {
-                out << "remove-marker: could not parse '" << parts[1] << "' as a position\n";
-                return Err::OPTION_NOT_SUPPORTED;
+            const Utils::Region* view = activeRegion(p);
+            if (!view) return Err::EMPTY_REGIONS;
+            int nearest = -1;
+            std::pair<int, int> best, d;
+            for (int i = 0; i < (int)p->markers.size(); ++i) {
+                const auto& m = p->markers[i];
+                if (distanceFromCentre(*view, m.chrom, m.start, m.end, d) && (nearest < 0 || d < best)) { best = d; nearest = i; }
             }
-        } else {
-            chrom = parts[1];
-            try {
-                pos = std::stoi(parts[2]);
-            } catch (...) {
-                out << "remove-marker: invalid position\n";
-                return Err::OPTION_NOT_SUPPORTED;
-            }
+            if (nearest < 0) return problem(out, "there is no marker in view");
+            command = "remove-marker " + p->markers[nearest].chrom + ":" + std::to_string(p->markers[nearest].start);
+            p->markers.erase(p->markers.begin() + nearest);
+            markers_changed(p);
+            return Err::NONE;
         }
+        Place place;
+        try {
+            place = readPlace(p, argumentText(parts));
+        } catch (...) {
+            return problem(out, "'" + argumentText(parts) + "' is not a position, such as chr1:15000 or 15,000");
+        }
+        const size_t before = p->markers.size();
         p->markers.erase(std::remove_if(p->markers.begin(), p->markers.end(),
-                                        [&](const Utils::Marker& m) { return m.chrom == chrom && m.start == pos; }),
+                                        [&](const Utils::Marker& m) { return m.chrom == place.region.chrom && m.start == place.region.start; }),
                          p->markers.end());
+        if (p->markers.size() == before) return problem(out, "there is no marker at " + place.region.chrom + ":" + std::to_string(place.region.start));
+        command = "remove-marker " + place.region.chrom + ":" + std::to_string(place.region.start);
         markers_changed(p);
         return Err::NONE;
     }
@@ -802,18 +982,20 @@ namespace Commands {
         return Err::NONE;
     }
 
-    Err link(Plot* p, std::string& command, std::vector<std::string>& parts) {
+    Err link(Plot* p, std::string& command, std::vector<std::string>& parts, std::ostream& out) {
         bool relink = false;
         if (command == "link" || command == "link all") {
             relink = p->opts.link_op != 2;
             p->opts.link_op = 2;
             p->opts.link = "all";
-        } else if (parts.size() == 2) {
+        } else if (parts.size() != 2 || (parts[1] != "sv" && parts[1] != "none" && parts[1] != "off")) {
+            return problem(out, "usage 'link none', 'link sv' or 'link all'");
+        } else {
             if (parts[1] == "sv") {
                 relink = p->opts.link_op != 1;
                 p->opts.link_op = 1;
                 p->opts.link = "sv";
-            } else if (parts[1] == "none") {
+            } else {
                 relink = p->opts.link_op != 0;
                 p->opts.link_op = 0;
                 p->opts.link = "none";
@@ -921,16 +1103,22 @@ namespace Commands {
         p->redraw = true;
         std::string str = command;
         str.erase(0, 7);
+        Utils::trim(str);
         if (str.empty()) {
-            return Err::NONE;
+            for (const auto& f : p->filters) out << "filter " << f.filter_str << "\n";
+            if (p->filters.empty()) out << "No filters\n";
+            return Err::SILENT;
         }
+        bool added = false;
         for (auto &s: Utils::split(str, ';')) {
             Parse::Parser ps = Parse::Parser(out);
             int rr = ps.set_filter(s, (int)p->bams.size(), (int)p->regions.size());
             if (rr > 0) {
                 p->filters.push_back(std::move(ps));
+                added = true;
             }
         }
+        if (!added) return Err::SILENT;  // the parser has said why
         if (p->frameId >= 0) {
             p->imageCache.clear();
             p->imageCacheQueue.clear();
@@ -989,6 +1177,12 @@ namespace Commands {
             out << termcolor::red << "Error:" << termcolor::reset << " no read has been selected\n";
             return Err::SILENT;
         }
+        // The mate is scrolled to if it is stacked out of view
+        auto revealMate = [&](size_t regionIdx) {
+            const std::vector<std::string> fields = Utils::split(p->selectedAlign, '\t');
+            int pos = 0;
+            if (fields.size() > 7 && wholeNumber(fields[7], 1, pos)) p->pendingReveal = {(int)regionIdx, p->target_qname, pos - 1};
+        };
         if (p->regionSelection >= 0 && p->regionSelection < (int)p->regions.size()) {
             if (command == "mate") {
                 {  // a new locus in the same column keeps the column's width
@@ -1005,8 +1199,10 @@ namespace Commands {
                         cl.covArr.clear();
                         cl.levelsStart.clear();
                         cl.levelsEnd.clear();
+                        cl.vScroll = 0;
                     }
                 }
+                revealMate((size_t)p->regionSelection);
                 p->processBam();
                 p->highlightQname();
                 p->redraw = true;
@@ -1021,6 +1217,7 @@ namespace Commands {
                 p->regions.push_back(Utils::parseRegion(mate));
                 p->fetchRefSeq(p->regions.back());
                 p->processed = false;
+                revealMate(p->regions.size() - 1);
                 p->processBam();
                 p->highlightQname();
                 p->redraw = true;
@@ -1051,31 +1248,18 @@ namespace Commands {
 
     Err setYlim(Plot* p, const std::vector<std::string>& parts, std::ostream& out) {
         p->redraw = true;
-        try {
-            if (!p->opts.tlen_yscale) {
-                p->opts.ylim = std::stoi(parts.back());
-                p->samMaxY = p->opts.ylim;
-            } else {
-                p->opts.max_tlen = std::stoi(parts.back());
-                p->samMaxY = p->opts.max_tlen;
-            }
-        } catch (...) {
-            out << termcolor::red << "Error:" << termcolor::reset << " ylim invalid value\n";
-            return Err::NONE;
-        }
+        int most = 0;
+        if (parts.size() != 2 || !wholeNumber(parts[1], 1, most)) return problem(out, "ylim is a whole number, 1 or more");
+        (p->opts.tlen_yscale ? p->opts.max_tlen : p->opts.ylim) = most;
+        p->samMaxY = most;
         refreshView(p);
         return Err::NONE;
     }
 
     Err indelLength(Plot* p, const std::vector<std::string>& parts, std::ostream& out) {
         p->redraw = true;
-        int indel_length;
-        try {
-            indel_length = std::stoi(parts.back());
-        } catch (...) {
-            out << termcolor::red << "Error:" << termcolor::reset << " indel-length invalid value\n";
-            return Err::NONE;
-        }
+        int indel_length = 0;
+        if (parts.size() != 2 || !wholeNumber(parts[1], 0, indel_length)) return problem(out, "indel-length is a whole number, 0 or more");
         p->opts.indel_length = indel_length;
         if (p->frameId >= 0) {
             p->processed = false;
@@ -1125,14 +1309,9 @@ namespace Commands {
     // so changing this and refreshing re-filters the track live.
     Err minJunctionReads(Plot* p, const std::vector<std::string>& parts, std::ostream& out) {
         p->redraw = true;
-        int n;
-        try {
-            n = std::stoi(parts.back());
-        } catch (...) {
-            out << termcolor::red << "Error:" << termcolor::reset << " min-junction-reads invalid value\n";
-            return Err::NONE;
-        }
-        p->opts.min_junction_reads = std::max(1, n);
+        int n = 0;
+        if (parts.size() != 2 || !wholeNumber(parts[1], 1, n)) return problem(out, "min-junction-reads is a whole number, 1 or more");
+        p->opts.min_junction_reads = n;
         if (p->frameId >= 0) {
             p->processed = false;
             p->imageCache.clear();
@@ -1142,48 +1321,22 @@ namespace Commands {
     }
 
     Err remove(Plot* p, std::vector<std::string> parts, std::ostream& out) {
-        int ind = 0;
         p->redraw = true;
-        if (Utils::startsWith(parts.back(), "bam")) {
-            parts.back().erase(0, 3);
-            try {
-                ind = std::stoi(parts.back());
-            } catch (...) {
-                out << termcolor::red << "Error:" << termcolor::reset << " bam index not understood\n";
-                return Err::SILENT;
-            }
-            p->removeBam(ind);
-        } else if (Utils::startsWith(parts.back(), "track")) {
-            parts.back().erase(0, 5);
-            try {
-                ind = std::stoi(parts.back());
-            } catch (...) {
-                out << termcolor::red << "Error:" << termcolor::reset << " track index not understood\n";
-                return Err::SILENT;
-            }
-            p->removeTrack(ind);
-
-        } else if (Utils::startsWith(parts.back(), "var")) {
-            parts.back().erase(0, 3);
-            try {
-                ind = std::stoi(parts.back());
-            } catch (...) {
-                out << termcolor::red << "Error:" << termcolor::reset << " var index not understood\n";
-                return Err::SILENT;
-            }
-            p->removeVariantTrack(ind);
-        } else if (Utils::startsWith(parts.back(), "ideogram")) {
+        const std::string target = argumentText(parts);
+        if (target.empty()) return problem(out, "say what to close: a region's number, or the name of a file or track");
+        if (target.find_first_not_of("0123456789") == std::string::npos) {
+            int index = -1;
+            if (!wholeNumber(target, 0, index) || index >= (int)p->regions.size()) return problem(out, "there is no region " + target + "; they are counted from 0");
+            p->removeRegion(index);
+        } else if (target == "ideogram") {
             p->ideogram.clear();
             p->ideogram_path.clear();
-        } else {
-            try {
-                ind = std::stoi(parts.back());
-            } catch (...) {
-                out << termcolor::red << "Error:" << termcolor::reset << " region index not understood\n";
-                return Err::SILENT;
-            }
-            p->removeRegion(ind);
-
+        } else {  // whole names only, so that nothing is closed by mistake
+            DataRef data;
+            if (!findData(p, target, "btv", false, data, out)) return Err::SILENT;
+            if (data.kind == 'b') p->removeBam(data.index);
+            else if (data.kind == 't') p->removeTrack(data.index);
+            else p->removeVariantTrack(data.index);
         }
 
         bool clear_filters = false; // removing a region can invalidate indexes so remove them
@@ -1207,8 +1360,7 @@ namespace Commands {
     Err cov(Plot* p, const std::vector<std::string>& parts, std::ostream& out) {
         p->redraw = true;
         if (parts.size() > 2) {
-            out << termcolor::red << "Error:" << termcolor::reset << " cov must be either 'cov' to toggle coverage or 'cov NUMBER' to set max coverage\n";
-            return Err::NONE;
+            return problem(out, "usage 'cov', 'cov on', 'cov off' or 'cov NUMBER' for the top of its scale");
         } else if (parts.size() == 1) {
             if (p->opts.max_coverage == 0) {
                 p->opts.max_coverage = 10000000;
@@ -1216,14 +1368,8 @@ namespace Commands {
                 p->opts.max_coverage = 0;
             }
         } else {
-            try {
-                p->opts.max_coverage = std::stoi(parts.back());
-            } catch (...) {
-                out << termcolor::red << "Error:" << termcolor::reset << " 'cov NUMBER' not understood\n";
-                return Err::NONE;
-            }
+            if (!wholeNumber(parts[1], 0, p->opts.max_coverage)) return problem(out, "usage 'cov', 'cov on', 'cov off' or 'cov NUMBER' for the top of its scale");
         }
-        p->opts.max_coverage = std::max(0, p->opts.max_coverage);
         if (p->frameId >= 0) {
             for (auto &cl: p->collections) {
                 cl.resetDrawState();
@@ -1261,21 +1407,29 @@ namespace Commands {
         return Err::NONE;
     }
 
-    Err goto_command(Plot* p, std::vector<std::string> parts) {
+    // The error for text that is not a place, feature or command
+    static Err notFound(Plot* p, const std::string& text, std::ostream& out, bool command);
+
+    Err goto_command(Plot* p, std::vector<std::string>& parts, std::ostream& out) {
         Err reason = Err::NONE;
         p->redraw = true;
-        if (parts.size() > 1 && parts.size() < 4) {
+        if (parts.size() < 2) return problem(out, "say where to go: a region, position or feature");
+        std::string where = argumentText(parts);
+        {
             int index = p->regionSelection;
             Utils::Region rgn;
             try {
-                rgn = Utils::parseRegion(parts[1]);
-                toGenomeName(p, rgn.chrom);
+                Place place = readPlace(p, where);
+                widenToView(p, place);
+                rgn = place.region;
+                if (place.relative) where = place.text();
                 if (!chromKnown(p, rgn.chrom)) {
                     reason = unknownChrom(p);
                 }
             } catch (...) {
                 reason = Err::BAD_REGION;
             }
+            parts = {parts[0], where};  // kept in the recent places
             if (reason == Err::NONE) {
                 if (p->mode != Manager::Show::SINGLE) { p->mode = Manager::Show::SINGLE; }
                 if (p->regions.empty()) {
@@ -1297,7 +1451,7 @@ namespace Commands {
                 }
             } else {  // search all tracks for matching name, slow but ok for small tracks
                 if (!p->tracks.empty()) {
-                    bool res = HGW::searchTracks(p->tracks, parts[1], rgn);
+                    bool res = HGW::searchTracks(p->tracks, where, rgn);
                     toGenomeName(p, rgn.chrom);
                     if (res) {
                         reason = Err::NONE;
@@ -1317,7 +1471,7 @@ namespace Commands {
                             }
                         }
                     } else {
-                        reason = Err::SILENT;
+                        reason = notFound(p, where, out, false);
                     }
                 }
             }
@@ -1346,11 +1500,17 @@ namespace Commands {
         return Err::NONE;
     }
 
-    Err add_region(Plot* p, std::vector<std::string> parts, std::ostream& out) {
+    Err add_region(Plot* p, std::string& command, std::vector<std::string> parts, std::ostream& out) {
         p->redraw = true;
-        if (parts.size() <= 1) {
-            out << termcolor::red << "Error:" << termcolor::reset << " expected a Region e.g. chr1:1-20000\n";
-            return Err::PARSE_INPUT;
+        if (parts.size() <= 1) {  // a second view of the active region
+            const Utils::Region* view = activeRegion(p);
+            if (!view) return Err::EMPTY_REGIONS;
+            parts.push_back(view->chrom + ":" + std::to_string(view->start) + "-" + std::to_string(view->end));
+        }
+        if (parts.size() == 3 || parts.size() == 4) {  // 'add chr1 100 200' is one region
+            std::string chrom = parts[1];
+            toGenomeName(p, chrom);
+            if (chromKnown(p, chrom) && std::isdigit((unsigned char)parts[2][0]) && parts[2].find(':') == std::string::npos) parts = {parts[0], argumentText(parts)};
         }
         std::vector<Utils::Region> new_regions;
         for (size_t i=1; i < parts.size(); ++i) {
@@ -1359,8 +1519,9 @@ namespace Commands {
                 break;
             }
             try {
-                Utils::Region dummy_region = Utils::parseRegion(parts[i]);
-                toGenomeName(p, dummy_region.chrom);
+                Place place = readPlace(p, parts[i]);
+                widenToView(p, place);
+                Utils::Region dummy_region = place.region;
                 if (!chromKnown(p, dummy_region.chrom)) {
                     return unknownChrom(p);
                 } else {
@@ -1368,11 +1529,12 @@ namespace Commands {
                     new_regions.push_back(dummy_region);
                     p->fetchRefSeq(new_regions.back());
                 }
+                parts[i] = place.text();
             } catch (...) {
-                out << termcolor::red << "Error parsing :add" << termcolor::reset;
-                return Err::PARSE_INPUT;
+                return problem(out, "'" + parts[i] + "' is not a region, such as chr1:1-20000");
             }
         }
+        command = "add " + argumentText(parts);
         // Append new region to tiled view
         if (p->mode == Manager::Show::TILED) {
             p->regions.clear();
@@ -1886,8 +2048,10 @@ namespace Commands {
     Err load_file(Plot* p, std::vector<std::string> parts, std::ostream& out) {
         std::string filename;
         p->redraw = true;
-        if (parts.empty()) {
-            return Err::OPTION_NOT_UNDERSTOOD;
+        if (parts.size() < 2) {
+            if (!p->showUIOverlay) return problem(out, "say what to open: a file or address");
+            p->openDialogOpen = true;  // choose one
+            return Err::SILENT;
         }
         filename = Parse::tilde_to_home(parts.back());
         bool maybe_online = Utils::isRemote(filename);
@@ -2082,12 +2246,55 @@ namespace Commands {
         return Err::NONE;
     }
 
+    // Letters to add, drop, change or swap to make one word from another
+    static int editDistance(const std::string& a, const std::string& b) {
+        std::vector<std::vector<int>> d(a.size() + 1, std::vector<int>(b.size() + 1));
+        for (size_t i = 0; i <= a.size(); ++i) {
+            for (size_t j = 0; j <= b.size(); ++j) {
+                if (i == 0 || j == 0) { d[i][j] = (int)(i + j); continue; }
+                d[i][j] = std::min({d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] != b[j - 1])});
+                if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]) d[i][j] = std::min(d[i][j], d[i - 2][j - 2] + 1);
+            }
+        }
+        return d[a.size()][b.size()];
+    }
+
+    static std::string similarCommand(const std::string& typed) {
+        const std::string word = lowerCase(typed.substr(0, typed.find(' ')));
+        if (word.size() < 3) return "";
+        std::string best;
+        int least = word.size() < 5 ? 2 : 3;
+        for (const std::string& name : commandNames()) {
+            if (name.size() < 3) continue;
+            const int d = editDistance(word, name);
+            if (d < least || (d == least && !best.empty() && name < best)) { least = d; best = name; }
+        }
+        return best;
+    }
+
+    static Err notFound(Plot* p, const std::string& text, std::ostream& out, bool command) {
+        const bool place = text.find(':') != std::string::npos || Utils::startsWith(text, "chr") || std::isdigit((unsigned char)text[0]);
+        const std::string similar = place || !command ? "" : similarCommand(text);
+        if (!similar.empty()) return problem(out, "'" + text.substr(0, text.find(' ')) + "' is not a command or feature. Did you mean '" + similar + "'?");
+        if (!p->fai && place) return unknownChrom(p);
+        if (!place && !command) return problem(out, "'" + text + "' is not a place or feature here");
+        if (!place) return problem(out, "'" + text + "' is not a command, place or feature; 'help' lists the commands");
+        problem(out, "'" + text + "' is not a place in this genome, or a feature");
+        const int n = faidx_nseq(p->fai);
+        out << "Chromosomes: ";
+        for (int i = 0; i < std::min(n, 26); ++i) out << (i ? ", " : "") << faidx_iseq(p->fai, i);
+        out << (n > 26 ? " ...\n" : "\n");
+        return Err::SILENT;
+    }
+
     Err infer_region_or_feature(Plot* p, std::string& command, const std::vector<std::string>& parts, std::ostream& out) {
         Utils::Region rgn;
         Err reason = Err::NONE;
         try {
-            rgn = Utils::parseRegion(command);
-            toGenomeName(p, rgn.chrom);
+            Place place = readPlace(p, command);
+            widenToView(p, place);
+            rgn = place.region;
+            if (place.relative) command = place.text();
         } catch (...) {
             p->redraw = true;
             reason = Err::BAD_REGION;
@@ -2097,22 +2304,7 @@ namespace Commands {
                 reason = search_for_feature(p, command, rgn);
                 if (reason == Err::FEATURE_NOT_IN_TRACKS) {
                     p->redraw = true;
-                    if (!p->fai) return unknownChrom(p);
-                    int num_sequences = faidx_nseq(p->fai);
-                    out << "Chromosome names in the fasta index:" << std::endl;
-                    for (int i = 0; i < num_sequences; ++i) {
-                        const char* seq_name = faidx_iseq(p->fai, i);
-                        out << seq_name;
-                        if (i < num_sequences - 1) {
-                            out << ", ";
-                        }
-                        if (i > 25) {
-                            out << " ... ";
-                            break;
-                        }
-                    }
-                    out << std::endl << std::endl;
-                    return Err::OPTION_NOT_UNDERSTOOD;
+                    return notFound(p, command, out, true);
                 }
             }
             if (p->mode != Manager::Show::SINGLE) { p->mode = Manager::Show::SINGLE; }
@@ -2142,6 +2334,7 @@ namespace Commands {
             }
         } else {  // search all tracks for matching name, slow but ok for small tracks
             reason = search_for_feature(p, command, rgn);
+            if (reason == Err::FEATURE_NOT_IN_TRACKS) reason = notFound(p, command, out, true);
         }
         if (reason == Err::NONE && p->frameId >= 0) {
             p->processed = false;
@@ -2169,19 +2362,48 @@ namespace Commands {
         return it == paints.end() ? -1 : it->second;
     }
 
+    // A colour as typed: a common name, #RRGGBB, #RRGGBBAA, or 'R G B' or 'A R G B'. Alpha is left alone if not given
+    static bool parseColour(const std::vector<std::string>& words, int& alpha, int& red, int& green, int& blue) {
+        static const std::unordered_map<std::string, uint32_t> names = {
+            {"black", 0x000000}, {"white", 0xffffff}, {"grey", 0x808080}, {"gray", 0x808080}, {"silver", 0xc0c0c0},
+            {"red", 0xff0000}, {"green", 0x008000}, {"lime", 0x00ff00}, {"blue", 0x0000ff}, {"yellow", 0xffff00},
+            {"orange", 0xffa500}, {"gold", 0xffd700}, {"brown", 0xa52a2a}, {"pink", 0xffc0cb}, {"magenta", 0xff00ff},
+            {"purple", 0x800080}, {"violet", 0xee82ee}, {"cyan", 0x00ffff}, {"teal", 0x008080}, {"navy", 0x000080}};
+        auto setRGB = [&](uint32_t rgb) { red = (int)(rgb >> 16 & 0xff); green = (int)(rgb >> 8 & 0xff); blue = (int)(rgb & 0xff); };
+        if (words.size() == 1) {
+            const auto named = names.find(lowerCase(words[0]));
+            if (named != names.end()) {
+                setRGB(named->second);
+                return true;
+            }
+            const std::string hex = words[0].substr(1);
+            if (words[0][0] != '#' || (hex.size() != 6 && hex.size() != 8) || hex.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) return false;
+            const uint32_t v = (uint32_t)std::stoul(hex, nullptr, 16);
+            setRGB(hex.size() == 8 ? v >> 8 : v);
+            if (hex.size() == 8) alpha = (int)(v & 0xff);
+            return true;
+        }
+        if (words.size() != 3 && words.size() != 4) return false;
+        std::vector<int> v;
+        for (const auto& w : words) {
+            int n = 0;
+            if (!wholeNumber(w, 0, n) || n > 255) return false;
+            v.push_back(n);
+        }
+        if (v.size() == 4) alpha = v[0];
+        red = v[v.size() - 3];
+        green = v[v.size() - 2];
+        blue = v[v.size() - 1];
+        return true;
+    }
+
     Err update_colour(Plot* p, std::string& command, std::vector<std::string> parts, std::ostream& out) {
         p->redraw = true;
-        if (parts.size() != 6) {
-            return Err::OPTION_NOT_UNDERSTOOD;
-        }
-        int alpha, red, green, blue;
-        try {
-            alpha = std::stoi(parts[2]);
-            red = std::stoi(parts[3]);
-            green = std::stoi(parts[4]);
-            blue = std::stoi(parts[5]);
-        } catch (...) {
-            return Err::OPTION_NOT_UNDERSTOOD;
+        int alpha = 255, red = 0, green = 0, blue = 0;
+        const int known = parts.size() > 1 ? colourFromName(parts[1]) : -1;
+        if (known >= 0) p->opts.theme.getPaintARGB(known, alpha, red, green, blue);  // keeps its alpha if none is given
+        if (parts.size() < 2 || !parseColour(std::vector<std::string>(parts.begin() + 2, parts.end()), alpha, red, green, blue)) {
+            return problem(out, "usage 'colour NAME red', 'colour NAME #ff0000' or 'colour NAME 255 0 0', from 0 to 255, with alpha first if there are four");
         }
         refreshKeepingOrder(p);
         Themes::GwPaint e{};
@@ -2241,7 +2463,7 @@ namespace Commands {
             return Err::NONE;
         }
         else if (named < 0) {
-            return Err::OPTION_NOT_UNDERSTOOD;
+            return problem(out, "there is no colour called '" + c + "'; 'help colour' lists them");
         }
         p->opts.theme.setPaintARGB(e, alpha, red, green, blue);
         Themes::applyImGuiTheme(p->opts.theme);  // the menus take their colours from the theme
@@ -2268,9 +2490,11 @@ namespace Commands {
             bool good = false;
             int s_idx = 4;
             try {
-                Utils::Region r = Utils::parseRegion(parts[1]);
-                toGenomeName(p, r.chrom);
-                if (r.chrom == rgn.chrom || (parts[1].find(':') != std::string::npos && chromKnown(p, r.chrom))) {
+                const Place place = readPlace(p, parts[1]);
+                const Utils::Region& r = place.region;
+                // A number alone is taken for a position only in the region in view: it may start a name
+                const bool here = !place.single || (r.start >= rgn.start && r.start <= rgn.end);
+                if (here && (r.chrom == rgn.chrom || (parts[1].find(':') != std::string::npos && chromKnown(p, r.chrom)))) {
                     b.chrom = r.chrom;
                     b.start = r.start;
                     b.end = r.end;
@@ -2327,18 +2551,37 @@ namespace Commands {
     }
 
     // remove-roi <chrom:start-end>  → remove a region of interest added with the roi command
-    Err remove_roi(Plot* p, std::vector<std::string> parts, std::ostream& out) {
-        if (parts.size() != 2) {
-            out << "Usage: remove-roi <chrom:start-end>\n";
-            return Err::OPTION_NOT_UNDERSTOOD;
-        }
+    // 'remove-roi' alone removes the one nearest the centre line
+    Err remove_roi(Plot* p, std::string& command, std::vector<std::string> parts, std::ostream& out) {
         Utils::Region r;
-        try {
-            r = Utils::parseRegion(parts[1]);
-        } catch (...) {
-            out << "remove-roi: could not parse '" << parts[1] << "' as a region\n";
-            return Err::OPTION_NOT_SUPPORTED;
+        if (parts.size() < 2) {
+            const Utils::Region* view = activeRegion(p);
+            if (!view) return Err::EMPTY_REGIONS;
+            bool any = false;
+            std::pair<int, int> best, d;
+            for (const auto& t : p->tracks) {
+                if (t.kind != HGW::FType::ROI) continue;
+                for (const auto& chrom : t.allBlocks) {
+                    for (const auto& b : chrom.second.data) {
+                        if (!distanceFromCentre(*view, b.chrom, b.start, b.end, d) || (any && !(d < best))) continue;
+                        any = true;
+                        best = d;
+                        r.chrom = b.chrom;
+                        r.start = b.start;
+                        r.end = b.end;
+                    }
+                }
+            }
+            if (!any) return problem(out, "there is no region of interest in view");
+        } else {
+            try {
+                r = readPlace(p, argumentText(parts)).region;
+            } catch (...) {
+                return problem(out, "'" + argumentText(parts) + "' is not a region, such as chr1:15000-20000");
+            }
         }
+        const std::string where = r.chrom + ":" + std::to_string(r.start) + "-" + std::to_string(r.end);
+        command = "remove-roi " + where;
         bool removed = false;
         for (auto& t : p->tracks) {
             if (t.kind != HGW::FType::ROI || t.allBlocks.find(r.chrom) == t.allBlocks.end()) {
@@ -2359,10 +2602,7 @@ namespace Commands {
             }
             si.index();
         }
-        if (!removed) {
-            out << "remove-roi: no region of interest at " << parts[1] << "\n";
-            return Err::SILENT;
-        }
+        if (!removed) return problem(out, "there is no region of interest at " + where);
         p->redraw = true;
         p->processed = false;
         p->imageCache.clear();
@@ -2383,17 +2623,22 @@ namespace Commands {
     }
 
     // remove-filter <expression>  → drop one active filter, leaving the others and the view in place
+    // 'remove-filter' alone drops the last one added
     Err remove_filter(Plot* p, std::string& command, std::ostream& out) {
         std::string str = command;
         str.erase(0, 14);
         Utils::trim(str);
-        size_t before = p->filters.size();
-        p->filters.erase(std::remove_if(p->filters.begin(), p->filters.end(),
-                                        [&](const Parse::Parser& f) { return f.filter_str == str; }),
-                         p->filters.end());
-        if (p->filters.size() == before) {
-            out << "remove-filter: no active filter '" << str << "'\n";
-            return Err::SILENT;
+        if (p->filters.empty()) return problem(out, "there are no filters");
+        if (str.empty()) {
+            command = "remove-filter " + p->filters.back().filter_str;
+            p->filters.pop_back();
+        } else {
+            str = Parse::Parser(out).spaced(str);
+            const size_t before = p->filters.size();
+            p->filters.erase(std::remove_if(p->filters.begin(), p->filters.end(),
+                                            [&](const Parse::Parser& f) { return f.filter_str == str; }),
+                             p->filters.end());
+            if (p->filters.size() == before) return problem(out, "there is no filter '" + str + "'");
         }
         p->redraw = true;
         if (p->frameId >= 0) {
@@ -2409,19 +2654,10 @@ namespace Commands {
 
     // move-track <from> <to>  → reorder the tabix tracks
     Err move_track(Plot* p, const std::vector<std::string>& parts, std::ostream& out) {
-        int from, to;
-        try {
-            from = std::stoi(parts.at(1));
-            to = std::stoi(parts.at(2));
-        } catch (...) {
-            out << "Usage: move-track <from-index> <to-index>\n";
-            return Err::OPTION_NOT_UNDERSTOOD;
-        }
-        int n = (int)p->tracks.size();
-        if (from < 0 || from >= n || to < 0 || to >= n) {
-            out << termcolor::red << "Error:" << termcolor::reset << " track index out of range (0.." << n - 1 << ")\n";
-            return Err::SILENT;
-        }
+        if (parts.size() != 3) return problem(out, "usage 'move-track FROM TO', each a name or a number; 'name' lists them");
+        DataRef first, second;
+        if (!findData(p, parts[1], "t", true, first, out) || !findData(p, parts[2], "t", true, second, out)) return Err::SILENT;
+        const int from = first.index, to = second.index;
         if (from == to) {
             return Err::NONE;
         }
@@ -2445,19 +2681,10 @@ namespace Commands {
             out << termcolor::red << "Error:" << termcolor::reset << " no BAM loaded\n";
             return Err::NONE;
         }
-        int from, to;
-        try {
-            from = std::stoi(parts.at(1));
-            to = std::stoi(parts.at(2));
-        } catch (...) {
-            out << "Usage: move-bam <from-index> <to-index>\n";
-            return Err::OPTION_NOT_UNDERSTOOD;
-        }
-        int n = (int)p->bam_paths.size();
-        if (from < 0 || from >= n || to < 0 || to >= n) {
-            out << termcolor::red << "Error:" << termcolor::reset << " bam index out of range (0.." << n - 1 << ")\n";
-            return Err::SILENT;
-        }
+        if (parts.size() != 3) return problem(out, "usage 'move-bam FROM TO', each a name or a number; 'name' lists them");
+        DataRef first, second;
+        if (!findData(p, parts[1], "b", true, first, out) || !findData(p, parts[2], "b", true, second, out)) return Err::SILENT;
+        const int from = first.index, to = second.index;
         if (from == to) {
             return Err::NONE;
         }
@@ -2592,21 +2819,10 @@ namespace Commands {
             return Err::NONE;
         }
         const std::string& target = parts[1];
-        const bool isBam = Utils::startsWith(target, "bam");
-        const bool isTrack = Utils::startsWith(target, "track");
-        int index = -1;
-        try {
-            size_t used = 0;
-            std::string number = target.substr(isBam ? 3 : (isTrack ? 5 : target.size()));
-            index = std::stoi(number, &used);
-            if (used != number.size()) index = -1;
-        } catch (...) {}
-        const int count = isBam ? (int) p->bam_paths.size() : (int) p->tracks.size();
-        if ((!isBam && !isTrack) || index < 0 || index >= count) {
-            out << termcolor::red << "Error:" << termcolor::reset
-                << " expected 'name bam<index> <name>' or 'name track<index> <name>' (0-based; 'name' lists them)\n";
-            return Err::SILENT;
-        }
+        DataRef data;
+        if (!findData(p, target, "bt", true, data, out)) return Err::SILENT;
+        const bool isBam = data.kind == 'b';
+        const int index = data.index;
         // Everything after the target, as typed
         size_t pos = command.find(target, command.find(parts[0]) + parts[0].size()) + target.size();
         std::string label = pos < command.size() ? command.substr(pos) : "";
@@ -2661,28 +2877,15 @@ namespace Commands {
             return Err::SILENT;
         }
         std::vector<std::pair<bool, int>> targets;  // is a bam, index. All are checked before any changes
-        for (size_t k = 1; k < parts.size(); ++k) {
-            const std::string& target = parts[k];
-            const bool isBam = Utils::startsWith(target, "bam");
-            const bool isTrack = Utils::startsWith(target, "track");
-            int index = -1;
-            if (isBam || isTrack) {
-                const std::string number = target.substr(isBam ? 3 : 5);
-                if (!number.empty() && number.find_first_not_of("0123456789") == std::string::npos) {
-                    try { index = std::stoi(number); } catch (...) {}
-                }
+        DataRef data;
+        std::ostringstream quiet;
+        if (parts.size() > 2 && findData(p, argumentText(parts), "bt", false, data, quiet)) {  // one name with spaces
+            targets.emplace_back(data.kind == 'b', data.index);
+        } else {
+            for (size_t k = 1; k < parts.size(); ++k) {
+                if (!findData(p, parts[k], "bt", true, data, out)) return Err::SILENT;
+                targets.emplace_back(data.kind == 'b', data.index);
             }
-            const int count = isBam ? (int) p->bam_paths.size() : (int) p->tracks.size();
-            if (index < 0) {
-                out << termcolor::red << "Error:" << termcolor::reset << " expected '" << verb << " bam<index>' or '"
-                    << verb << " track<index>' (0-based; 'name' lists them)\n";
-                return Err::SILENT;
-            }
-            if (index >= count) {
-                out << termcolor::red << "Error:" << termcolor::reset << " there is no " << target << "\n";
-                return Err::SILENT;
-            }
-            targets.emplace_back(isBam, index);
         }
         for (const auto& t : targets) {
             if (t.first) p->setBamHidden(t.second, hide);
@@ -2794,30 +2997,10 @@ namespace Commands {
     // track-labels                      list the label fields of each track
     // track-labels <index|name>         list the fields the track offers
     // track-labels <index|name> <fields|auto>   e.g. track-labels 0 INFO:SVTYPE,INFO:SVLEN
-    // The track named by a command argument: its index, or a unique (case-insensitive) part of
-    // its label. -1, with the error written to out, when there is none or more than one.
+    // The track named by a command argument. -1, with the error written to out, when it is not clear
     static int findTrackArg(Plot* p, const std::string& target, std::ostream& out) {
-        int idx = -1;
-        if (!target.empty() && std::all_of(target.begin(), target.end(), [](unsigned char c) { return std::isdigit(c); })) {
-            try { idx = std::stoi(target); } catch (...) { idx = -1; }
-            if (idx >= (int)p->tracks.size()) idx = -1;
-        } else {
-            std::string lower = target;
-            std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return std::tolower(c); });
-            int hits = 0;
-            for (size_t i = 0; i < p->tracks.size(); ++i) {
-                std::string label = trackLabel(p->tracks[i]);
-                if (label == target) { idx = (int)i; hits = 1; break; }
-                std::transform(label.begin(), label.end(), label.begin(), [](unsigned char c) { return std::tolower(c); });
-                if (label.find(lower) != std::string::npos) { idx = (int)i; ++hits; }
-            }
-            if (hits > 1) {
-                out << termcolor::red << "Error:" << termcolor::reset << " '" << target << "' matches " << hits << " tracks\n";
-                return -1;
-            }
-        }
-        if (idx < 0) out << termcolor::red << "Error:" << termcolor::reset << " no track matching '" << target << "'\n";
-        return idx;
+        DataRef data;
+        return findData(p, target, "t", true, data, out) ? data.index : -1;
     }
 
     // track-scroll                          list whether each track fits or scrolls
@@ -3481,13 +3664,19 @@ namespace Commands {
         return Err::NONE;
     }
 
-    Err sort_command(Plot* p, std::string& command, const std::vector<std::string>& parts, std::ostream& out) {
+    Err sort_command(Plot* p, std::string& command, std::vector<std::string>& parts, std::ostream& out) {
         if (parts.size() == 1 || (parts.size() == 2 && parts[1] == "none")) {
             refreshView(p);
             return Err::NONE;
         }
         if (parts.size() > 3) {
             return Err::TOO_MANY_OPTIONS;
+        }
+        if (parts.back() == "pos") {  // the base at the centre line, as the S key does for the pointer
+            const Utils::Region* view = p->mode == Manager::Show::SINGLE ? activeRegion(p) : nullptr;
+            if (!view) return Err::EMPTY_REGIONS;
+            parts.back() = std::to_string(centreOf(*view) + 1);
+            command = "sort " + argumentText(parts);
         }
         int pos;
         try {
@@ -3802,7 +3991,6 @@ namespace Commands {
         std::getline(words, value);  // the rest, as names of files and tracks may have spaces
         Utils::trim(value);
         if (command == "set" || name == "set") name.clear();
-        std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return c == '-' ? '_' : (char)std::tolower(c); });
         auto show = [&](const Help::Setting& s) {
             out << termcolor::green << s.key << termcolor::reset << " = " << Menu::settingValue(p->opts, s.key) << "\n";
         };
@@ -3825,18 +4013,16 @@ namespace Commands {
             return;
         }
         if (p->undo) p->undo->absorb();
-        const std::string problem = Menu::changeSetting(p, name, value);
+        const std::string problem = Menu::changeSetting(p, setting->key, value);
         if (!problem.empty()) {
             out << termcolor::red << "Error:" << termcolor::reset << " " << problem << "\n";
             return;
         }
         refreshKeepingOrder(p);
         if (p->undo) p->undo->absorb();  // the file keeps the change, so undo does not take back half of it
-        show(*setting);
+        // Nothing is printed when it works, as that would open the Output window: the command bar shows the value
         if (!p->opts.saveSettings()) {
             out << termcolor::red << "Error:" << termcolor::reset << " not saved: " << p->opts.settings_save_error << "\n";
-        } else if (name == "font" || name == "threads") {
-            out << "Used from the next start\n";
         }
     }
 
@@ -3881,21 +4067,21 @@ namespace Commands {
                 {"tlen-y",   PARAMS { return tlen_y(p); }},
                 {"alignments",   PARAMS { return alignments(p); }},
                 {"labels",   PARAMS { return labels(p); }},
-                {"marker",        PARAMS { return add_marker_command(p, parts, out); }},
-                {"remove-marker", PARAMS { return remove_marker_command(p, parts, out); }},
+                {"marker",        PARAMS { return add_marker_command(p, command, parts, out); }},
+                {"remove-marker", PARAMS { return remove_marker_command(p, command, parts, out); }},
                 {"clear-markers", PARAMS { return clear_markers_command(p); }},
                 {"sam",      PARAMS { return sam(p, command, parts, out); }},
                 {"h",        PARAMS { return getHelp(p, command, parts, out); }},
                 {"help",     PARAMS { return getHelp(p, command, parts, out); }},
                 {"man",      PARAMS { return getHelp(p, command, parts, out); }},
-                {"link",     PARAMS { return link(p, command, parts); }},
+                {"link",     PARAMS { return link(p, command, parts, out); }},
                 {"v",        PARAMS { return var_info(p, command, parts, out); }},
                 {"var",      PARAMS { return var_info(p, command, parts, out); }},
                 {"save",     PARAMS { return save_command(p, command, parts, out); }},
                 {"colour",   PARAMS { return update_colour(p, command, parts, out); }},
                 {"color",    PARAMS { return update_colour(p, command, parts, out); }},
                 {"roi",      PARAMS { return add_roi(p, command, parts, out); }},
-                {"remove-roi", PARAMS { return remove_roi(p, parts, out); }},
+                {"remove-roi", PARAMS { return remove_roi(p, command, parts, out); }},
                 {"clear-roi", PARAMS { return clear_roi(p); }},
                 {"remove-filter", PARAMS { return remove_filter(p, command, out); }},
                 {"move-bam", PARAMS { return move_bam(p, parts, out); }},
@@ -3937,8 +4123,8 @@ namespace Commands {
                 {"remove",   PARAMS { return remove(p, parts, out); }},
                 {"cov",      PARAMS { return cov(p, parts, out); }},
                 {"theme",    PARAMS { return theme(p, command, out); }},
-                {"goto",     PARAMS { return goto_command(p, parts); }},
-                {"add",      PARAMS { return add_region(p, parts, out); }},
+                {"goto",     PARAMS { return goto_command(p, parts, out); }},
+                {"add",      PARAMS { return add_region(p, command, parts, out); }},
                 {"back",     PARAMS { return visit_place(p, -1, out); }},
                 {"forward",  PARAMS { return visit_place(p, 1, out); }},
                 {"next-feature", PARAMS { return step_feature(p, 1, parts, out); }},
@@ -3966,7 +4152,41 @@ namespace Commands {
         return names;
     }
 
+    // MODS is 'mods', unless it is the name of a feature or chromosome
+    static void useCommandCase(Plot* p, std::string& command) {
+        const std::string word = command.substr(0, command.find(' ')), lower = lowerCase(word);
+        if (lower == word || word.size() < 2) return;
+        static const std::vector<std::string> names = commandNames();
+        if (std::find(names.begin(), names.end(), lower) == names.end() || chromKnown(p, word)) return;
+        if (word.size() == command.size() && !p->tracks.empty()) {
+            p->waitForFeatureNames();
+            if (p->findFeatureName(word)) return;
+        }
+        command.replace(0, word.size(), lower);
+    }
+
+    // The switches that only have two states take 'on' and 'off', and are toggled without. False when
+    // there is nothing left to do
+    static bool switchWanted(Plot* p, std::vector<std::string>& parts, Err& result, std::ostream& out) {
+        static const std::unordered_set<std::string> switches = {
+            "alignments", "cov", "edges", "expand-tracks", "indels", "labels", "line", "log2-cov", "mismatches", "soft-clips", "tlen-y"};
+        const Help::Command* c = parts.size() > 1 ? Help::findCommand(parts[0]) : nullptr;
+        if (!c || !switches.count(c->name)) return true;
+        std::string name = c->name;
+        bool on = false;
+        const bool coverage = name == "cov";
+        if (parts.size() > 2 || (coverage && parts[1] == "1") || !parseOnOff(parts[1], on)) {
+            if (coverage) return true;  // it also takes a number
+            result = problem(out, "usage '" + parts[0] + "', '" + parts[0] + " on' or '" + parts[0] + " off'");
+            return false;
+        }
+        parts.resize(1);
+        result = Err::SILENT;
+        return (Menu::getCommandSwitchValue(p->opts, name, p->drawLine) == 1) != on;
+    }
+
     void run_command_map(Plot* p, std::string& command, std::ostream& out) {
+        useCommandCase(p, command);
         if (command == "undo" || command == "redo") {  // neither is a step itself, or saved with a session
             const bool undoing = command == "undo";
             if (!p->undo) {
@@ -4014,9 +4234,9 @@ namespace Commands {
         }
         const Navigate::Place before = Navigate::currentPlace(*p);
         auto it = commandMap().find(parts[0]);
-        Err res;
+        Err res = Err::NONE;
         if (it != commandMap().end()) {
-            res = it->second(p, command, parts, out);  // Execute the mapped function
+            if (switchWanted(p, parts, res, out)) res = it->second(p, command, parts, out);  // Execute the mapped function
             if (res == Err::NONE && parts.size() == 2) {
                 if (parts[0] == "goto") p->rememberRecent("recent-regions", parts[1]);
             }

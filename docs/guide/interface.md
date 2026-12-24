@@ -181,7 +181,9 @@ default) to start with them all floating.
 ## Command bar
 
 The command bar (11) runs along the bottom of the window. Press `/` or click it to type; a list of
-every command appears and narrows as you type (ticks mark switches that are on). Hide the bar from
+every command appears and narrows as you type (ticks mark switches that are on).
+For a command that sets something, the bar also says what it is now, e.g. `mods` *currently on*, or
+`set ylim` *saved as 50*. Hide the bar from
 **Main menu → Command bar**; output appears in **Main menu → Output**.
 
 ![The command bar with its command list]({{ site.baseurl }}/assets/images/v2/command_bar.png){: width="560" }

@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <sstream>
 #include <string>
 #include <strings.h>
 #include <vector>
@@ -290,9 +291,8 @@ int drawCommandList(Manager::GwPlot* plot, CommandBarState& s, float barTop) {
     return chosen;
 }
 
-// Above the bar once a command is being given its arguments: what they are, and what it does
+// Above the bar once a command is typed: its arguments, and what it does
 void drawUsage(Manager::GwPlot* plot, const CommandBarState& s, float barTop) {
-    if (!std::strchr(s.buf, ' ')) return;
     const Help::Command* c = Help::findCommand(s.buf);
     if (!c) return;
     const Themes::BaseTheme& theme = plot->opts.theme;
@@ -311,19 +311,37 @@ void drawUsage(Manager::GwPlot* plot, const CommandBarState& s, float barTop) {
     ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
     const Help::Setting* setting = nullptr;
     if (std::strcmp(c->name, "set") == 0) {  // once one is named, what that is
-        const std::string rest = s.buf + 4;
-        setting = Help::findSetting(rest.substr(0, rest.find(' ')));
+        std::istringstream words(s.buf);
+        std::string name;
+        words >> name >> name;
+        setting = Help::findSetting(name);
     }
     if (setting) ImGui::Text("set %s value", setting->key);
     else ImGui::Text("%s %s", c->name, c->args);
     const std::string more = setting ? setting->summary : std::string(c->summary) + ".  'help " + c->name + "' for more";
     if (ImGui::GetIO().DisplaySize.x - ImGui::GetItemRectMax().x > ImGui::CalcTextSize(more.c_str()).x + charW * 5) ImGui::SameLine(0, charW * 3);
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::PushTextWrapPos(ImGui::GetIO().DisplaySize.x - charW);
     ImGui::TextUnformatted(more.c_str());
+    ImGui::PopTextWrapPos();
     ImGui::PopStyleColor();
     ImGui::End();
     ImGui::PopStyleColor(2);
     ImGui::PopStyleVar(3);
+}
+
+// In the bar after the text, what the command is set to now
+void drawCurrentValue(Manager::GwPlot* plot, const CommandBarState& s, const ImRect& box) {
+    const std::string value = currentValue(plot, s.buf);
+    if (value.empty()) return;
+    const float charW = ImGui::CalcTextSize("0").x;
+    const ImVec2 pad = ImGui::GetStyle().FramePadding;
+    const ImVec2 at(box.Min.x + pad.x + ImGui::CalcTextSize(s.buf).x + charW * 3, box.Min.y + pad.y);
+    const float right = box.Max.x - pad.x;
+    if (right - at.x < std::min(charW * 14, ImGui::CalcTextSize(value.c_str()).x)) return;  // no room beside a long command
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), at, ImVec2(right, box.Max.y), right, value.c_str(), nullptr, nullptr);
+    ImGui::PopStyleColor();
 }
 
 } // namespace
@@ -400,6 +418,7 @@ void drawImGuiCommandBar(Manager::GwPlot* plot, bool& redraw) {
         commandBarCallback, &s);
     const bool active = ImGui::IsItemActive();
     const bool focused = active || ImGui::IsWindowFocused();
+    if (active) drawCurrentValue(plot, s, ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()));
     ImGui::End();
     ImGui::PopStyleColor(7);
     ImGui::PopStyleVar(5);
@@ -420,6 +439,12 @@ void drawImGuiCommandBar(Manager::GwPlot* plot, bool& redraw) {
     if (entered) {
         if (s.selected >= 0 && s.selected < (int)s.matches.size()) {
             chooseCommand(plot, s, s.selected, redraw);
+        } else if (!plot->remoteCommand && needsValue(s.buf)) {  // the bar shows the value: wait for a new one
+            std::string text = s.buf;
+            Utils::rtrim(text);
+            setBarText(s, text + " ");
+            s.replace = s.buf;
+            s.hasReplace = s.focusInput = true;
         } else {
             runCommand(plot, s, s.buf, redraw);
         }

@@ -404,6 +404,13 @@ namespace Manager {
         std::string target_qname;
         // Highlighted, with all its alignments, once reads are next loaded (a jump from the split-read view)
         std::string pendingHighlightQname;
+        // An alignment to scroll to once reads are next loaded, if it is stacked out of view. pos is 0-based
+        struct PendingReveal {
+            int regionIdx{-1};  // none
+            std::string qname;
+            long long pos{-1};
+        };
+        PendingReveal pendingReveal;
         // Views left by jumping between the alignments of a split read (Read info's locations), so
         // going back to one restores its place, sort and scroll instead of a fresh view
         struct AlignmentJumpView {
@@ -772,6 +779,7 @@ namespace Manager {
         void printIndexInfo();
         int printRegionInfo();
         void highlightQname();
+        void revealAlignment(int regionIdx, const std::string &qname, long long pos);
         // Shows one alignment of a read (1-based pos) in a region, keeping filters, the other
         // regions and their scroll, and highlighting the read; see alignmentJumpViews
         void jumpToAlignment(int regionIdx, const std::string &chrom, long long pos, int refLen, const std::string &qname);

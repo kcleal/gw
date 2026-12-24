@@ -966,6 +966,44 @@ namespace Manager {
         }
     }
 
+    // Scrolls the reads of a region until this alignment is in the middle of its pane. Reads that are
+    // out of view have no row, so the reads are first stacked with room for all of them to find it
+    void GwPlot::revealAlignment(int regionIdx, const std::string &qname, long long pos) {
+        if (opts.tlen_yscale) return;  // rows are template lengths, and nothing is scrolled
+        for (auto &cl : collections) {
+            if (cl.regionIdx != regionIdx || cl.readQueue.empty()) continue;
+            const bam1_t *wanted = nullptr;
+            for (const auto &a : cl.readQueue) {
+                if (a.delegate && a.delegate->core.pos == pos && qname == bam_get_qname(a.delegate)) wanted = a.delegate;
+            }
+            if (!wanted) continue;
+            auto row = [&]() {  // stacking may reorder the reads
+                for (const auto &a : cl.readQueue) if (a.delegate == wanted) return a.y;
+                return -2;
+            };
+            if (row() != -1) continue;  // in view already, or filtered out
+            const Utils::SortType sort = regions[regionIdx].getSortOption();
+            auto stack = [&](int rows, int scroll) {
+                cl.rows = rows;
+                cl.vScroll = scroll;
+                cl.levelsStart.clear();
+                cl.levelsEnd.clear();
+                cl.linked.clear();
+                for (auto &a : cl.readQueue) if (a.y != -2) a.y = -1;
+                Segs::findY(cl, cl.readQueue, opts.link_op, opts, false, sort);
+            };
+            // Groups share the rows equally, and are all scrolled by the same number of rows
+            const int groups = Utils::sortGroup(sort) != Utils::SortType::NONE ? std::max(1, (int)cl.sortLevels.size()) : 1;
+            const int rows = cl.rows, scroll = cl.vScroll, shown = std::max(1, cl.rowLimit(opts.ylim) / groups);
+            const int most = (int)cl.readQueue.size() + 1;
+            stack(most * groups, 0);
+            const int found = row();
+            stack(rows, found < 0 ? scroll : std::max(0, found % most - shown / 2));
+            cl.resetDrawState();
+            redraw = true;
+        }
+    }
+
     void GwPlot::jumpToAlignment(int regionIdx, const std::string &chrom, long long pos, int refLen, const std::string &qname) {
         if (regions.empty() || chrom.empty()) return;
         if (regionIdx < 0 || regionIdx >= (int)regions.size()) regionIdx = 0;
@@ -1023,6 +1061,7 @@ namespace Manager {
         mode = Show::SINGLE;
         target_qname = qname;
         pendingHighlightQname = qname;
+        pendingReveal = {regionIdx, qname, pos - 1};
         imageCache.clear();
         imageCacheQueue.clear();
         clearZoomCache();

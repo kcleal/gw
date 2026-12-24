@@ -24,6 +24,14 @@ In the GW window these open the Help window. The text is also printed to the ter
 the name of a command, one of its options or an example to put it in the command bar, ready to
 change or run.
 
+Commands ignore case, and a mistyped one is met with the closest match. Commands that switch something
+take `on` or `off`, and are toggled without: `mismatches`, `mismatches off`.
+
+Where a command takes a position or region, `k` and `mb` stand for thousands and millions
+(`chr1:1.5mb-1.6mb`), and a position without a chromosome (`15,000` or `15000-15200`) is on the
+chromosome of the active region. Where a command takes a file or track, give its index (`bam0`,
+`track0`), its name, or part of its name if nothing else has it.
+
 Commands can also be applied at launch: `gw hg38 -b a.bam -r chr1 -c 'sort strand'`.
 
 ---
@@ -37,6 +45,9 @@ You can use chromosome names or chromosome coordinates to change the current vie
 chr1:1-20000
 chr1
 chr1:10000
+chr1:1.5mb-1.6mb
+15,000             # on the present chromosome, at the present zoom
+15000-15200
 ```
 
 Additionally, if you have tracks loaded, such as a bed file of genes, you can type the name of a gene
@@ -53,14 +64,18 @@ hTERT
 
 This will add a new region view to the right-hand-side of your screen.
 
+Without a region, the active region is opened a second time.
+
 ```shell
 add chr1:1-20000
+add 30000-31000
+add
 ```
 <br>
 
 - ## alignments
 
-Toggle alignments. Alignment drawing is turned on or off.
+Toggle alignments. Alignment drawing is turned on or off (`alignments on`, `alignments off`).
 <br>
 
 - ## back, forward
@@ -143,9 +158,15 @@ Remove all user-added markers from the plot.
 
 - ## colour
 
-Set the (alpha, red, green, blue) colour for one of the plot elements.
-Elements are selected by name (see below) and values are in the range [0, 255].
-For example `colour fcNormal 255 255 0 0` sets face-colour of normal reads to red.
+Set the colour of one of the plot elements, selected by name (see below). The colour is a common
+name, `#RRGGBB`, `#RRGGBBAA`, or red, green and blue in the range [0, 255]. Four numbers have alpha
+first; without it, the opacity stays as it is. Each of these sets the face-colour of normal reads to red:
+
+    colour fcNormal red
+    colour fcNormal #ff0000
+    colour fcNormal 255 0 0
+    colour fcNormal 255 255 0 0
+
 ```
 bgPaint        - background paint
 bgMenu         - background of menu
@@ -195,7 +216,8 @@ tcBackground   - text-colour of background
 - ## colour-by, color-by
 
 Colour reads by the value of a tag. Each value gets its own colour, so `colour-by HP` shows the
-haplotypes and `colour-by RG` the read groups. Reads without the tag keep their usual colour.
+haplotypes and `colour-by RG` the read groups. Tags are case-sensitive, but `hp` is taken for `HP`
+if that is what the reads have. Reads without the tag keep their usual colour.
 
     colour-by HP
     colour-by off
@@ -294,7 +316,9 @@ Toggle expand-tracks. Features in the tracks panel are expanded so overlapping f
 
 Filter visible reads.
 
-Reads can be filtered using an expression '{property} {operation} {value}' (the white-spaces are also needed).
+Reads can be filtered using an expression '{property} {operation} {value}'. The spaces can be left out
+around operators such as `>=` and `&` (`filter mapq>=20`). The filters in use are shown in the command bar while
+`filter` is typed.
 For example, here are some useful expressions:
 
     filter mapq >= 20
@@ -442,7 +466,7 @@ find D00360:18:H8VC6ADXX:1:1107:5538:24033
 - ## font-size
 
 Set the font size of data labels, the ruler and feature names, e.g. for a projector.
-Use `font-size` alone to show the current size.
+The current size is shown beside the command as you type it.
 
     font-size 20
 <br>
@@ -483,9 +507,10 @@ Prints the header of the current selected bam to the terminal. Use `header names
 Hide alignment files and tracks, or show them again. Hidden files and tracks stay open but take no
 space in the view, and reads of hidden files are not loaded. A splice-junction track is hidden along
 with its bam. Use `hide` alone to list what is hidden, `unhide` alone to show everything again, and
-`name` to list the indexes.
+`name` to list the names and indexes; either can be given, or part of a name.
 
     hide bam0
+    hide genes         # the track with 'genes' in its name
     hide bam1 track0   # several can be given
     unhide track0
     unhide             # show everything
@@ -565,7 +590,7 @@ links between alignments that have either a discordant flag, or have a supplemen
 Load a file into the current session.
 
 The type of file is inferred from the extension, or set explicitly with `load ideogram`, `load track`
-or `load genome`.
+or `load genome`. Use `load` alone to choose a file.
 
     load ~/Desktop/your.bam
     load ideogram hg19       # preset ideogram for a genome tag
@@ -590,8 +615,11 @@ Toggle log2-coverage. The coverage track will be scaled by log2.
 
 - ## marker
 
-Add a marker to the plot. Markers persist across navigation.
+Add a marker to the plot. Markers persist across navigation. Without a position, the middle of the
+active region is marked, where [`centre-line`](#centre-line-center-line) draws its line.
 
+    marker                    # the middle of the active region
+    marker chr1:15000
     marker chr1:15000-20000
     marker chr1 15000 20000
 
@@ -601,7 +629,8 @@ Add a marker to the plot. Markers persist across navigation.
 
 Goto mate alignment.
 
-Either moves the current view to the mate locus, or adds a new view of the mate locus.
+Either moves the current view to the mate locus, or adds a new view of the mate locus. The reads are
+scrolled if the mate is stacked out of view.
 
     mate
     mate add
@@ -670,7 +699,8 @@ the others shift to make room.
 Reorder the tracks. The track at from-index is moved to to-index;
 the others shift to make room.
 
-    move-track 1 0   # move the second track to the top
+    move-track 1 0       # move the second track to the top
+    move-track genes 0   # by name, or part of it
 <br>
 
 - ## name
@@ -753,6 +783,9 @@ region-width equal
 
 Remove a single marker from the plot.
 
+Without a position, the marker nearest the middle of the active region is removed, if one is in view.
+
+    remove-marker
     remove-marker chr1:15000
     remove-marker chr1 15000
 
@@ -760,27 +793,31 @@ Remove a single marker from the plot.
 
 - ## remove, rm
 
-Remove a region, bam or track by index.
+Remove a region, bam or track by index, or a file or track by its whole name.
 
 To remove a bam or track add a 'bam' or 'track' prefix.
 
     rm 0        # this will remove REGION at index 0
     rm bam1     # this will remove BAM FILE at index 1
     rm track2   # removes track at index 2
+    rm genes.bed
 
 <br>
 
 - ## remove-filter
 
-Remove one active filter, leaving other filters and the view in place.
+Remove one active filter, leaving other filters and the view in place. Without an expression, the
+last filter added is removed.
 
+    remove-filter
     remove-filter mapq > 0
 
 <br>
 
 - ## remove-roi, clear-roi
 
-`remove-roi chr1:1-20000` removes one region of interest; `clear-roi` removes them all.
+`remove-roi chr1:1-20000` removes one region of interest; `remove-roi` alone removes the one nearest
+the middle of the active region, if one is in view, and `clear-roi` removes them all.
 
 <br>
 
@@ -792,6 +829,7 @@ without one the theme's region-of-interest colour is used.
 
     roi
     roi chr1:1-20000
+    roi 15000-15200    # on the chromosome of the active region
     roi chr1:1-20000 promoter #2E86DE
     roi chr1:1-20000 deletion #E60A2DB4
 
@@ -837,12 +875,11 @@ Sub-commands save specific data:
 - ## set
 
 Change a setting and save it, as in the settings panel. It applies straight away and is kept in
-`.gw.ini`, while commands such as `ylim` last until GW closes. `undo` does not change a saved
-setting back. The names are those of the settings panel; `on` and `off` also work for `true` and
+`.gw.ini`, while commands such as `ylim` last until GW closes. The saved value is
+shown beside what you type. `undo` does not change a saved setting back. The names are those of the settings panel; `on` and `off` also work for `true` and
 `false`. Settings can only be changed from the GW window, not in a script.
 
     set                      # list every setting and its value
-    set ylim                 # show one
     set ylim 100
     set mouse_wheel scroll
     set labels PASS,FAIL
@@ -913,6 +950,7 @@ Each group is labelled at the right-hand edge of the plot. `sort none` resets th
     sort strand
     sort orientation
     sort 6400234       # Sorting based on genomic position
+    sort pos           # The base at the middle of the active region, as marked by centre-line
     sort strand 120000 # By strand and then position
     sort hap 120000    # Haplotype then position
 
@@ -1001,10 +1039,10 @@ This will scale the read position by template length, so will apply to paired-en
 with a shorter template-length will be drawn towards the top of the screen, and reads with a longer
 template-length will be drawn below.
 
-You can set a maximum y-limit on the template-length by adding a number argument:
+While it is on, `ylim` sets the largest template length shown:
 
     tlen-y
-    tlen-y 50000
+    ylim 50000
 
 <br>
 

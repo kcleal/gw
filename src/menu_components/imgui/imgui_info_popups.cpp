@@ -253,7 +253,10 @@ static void execReadPopupCommand(Manager::GwPlot* plot,
         plot->regionSelection = previousRegionSelection;
         // a split-read jump that failed (e.g. a chromosome missing from the reference) loads no
         // reads, so its highlight would wait for some later, unrelated reload
-        if (plot->processed) plot->pendingHighlightQname.clear();
+        if (plot->processed) {
+            plot->pendingHighlightQname.clear();
+            plot->pendingReveal = {};
+        }
     }
 
 // Magnifying glass icon (Find)

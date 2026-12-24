@@ -511,7 +511,62 @@ namespace Parse {
         return 1;
     }
 
+    std::string Parser::spaced(const std::string &text) const {
+        static const std::string symbols = "<>=!&";
+        auto symbolAt = [](const std::string &w, size_t i) -> size_t {  // length of the operator there, or 0
+            const std::string two = w.substr(i, 2);
+            if (two == ">=" || two == "<=" || two == "==" || two == "!=") return 2;
+            return w[i] == '>' || w[i] == '<' || w[i] == '=' || w[i] == '&' ? 1 : 0;
+        };
+        std::vector<std::string> words;
+        int part = 0;  // of the clause: 0 property, 1 operator, 2 value
+        std::istringstream in(text);
+        for (std::string w; in >> w;) {
+            while (!w.empty()) {
+                std::string rest;
+                // Clauses joined without spaces
+                const size_t join = std::min(w.find("&&"), w.find("||"));
+                if (join != std::string::npos && w.size() > 2) {
+                    const size_t cut = join == 0 ? 2 : join;
+                    rest = w.substr(cut);
+                    w.resize(cut);
+                }
+                if (isAndWord(w) || isOrWord(w)) {
+                    words.push_back(w);
+                    part = 0;
+                    w = rest;
+                    continue;
+                }
+                const size_t at = part == 0 ? w.find_first_of(symbols) : 0;
+                const size_t length = part < 2 && at != std::string::npos && at < w.size() ? symbolAt(w, at) : 0;
+                bool split = part == 1 && length > 0 && w.size() > length;
+                if (part == 0 && at != std::string::npos && at > 0 && length > 0) {
+                    const auto property = opMap.find(w.substr(0, at));
+                    split = property != opMap.end() && permit.contains(property->second);
+                }
+                if (split) {
+                    if (at > 0) words.push_back(w.substr(0, at));
+                    words.push_back(w.substr(at, length));
+                    part = 2;
+                    w.erase(0, at + length);
+                    if (!w.empty()) {
+                        words.push_back(w);
+                        part = 3;
+                    }
+                } else {
+                    words.push_back(w);
+                    ++part;
+                }
+                w = rest;
+            }
+        }
+        std::string joined;
+        for (const auto &w : words) joined += (joined.empty() ? "" : " ") + w;
+        return joined;
+    }
+
     int Parser::set_filter(std::string &s, int nBams, int nRegions) {
+        s = spaced(s);
         filter_str = s;
         bool anyAnd = false, anyOr = false;
         for (const auto &w : Utils::split(s, ' ')) {

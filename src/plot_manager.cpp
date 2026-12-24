@@ -2901,6 +2901,11 @@ namespace Manager {
         }
         // The selected read stays marked when the reads are loaded again (a refresh clears it)
         if (!target_qname.empty()) highlightQname();
+        if (pendingReveal.regionIdx >= 0) {
+            const PendingReveal wanted = std::move(pendingReveal);
+            pendingReveal = PendingReveal{};
+            revealAlignment(wanted.regionIdx, wanted.qname, wanted.pos);
+        }
     }
 
     bool GwPlot::bamHidden(int bamIdx) const {

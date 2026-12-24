@@ -62,6 +62,11 @@ namespace Menu {
     EXPORT std::string changeSetting(Manager::GwPlot* plot, const std::string& key, const std::string& value);
     EXPORT std::string settingValue(const Themes::IniOptions& opts, const std::string& key);  // as saved, or ""
 
+    // What the command being typed is set to now, e.g. "currently on", or "" where that means nothing
+    EXPORT std::string currentValue(Manager::GwPlot* plot, const std::string& command);
+    // True for a command that would only print its value, or ask for one: 'font-size', 'set ylim'
+    EXPORT bool needsValue(const std::string& command);
+
     int getCommandSwitchValue(Themes::IniOptions &opts, std::string &cmd_s, bool &drawLine);
 
     // Cached settings preview uses a file-independent example and production drawing.

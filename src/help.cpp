@@ -48,10 +48,12 @@ Type a chromosome, a position, a range, or the name of a gene or feature in an o
 > chr1:1-20000
 > hTERT
 )"},
-    {"add", "", "region(s)", "Add a view of another region beside the current one", C::Navigate, BasicMenu, R"(
-The new region goes on the right. Several can be given at once.
+    {"add", "", "region(s)?", "Add a view of another region beside the current one", C::Navigate, BasicMenu, R"(
+The new region goes on the right. Several can be given at once. Without a region, the active one is opened a second time.
 > add chr1:1-20000
 > add chr2
+> add 30000-31000      # on the chromosome of the active region
+> add                  # a second view of the active region
 )"},
     {"back", "", "", "Go back through the places visited", C::Navigate, RunsNow, R"(
 Works like a web browser. Panning and zooming are part of the visit to a place, so 'back' returns to where the view was left. ALT + LEFT does the same.
@@ -60,13 +62,15 @@ Works like a web browser. Panning and zooming are part of the visit to a place, 
 ALT + RIGHT does the same.
 )"},
     {"goto", "", "region/feature", "Go to a region, gene or feature", C::Navigate, NoFlags, R"(
-Moves the current region. Names are looked for in every open track. The word 'goto' can be left out.
+Moves the current region. Names are looked for in every open track. The word 'goto' can be left out, k and mb stand for thousands and millions, and without a chromosome the present one is used.
 > goto chr1
 > goto chr1:1-20000
+> goto chr1:1.5mb-1.6mb
+> goto 15,000      # on the present chromosome, at the present zoom
 > goto hTERT     # searches all tracks for 'hTERT'
 )"},
     {"mate", "", "", "Go to the mate of the selected read", C::Navigate, RunsNow | BasicMenu, R"(
-Click a read first. 'mate add' opens the mate in a new region instead of moving this one.
+Click a read first. 'mate add' opens the mate in a new region instead of moving this one. The reads are scrolled if the mate is stacked out of view.
 > mate
 > mate add
 )"},
@@ -110,7 +114,7 @@ A summary is printed for each region on the screen. A filter expression counts o
 > count flag & proper-pair
 )"},
     {"filter", "", "expression", "Show only the reads that match an expression", C::Reads, BasicMenu, R"(
-An expression is '{property} {operation} {value}', with spaces between them.
+An expression is '{property} {operation} {value}'. The filters in use are shown in the command bar while 'filter' is typed.
 > filter mapq >= 20
 > filter flag & 2048
 > filter seq contains TTAGGG
@@ -184,7 +188,9 @@ Alignments with the same name get an outline. Without a name, the selected read 
 > header
 > header names
 )"},
-    {"remove-filter", "", "expression", "Remove one filter, leaving the others in place", C::Reads, NoFlags, R"(
+    {"remove-filter", "", "expression?", "Remove one filter, leaving the others in place", C::Reads, NoFlags, R"(
+Without an expression, the last filter added is removed.
+> remove-filter
 > remove-filter mapq > 0
 )"},
     {"sam", "", "> file?", "Print the selected read, or save it to a file", C::Reads, RunsNow | BasicMenu, R"(
@@ -194,7 +200,7 @@ Click a read first.
 > sam >> collection.bam      # add to an unsorted file, .bam or .sam
 )"},
     {"sort", "", "group/position", "Sort reads into groups, by the base at a position, or both", C::Reads, BasicMenu, R"(
-A group sorts every region shown. A position sorts the regions that contain it.
+A group sorts every region shown. A position sorts the regions that contain it; 'pos' is the middle of the active region, where 'centre-line' draws its line.
 + strand | Forward and reverse
 + hap | Haplotype (HP tag)
 + orientation | Pair orientation
@@ -204,6 +210,7 @@ A group sorts every region shown. A position sorts the regions that contain it.
 + duplicate | Duplicates
 + split | Reads with a supplementary alignment
 + none | Back to the usual order
+> sort pos              # the base at the centre line
 > sort hap
 > sort 6400234         # by the base at this position
 > sort strand 120000   # by strand, then position
@@ -214,15 +221,18 @@ Sorting by position puts reads soft-clipped at that position on top, grouped by 
 
     // ---------------------------------------------------------------- What is drawn
 
-    {"alignments", "", "", "Show or hide alignments", C::Display, RunsNow | BasicMenu, ""},
+    {"alignments", "", "on/off?", "Show or hide alignments", C::Display, RunsNow | BasicMenu, ""},
     {"centre-line", "center-line", "on/off?", "Show or hide a line down the middle of each region", C::Display, RunsNow, R"(
 Zoomed in far enough to see bases, two lines frame the centre base. This lasts for the session; the tick box in the display menu also saves it.
 > centre-line
 > centre-line on
 )"},
-    {"colour", "color", "name + ARGB", "Set the colour of one part of the plot", C::Display, NoFlags, R"(
-Give a name from the list, then alpha, red, green and blue, each from 0 to 255. Tracks are named by index. Settings has a colour editor that does the same.
-> colour fcNormal 255 255 0 0    # normal reads in red
+    {"colour", "color", "name + colour", "Set the colour of one part of the plot", C::Display, NoFlags, R"(
+Give a name from the list, then a colour: a common name such as red, #RRGGBB, #RRGGBBAA, or red, green and blue from 0 to 255, with alpha before them if there are four numbers. Tracks are named by index. Settings has a colour editor that does the same.
+> colour fcNormal red
+> colour fcNormal #ff0000
+> colour fcNormal 255 0 0
+> colour fcNormal 255 255 0 0    # alpha first
 > colour track0 255 0 200 0      # the first track in green
 # Background and menus
 + bgPaint | Background
@@ -276,16 +286,17 @@ Add 0 to a read colour for reads with mapping quality 0: fcNormal0, fcDel0, fcDu
 + tcBackground | Text background
 )"},
     {"colour-by", "color-by", "tag/off", "Colour reads by the value of a tag", C::Display, NoFlags, R"(
-Each value gets its own colour. Whole numbers 1, 2, 3... take the colours in order, so haplotypes HP 1 and 2 are always blue and orange. Other values, such as read groups and cell barcodes, are given one of 12 colours. Reads without the tag keep their usual colour, and reads with mapping quality 0 stay faint.
+Each value gets its own colour. Whole numbers 1, 2, 3... take the colours in order, so haplotypes HP 1 and 2 are always blue and orange. Other values, such as read groups and cell barcodes, are given one of 12 colours. Tags are case-sensitive, but hp is taken for HP if that is what the reads have. Reads without the tag keep their usual colour, and reads with mapping quality 0 stay faint.
 > colour-by HP     # haplotype
 > colour-by RG     # read group
 > colour-by off
 )"},
-    {"cov", "", "maximum?", "Show or hide coverage, or cap its scale", C::Display, RunsNow | BasicMenu, R"(
+    {"cov", "", "on/off/maximum?", "Show or hide coverage, or cap its scale", C::Display, RunsNow | BasicMenu, R"(
 > cov          # show or hide
+> cov off
 > cov 100      # the scale stops at 100
 )"},
-    {"edges", "", "", "Show or hide outlines on split reads and reads with an unmapped mate", C::Display, RunsNow | BasicMenu, ""},
+    {"edges", "", "on/off?", "Show or hide outlines on split reads and reads with an unmapped mate", C::Display, RunsNow | BasicMenu, ""},
     {"expand-ins", "", "position?", "Open an insertion as a gap showing each read's inserted bases", C::Display, NoFlags, R"(
 The position is the reference base the insertion follows, numbered as on the ruler. Several insertions can be open at once. Click the marker above a gap, or the gap outside the reads, to close it. In a read's details, click an insertion in the CIGAR or sequence to open or close it.
 > expand-ins                # list the open insertions
@@ -296,29 +307,28 @@ The position is the reference base the insertion follows, numbered as on the rul
     {"indel-length", "", "length", "Label indels at least this long with their size", C::Display, BasicMenu, R"(
 > indel-length 30
 )"},
-    {"indels", "insertions ins", "", "Show or hide small indels", C::Display, RunsNow | BasicMenu, R"(
+    {"indels", "insertions ins", "on/off?", "Show or hide small indels", C::Display, RunsNow | BasicMenu, R"(
 These are insertions, and the cuts that mark deletions too small to show as a gap. Indels of 'indel-length' or longer are always shown.
 )"},
-    {"labels", "", "", "Show or hide the names of files and tracks", C::Display, RunsNow, ""},
-    {"line", "", "", "Show or hide a vertical line at the pointer", C::Display, RunsNow | BasicMenu, ""},
+    {"labels", "", "on/off?", "Show or hide the names of files and tracks", C::Display, RunsNow, ""},
+    {"line", "", "on/off?", "Show or hide a vertical line at the pointer", C::Display, RunsNow | BasicMenu, ""},
     {"link", "", "none/sv/all", "Put the alignments of a read or pair on one row, joined by a line", C::Display, BasicMenu, R"(
 > link sv      # only pairs and split reads that suggest a structural variant
 > link all
 > link none
 )"},
-    {"log2-cov", "", "", "Switch coverage between a linear and a log2 scale", C::Display, RunsNow | BasicMenu, ""},
+    {"log2-cov", "", "on/off?", "Switch coverage between a linear and a log2 scale", C::Display, RunsNow | BasicMenu, ""},
     {"max-view", "", "size?", "Beyond this region size, show coverage only", C::Display, NoFlags, R"(
 Coverage is then estimated from the index and no reads are loaded, so very large views stay quick. The default is 10 Mb; 'off' or 0 removes the limit.
-> max-view             # show the limit
 > max-view 10mb
 > max-view off
 )"},
-    {"mismatches", "mm", "", "Show or hide mismatches with the reference", C::Display, RunsNow | BasicMenu, ""},
+    {"mismatches", "mm", "on/off?", "Show or hide mismatches with the reference", C::Display, RunsNow | BasicMenu, ""},
     {"mods", "", "on/off?", "Show or hide base modifications (MM/ML tags)", C::Display, RunsNow | BasicMenu, R"(
 > mods
 > mods on
 )"},
-    {"soft-clips", "sc", "", "Show or hide soft-clips", C::Display, RunsNow | BasicMenu, ""},
+    {"soft-clips", "sc", "on/off?", "Show or hide soft-clips", C::Display, RunsNow | BasicMenu, ""},
     {"strand", "", "+/-?", "Choose the strand shown by the reference and translation", C::Display, BasicMenu, R"(
 Clicking the triangle by the reference does the same. On the - strand each reference base is drawn as its complement in the same column, read 3' to 5', and the translation is of the - strand. Read right to left it is the reverse complement, e.g. to match soft-clipped bases from an inverted partner. The data are not changed.
 > strand       # toggle
@@ -330,7 +340,7 @@ The themes are igv, dark, slate, tide, frost, okabe and okabe-light, as well as 
 > theme igv
 > theme okabe
 )"},
-    {"tlen-y", "", "", "Place paired reads by template length", C::Display, RunsNow | BasicMenu, R"(
+    {"tlen-y", "", "on/off?", "Place paired reads by template length", C::Display, RunsNow | BasicMenu, R"(
 The height of a read then shows how far apart its pair is. For paired-end reads only.
 )"},
     {"translate", "", "on/off/frame/...", "Show amino acids under the reference, in three frames", C::Display, NoFlags, R"(
@@ -380,13 +390,14 @@ This applies to Tools, the Variants table, the Circos plot and the info popups, 
     {"font-size", "", "number", "Set the text size of labels and the ruler", C::Layout, BasicMenu, R"(
 > font-size 20
 )"},
-    {"hide", "", "bam0/track0?", "Hide alignment files or tracks without closing them", C::Layout, NoFlags, R"(
-Hidden files and tracks stay open but take no space, and reads of hidden files are not loaded. A splice-junction track is hidden along with its alignment file. 'name' lists the indexes.
+    {"hide", "", "name/index?", "Hide alignment files or tracks without closing them", C::Layout, NoFlags, R"(
+Hidden files and tracks stay open but take no space, and reads of hidden files are not loaded. A splice-junction track is hidden along with its alignment file. Give a name, part of one, or an index; 'name' lists both.
 > hide                   # list what is hidden
 > hide bam0
+> hide genes             # the track with 'genes' in its name
 > hide bam1 track0       # several at once
 )"},
-    {"unhide", "", "bam0/track0?", "Show hidden files or tracks again", C::Layout, NoFlags, R"(
+    {"unhide", "", "name/index?", "Show hidden files or tracks again", C::Layout, NoFlags, R"(
 > unhide track0
 > unhide                 # show everything
 )"},
@@ -398,12 +409,13 @@ Hidden files and tracks stay open but take no space, and reads of hidden files a
 > ideogram off
 )"},
     {"move-bam", "", "from to", "Change the order of alignment files", C::Layout, NoFlags, R"(
-The file at the first index moves to the second, and the others make room.
+The first file moves to the place of the second, and the others make room. Each is an index, a name or part of a name.
 > move-bam 1 0           # the second file to the top
 )"},
     {"move-track", "", "from to", "Change the order of tracks", C::Layout, NoFlags, R"(
-The track at the first index moves to the second, and the others make room.
+The first track moves to the place of the second, and the others make room. Each is an index, a name or part of a name.
 > move-track 1 0
+> move-track genes 0
 )"},
     {"name", "", "bam0/track0 text", "Rename the label of a file or track", C::Layout, BasicMenu, R"(
 > name                   # list the current names
@@ -437,7 +449,7 @@ Deeper reads are scrolled to.
 
     {"clear-markers", "", "", "Remove all markers", C::Tracks, NoFlags, ""},
     {"clear-roi", "", "", "Remove all regions of interest", C::Tracks, NoFlags, ""},
-    {"expand-tracks", "", "", "Show overlapping features on separate rows, or together", C::Tracks, RunsNow | BasicMenu, ""},
+    {"expand-tracks", "", "on/off?", "Show overlapping features on separate rows, or together", C::Tracks, RunsNow | BasicMenu, ""},
     {"introns", "", "style? file?", "Show splice junctions from the reads of a file", C::Tracks, NoFlags, R"(
 Junctions come from the reads loaded, and nearby ends on the same strand are merged into one. Colour and thickness show the number of reads, from 1 to 30 or more. Bars point in the direction of the strand. 'introns sashimi' draws arcs with read counts instead: forward-strand above the line, reverse below. The track is empty when the view is too large for reads to be loaded.
 > introns              # show or hide, first file
@@ -448,8 +460,10 @@ Junctions come from the reads loaded, and nearby ends on the same strand are mer
 > set splice_cluster_eps 5    # merge junction ends this close (bp)
 > set min_junction_reads 10   # reads needed to draw a junction
 )"},
-    {"marker", "", "region", "Mark a position or region with triangles", C::Tracks, NoFlags, R"(
-Markers stay in place when you move elsewhere.
+    {"marker", "", "region?", "Mark a position or region with triangles", C::Tracks, NoFlags, R"(
+Without a position, the middle of the active region is marked, where 'centre-line' draws its line. Markers stay in place when you move elsewhere.
+> marker                  # the middle of the active region
+> marker 15,000            # on the chromosome of the active region
 > marker chr1:15000
 > marker chr1:15000-20000
 > marker chr1 15000 20000
@@ -458,17 +472,22 @@ Markers stay in place when you move elsewhere.
 Used by 'introns'.
 > min-junction-reads 10
 )"},
-    {"remove-marker", "", "position", "Remove one marker", C::Tracks, NoFlags, R"(
+    {"remove-marker", "", "position?", "Remove one marker", C::Tracks, NoFlags, R"(
+Without a position, the marker nearest the middle of the active region is removed, if one is in view.
+> remove-marker
 > remove-marker chr1:15000
 > remove-marker chr1 15000
 )"},
-    {"remove-roi", "", "region", "Remove one region of interest", C::Tracks, NoFlags, R"(
+    {"remove-roi", "", "region?", "Remove one region of interest", C::Tracks, NoFlags, R"(
+Without a region, the one nearest the middle of the active region is removed, if one is in view.
+> remove-roi
 > remove-roi chr1:1-20000
 )"},
     {"roi", "", "region? name? colour?", "Highlight a region of interest on its own track", C::Tracks, NoFlags, R"(
 Without a region, the one in view is used. A name may follow, and last a colour as #RRGGBB or #RRGGBBAA.
 > roi
 > roi chr1:1-20000
+> roi 15000-15200          # on the chromosome of the active region
 > roi chr1:1-20000 promoter #2E86DE
 )"},
     {"track-labels", "", "track? fields?", "Choose the fields shown as labels on a track", C::Tracks, NoFlags, R"(
@@ -523,8 +542,8 @@ CTRL + R repeats the last command, to save typing it for each variant.
 
     // ---------------------------------------------------------------- Files and sessions
 
-    {"load", "", "type? file", "Open alignments, tracks, variants, a session or an ideogram", C::Files, BasicMenu, R"(
-The type is worked out from the file name unless given.
+    {"load", "", "type? file?", "Open alignments, tracks, variants, a session or an ideogram", C::Files, BasicMenu, R"(
+The type is worked out from the file name unless given. Without a file, one can be chosen from a list.
 > load reads.bam               # or .cram
 > load repeats.bed
 > load variants.vcf
@@ -545,8 +564,10 @@ http(s), ftp, sftp, scp, s3 and gs addresses work. Sign-in details go in Setting
 > load s3://bucket/a.bam
 VCF, BCF and BED files open as tracks or as images, as set by vcf_as_tracks and bed_as_tracks in Settings.
 )"},
-    {"remove", "rm", "index", "Close a region, file, track or ideogram", C::Files, BasicMenu, R"(
+    {"remove", "rm", "name/index", "Close a region, file, track or ideogram", C::Files, BasicMenu, R"(
+A number alone is a region. A file or track can be given by its whole name.
 > remove 0             # the first region
+> remove genes.bed
 > remove bam1          # the second alignment file
 > remove track2        # the third track
 > remove ideogram
@@ -596,9 +617,8 @@ Panning, zooming and dragging are not recorded, except for a jump made on the ch
     {"redo", "", "", "Redo the last change that was undone", C::General, RunsNow, ""},
     {"refresh", "r", "", "Remove all filters and draw again", C::General, RunsNow | BasicMenu, ""},
     {"set", "", "setting? value?", "Change a setting and save it", C::General, NoFlags, R"(
-The same as changing it in the Settings window: it applies now, and is kept in .gw.ini for next time. Commands such as 'ylim' last only until GW closes. For settings that are on or off, 'on' and 'off' also work. Saved settings are not changed back by 'undo'.
+The same as changing it in the Settings window: it applies now, and is kept in .gw.ini for next time. Commands such as 'ylim' last only until GW closes. The saved value is shown beside what you type. For settings that are on or off, 'on' and 'off' also work. Saved settings are not changed back by 'undo'.
 > set                      # list every setting and its value
-> set ylim                 # show one
 > set ylim 100
 > set mouse_wheel scroll
 > set labels PASS,FAIL
@@ -764,10 +784,10 @@ const std::vector<Setting>& settings() {
     static const std::vector<Setting> all = {
         {"General", "theme", "Choose a built-in or saved custom theme"},
         {"General", "dimensions", "Starting window size in pixels (width x height), used from the next start"},
-        {"General", "font", "Font name"},
+        {"General", "font", "Font name, used from the next start"},
         {"General", "font_size", "Font size"},
         {"General", "dock_windows", "Dock Tools, Variants and the info popups (read, coverage, track, sequence) on the right [true, false]"},
-        {"General", "threads", "Number of threads for reading files"},
+        {"General", "threads", "Number of threads for reading files, used from the next start"},
         {"General", "session_file", "Where the session is saved and restored from"},
         {"General", "ylim", "Number of rows of reads shown"},
         {"General", "read_y_gap", "Vertical gap between rows of reads"},
@@ -819,7 +839,9 @@ const std::vector<Setting>& settings() {
 }
 
 const Setting* findSetting(const std::string& key) {
-    for (const auto& s : settings()) if (key == s.key) return &s;
+    std::string name = lower(key);
+    std::replace(name.begin(), name.end(), '-', '_');
+    for (const auto& s : settings()) if (name == s.key) return &s;
     return nullptr;
 }
 

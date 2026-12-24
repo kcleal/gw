@@ -71,6 +71,9 @@ splice-junction track for that BAM.
 **Link → Structural variants** draws lines between the split alignments of a structural variant.
 Reads are coloured by pattern: deletion, duplication, inversion or translocation.
 
+Click a split read to see a diagram of its parts in **Read info**. Click a part to go to it; the reads
+are scrolled if it is stacked out of view.
+
 ## Variant files
 
 Open a VCF/BCF the same way as any other file. GW asks whether to load it as an annotation

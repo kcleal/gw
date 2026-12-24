@@ -117,6 +117,8 @@ namespace Parse {
         int set_filter(std::string &f, int nBams, int nRegions);
         bool eval(const Segs::Align &aln, const sam_hdr_t* hdr, int bamIdx, int regionIdx);
         bool keepsReadFamily() const;
+        // An expression with single spaces between its parts: "mapq>10&&flag&4" is "mapq > 10 && flag & 4"
+        std::string spaced(const std::string &text) const;
 
     private:
         int prep_evaluations(std::vector<Eval> &results, std::vector<std::string> &tokens);
