@@ -116,22 +116,25 @@ From the outside in, the plot shows:
   is quick even for whole genomes, and fills in the ring while you carry on. Zoom in and the
   profile sharpens, down to 16 bp bins: once the view settles, GW reads finer bins for what is on
   screen in the background and swaps them in when they are all read, so zooming stays smooth
-- **Variant rings.** One ring each for structural variants, small indels and SNVs. Each
-  variant is a short mark at its position, as wide as the variant when there is room
-- **Chords.** A structural variant with two breakpoints is a curve between them: translocations
-  and breakends (`BND`, or an SV whose `CHR2` names another chromosome) join two chromosomes, and
-  deletions, duplications and inversions large enough to show join their start and `END`
+- **Variant rings.** One ring each for insertions (with any other structural variants that are
+  not arcs), small indels and SNVs. Each variant is a short block at its position
+- **Arcs.** A structural variant with two breakpoints is an arc joining them, at every zoom:
+  deletions, duplications and inversions join their start and `END`, and translocations and
+  breakends (`BND`, or an SV whose `CHR2` names another chromosome) often join two chromosomes.
+  Longer arcs reach further in, so variants that overlap or sit inside each other can all be seen,
+  and one too small for a curve is a short tick in the same place
 
 Colours follow the theme's colours for read pairs: deletions, duplications, inversions and
-insertions as in the alignment view. Translocations and breakends are grey on light themes and
+insertions as in the alignment view. Translocations and breakends are dark grey on light themes and
 gold on dark ones, so they stand out against the plot's background, with small indels and SNVs in two quieter
 colours. A legend in the corner gives the number of each kind.
 
 | To... | Do this |
 |-------|---------|
-| See a variant's ID, type, position and length | Hover over its mark or chord |
-| Visit a variant | Click its mark or chord. GW opens it in the alignment view, whatever the tile grid, and selects its row |
-| Zoom | Scroll the mouse wheel over the plot, which zooms about the pointer |
+| See a variant's ID, type, position and length | Hover over its block or arc |
+| Visit a variant | Click its block or arc. GW opens it in the alignment view, whatever the tile grid, and selects its row |
+| Zoom | Click the magnifiers in the toolbar (hold one to keep going), or scroll the mouse wheel over the plot, which zooms about the pointer |
+| Zoom to where you are | Click the target button beside the magnifiers. The plot zooms in on the region the alignment view shows (the active one, when there are several). It is greyed out when that region is not drawn in the plot |
 | Pan | Drag the plot |
 | Return to the whole circle | **Reset view** |
 | Choose the chromosomes drawn | **Chromosomes**: tick them one by one, or pick **All**, **Main** (1-22, X and Y), **Autosomes**, **With variants** or **None** |
@@ -139,7 +142,7 @@ colours. A legend in the corner gives the number of each kind.
 | Do any of these from the command bar | The [`circos` command]({{ site.baseurl }}/guide/commands.html#circos), e.g. `circos chroms chr1`, `circos clusters 500kb` |
 
 The variant shown in the alignment view, or selected in the Variant list, is highlighted with a
-small dot (a mark) or circles at both ends (a chord).
+small dot (a block) or circles at both ends (an arc).
 
 The plot follows the Variants panel's filters: with a **Filter** or **Expr** filter applied, only
 the variants that pass it are drawn, and the count at the top right reads, for example,
@@ -165,7 +168,7 @@ too.
 Where a chromosome has been cut, a broken-axis mark `//` sits in the gap, with a dashed line when
 you zoom in far enough for there to be room. Gaps between chromosomes are wider and have no mark.
 Tick labels still give real positions on the chromosome, and each cluster is labelled with where
-it starts once there is room for the label. Chords join their two breakpoints even when they are
+it starts once there is room for the label. Arcs join their two breakpoints even when they are
 in different clusters. Hover, click, zoom, coverage and the chromosome choice work as before, and
 coverage is sampled only inside the clusters. A smaller cluster size cuts the chromosomes into
 more, tighter clusters.

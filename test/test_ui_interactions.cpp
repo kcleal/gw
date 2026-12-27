@@ -1601,8 +1601,8 @@ static void testCircosPlot() {
     assert(plot.variantTracks[0].blockStart == 0 && plot.mouseOverTileIndex == 3);
     assert(plot.mode == Manager::Show::SINGLE && plot.liveVariantIndex == 3);
     assert(plot.variantTracks[0].multiLabels.size() >= 4 && plot.variantTracks[0].multiLabels[3].variantId == "snp1");
-    // A chord inside one chromosome (the deletion), with the tile view asked for by name: still
-    // the alignment view
+    // An arc inside one chromosome (the deletion), with the tile view asked for by name: still the
+    // alignment view
     const int del = indexOf("del1");
     assert(del >= 0 && Menu::Circos::variantPoint(del, p));
     plot.tileViewPinned = true;
@@ -1610,6 +1610,27 @@ static void testCircosPlot() {
     frame();
     assert(plot.variantTracks[0].blockStart + plot.mouseOverTileIndex == 0 && circos.selected == del);
     assert(plot.mode == Manager::Show::SINGLE && plot.liveVariantIndex == 0 && !plot.tileViewPinned);
+
+    // A deletion is an arc inside the rings however small it is on screen: here under a pixel, on
+    // a chromosome made very long. The SNV beside it stays on the innermost ring
+    {
+        auto offRing = [&](int vi, const char* chrom, int64_t pos) {
+            ImVec2 a, b;
+            assert(Menu::Circos::ringPoint(chrom, pos, b) && Menu::Circos::variantPoint(vi, a));
+            return std::hypot(a.x - b.x, a.y - b.y);
+        };
+        assert(offRing(del, "chr1", 150500) > offRing(snp, "chr2", 500000) + 4.0f);
+        auto setLength = [&](int64_t length) {
+            circos.chroms[0].shown = false; frame();
+            circos.chroms[0].length = length;
+            circos.chroms[0].shown = true; frame(); frame();
+        };
+        assert(circos.chroms[0].name == "chr1");
+        const int64_t length = circos.chroms[0].length;
+        setLength(3000000000);
+        assert(offRing(del, "chr1", 150500) > offRing(snp, "chr2", 500000) + 4.0f);
+        setLength(length);
+    }
 
     // Wheel zooms about the pointer, dragging pans
     const ImVec2 mid((circos.canvasMin.x + circos.canvasMax.x) * 0.5f, (circos.canvasMin.y + circos.canvasMax.y) * 0.5f);
@@ -1623,6 +1644,62 @@ static void testCircosPlot() {
     io.AddMousePosEvent(mid.x + 30, mid.y + 20); frame(); frame();
     io.AddMouseButtonEvent(0, false); frame();
     assert(std::fabs(circos.pan.x - zoomedPan.x - 30) < 1.0f && std::fabs(circos.pan.y - zoomedPan.y - 20) < 1.0f);
+    // The toolbar's zoom buttons: in keeps the rings in view, and out goes back to the whole circle
+    circos.zoom = 1; circos.pan = ImVec2(0, 0);
+    frame();
+    const auto regionsBefore = plot.regions;
+    std::string viewReg = "chr2:400000-410000";
+    plot.regions = {Utils::parseRegion(viewReg)};
+    plot.regionSelection = 0;
+    plot.mode = Manager::Show::SINGLE;
+    auto inCanvas = [&](ImVec2 q) {
+        return q.x >= circos.canvasMin.x && q.x <= circos.canvasMax.x && q.y >= circos.canvasMin.y && q.y <= circos.canvasMax.y;
+    };
+    click(circos.zoomOutAt); frame();
+    assert(circos.zoom == 1.0f);  // nothing further out
+    for (int i = 0; i < 6; ++i) {
+        click(circos.zoomInAt); frame();
+        assert(Menu::Circos::ringPoint("chr2", 405000, p) && inCanvas(p));
+    }
+    assert(circos.zoom > 11.0f && circos.zoom < 12.0f);
+    for (int i = 0; i < 7; ++i) { click(circos.zoomOutAt); frame(); }
+    assert(circos.zoom == 1.0f && circos.pan.x == 0 && circos.pan.y == 0);
+    // Zoom to view: the region in the alignment view in the middle, across half the plot
+    auto atMiddle = [&](const char* chrom, int64_t pos) {
+        const float cx = (circos.canvasMin.x + circos.canvasMax.x) * 0.5f;
+        // Up to the legend's rows are kept free at the bottom, so the middle may be higher
+        return Menu::Circos::ringPoint(chrom, pos, p) && std::fabs(p.x - cx) < 2.0f && inCanvas(p) &&
+               std::fabs(p.y - (circos.canvasMin.y + circos.canvasMax.y) * 0.5f) < 40.0f;
+    };
+    click(circos.zoomViewAt); frame();
+    assert(circos.zoom > 10.0f && atMiddle("chr2", 405000));
+    ImVec2 left, right;
+    assert(Menu::Circos::ringPoint("2", 400000, left) && Menu::Circos::ringPoint("chr2", 410000, right));
+    assert(inCanvas(left) && inCanvas(right));
+    const float across = std::hypot(right.x - left.x, right.y - left.y);
+    assert(across > 0.2f * (circos.canvasMax.x - circos.canvasMin.x));
+    // Not when the region's chromosome is hidden, it is in a stretch the clusters leave out, or
+    // the variant tiles are showing
+    auto viewDoesNothing = [&]() {
+        frame();
+        const float z = circos.zoom; const ImVec2 pan = circos.pan;
+        click(circos.zoomViewAt); frame();
+        return circos.zoom == z && circos.pan.x == pan.x && circos.pan.y == pan.y;
+    };
+    circos.zoom = 1; circos.pan = ImVec2(0, 0);
+    for (auto& c : circos.chroms) c.shown = c.name != "chr2";
+    assert(viewDoesNothing());
+    for (auto& c : circos.chroms) c.shown = true;
+    circos.clusters = true; circos.clusterKb = 50;
+    assert(viewDoesNothing());
+    circos.clusters = false; circos.clusterKb = 1000;
+    plot.mode = Manager::Show::TILED;
+    assert(viewDoesNothing());
+    plot.mode = Manager::Show::SINGLE;
+    frame();
+    click(circos.zoomViewAt); frame();
+    assert(atMiddle("chr2", 405000));
+    plot.regions = regionsBefore;
     // Hidden chromosomes drop their variants: only the deletion is on chr1 alone
     circos.zoom = 1; circos.pan = ImVec2(0, 0);
     for (auto& c : circos.chroms) c.shown = c.name == "chr1";

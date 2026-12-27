@@ -61,13 +61,17 @@ static void drawPlusIcon(ImDrawList* dl, ImVec2 min, ImVec2 max, ImU32 col, floa
     dl->AddLine(ImVec2(l, midY), ImVec2(r, midY), col, thickness);
 }
 
-// Zoom out / in icons: a magnifier with a minus or plus in its lens. Skia draws each one at the exact pixel size it is shown at, anti-aliased with round
-// ends, every straight stroke on the pixel grid. The glyph is white and ImGui tints it, so one
-// texture serves every colour (normal, hover)
+// Zoom icons, for the region boxes and the Circos plot: a magnifier with a minus or plus in its
+// lens, and a target for zooming to the region in view. Skia draws each one at the exact pixel
+// size it is shown at, anti-aliased with round ends, every straight stroke on the pixel grid. The
+// glyph is white and ImGui tints it, so one texture serves every colour (normal, hover)
+enum class ZoomIcon { Out = 0, In, Target };
+
 namespace {
 struct ZoomIcons {
-    ImTextureData tex[2];  // 0 = out, 1 = in
+    ImTextureData tex[3];  // by ZoomIcon
     int sizePx{0}, strokePx{0};
+    int usedFrame{0};
     void release() {
         for (auto& t : tex) {
             if (t.GetTexID() != ImTextureID_Invalid) {
@@ -81,9 +85,9 @@ struct ZoomIcons {
         sizePx = strokePx = 0;
     }
 };
-std::unique_ptr<ZoomIcons> zoomIcons;
+std::vector<std::unique_ptr<ZoomIcons>> zoomIcons;  // one per size in use
 
-sk_sp<SkImage> renderZoomIcon(int size, int stroke, bool in) {
+sk_sp<SkImage> renderZoomIcon(int size, int stroke, ZoomIcon kind) {
 #if !defined(OLD_SKIA) || OLD_SKIA == 0
     auto surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(size, size));
 #else
@@ -103,6 +107,20 @@ sk_sp<SkImage> renderZoomIcon(int size, int stroke, bool in) {
     // wide), so the sign's strokes are crisp and sit exactly in the middle of the lens
     const float S = (float)size, w = (float)stroke;
     const float off = (stroke % 2) ? 0.5f : 0.f;
+    if (kind == ZoomIcon::Target) {
+        // A ring with a dot in the middle and four ticks across the ring, as map apps use for
+        // "where am I"
+        const float c = std::floor(S * 0.5f) + off;
+        const float r = std::round(S * 0.3f), tick = std::max(1.f, std::round(S * 0.13f));
+        canvas->drawCircle(c, c, r, paint);
+        for (int k = 0; k < 4; ++k) {
+            const float dx = k == 0 ? 1.f : k == 1 ? -1.f : 0.f, dy = k == 2 ? 1.f : k == 3 ? -1.f : 0.f;
+            canvas->drawLine(c + dx * (r - tick * 0.5f), c + dy * (r - tick * 0.5f), c + dx * (r + tick), c + dy * (r + tick), paint);
+        }
+        paint.setStyle(SkPaint::kFill_Style);
+        canvas->drawCircle(c, c, std::max(w, S * 0.1f), paint);
+        return surface->makeImageSnapshot();
+    }
     const float d = 0.70710678f;
     const float r = std::round(S * 0.3f);       // lens radius, to the middle of the stroke
     const float handle = S * 0.32f;             // handle length beyond the lens
@@ -114,32 +132,37 @@ sk_sp<SkImage> renderZoomIcon(int size, int stroke, bool in) {
     const float a = std::max(1.f, std::round(r * 0.5f));
     paint.setStrokeCap(SkPaint::kButt_Cap);  // square ends keep the sign's arms exactly equal
     canvas->drawLine(c - a, c, c + a, c, paint);
-    if (in) canvas->drawLine(c, c - a, c, c + a, paint);
-    (void)w;
+    if (kind == ZoomIcon::In) canvas->drawLine(c, c - a, c, c + a, paint);
     return surface->makeImageSnapshot();
 }
 }  // namespace
 
 void clearZoomIcons() {
-    if (!zoomIcons) return;
-    zoomIcons->release();
-    zoomIcons.reset();
+    for (auto& icons : zoomIcons) icons->release();
+    zoomIcons.clear();
 }
 
 // Draws the icon centred in [min, max], on whole pixels, sized to the button
-static void drawZoomIcon(ImDrawList* dl, ImVec2 min, ImVec2 max, ImU32 col, float thickness, bool in) {
+static void drawZoomIcon(ImDrawList* dl, ImVec2 min, ImVec2 max, ImU32 col, float thickness, ZoomIcon kind) {
     if (!ImGui::GetIO().BackendRendererUserData) return;  // no GL (tests): nothing to show
     float fbs = ImGui::GetIO().DisplayFramebufferScale.x;
     if (fbs <= 0.f) fbs = 1.f;
     const float side = std::min(max.x - min.x, max.y - min.y);
     const int sizePx = std::max(8, (int)std::lround(side * 0.6f * fbs));
     const int strokePx = std::max(1, (int)std::lround(thickness * fbs));
-    if (!zoomIcons) zoomIcons = std::make_unique<ZoomIcons>();
-    auto& icons = *zoomIcons;
-    if (icons.sizePx != sizePx || icons.strokePx != strokePx) {
-        icons.release();
-        for (int i = 0; i < 2; ++i) {
-            sk_sp<SkImage> img = renderZoomIcon(sizePx, strokePx, i == 1);
+    const int frame = ImGui::GetFrameCount();
+    auto found = std::find_if(zoomIcons.begin(), zoomIcons.end(), [&](const auto& z) { return z->sizePx == sizePx && z->strokePx == strokePx; });
+    if (found == zoomIcons.end()) {
+        // Sizes not drawn lately, from before the window moved to another screen, are let go; one
+        // drawn this frame is still to be shown
+        for (size_t i = 0; i < zoomIcons.size();) {
+            if (zoomIcons[i]->usedFrame < frame - 1) { zoomIcons[i]->release(); zoomIcons.erase(zoomIcons.begin() + (long)i); }
+            else ++i;
+        }
+        auto made = std::make_unique<ZoomIcons>();
+        auto& icons = *made;
+        for (int i = 0; i < 3; ++i) {
+            sk_sp<SkImage> img = renderZoomIcon(sizePx, strokePx, (ZoomIcon)i);
             if (!img) return;
             auto& t = icons.tex[i];
             t.WantDestroyNextFrame = false;
@@ -150,8 +173,11 @@ static void drawZoomIcon(ImDrawList* dl, ImVec2 min, ImVec2 max, ImU32 col, floa
         }
         icons.sizePx = sizePx;
         icons.strokePx = strokePx;
+        zoomIcons.push_back(std::move(made));
+        found = zoomIcons.end() - 1;
     }
-    auto& t = icons.tex[in ? 1 : 0];
+    (*found)->usedFrame = frame;
+    auto& t = (*found)->tex[(int)kind];
     if (!t.Pixels) return;
     ImGui_ImplOpenGL3_UpdateTexture(&t);
     // Whole pixels, so the texture is shown one texel per pixel, unblurred
@@ -807,7 +833,7 @@ void drawImGuiTopMenu(Manager::GwPlot* plot, float gap, float overlayHeight, boo
                         const bool hov = ImGui::IsItemHovered();
                         const bool held = ImGui::IsItemActive();
                         drawZoomIcon(ImGui::GetWindowDrawList(), at, ImVec2(at.x + zoomW, at.y + cbSide),
-                                     (hov || held) ? iconHoverCol : iconCol, iconStroke, in);
+                                     (hov || held) ? iconHoverCol : iconCol, iconStroke, in ? ZoomIcon::In : ZoomIcon::Out);
                         if (!held && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip(in ? "Zoom in" : "Zoom out");
                         if (!hit) return;
                         if (plot->remoteCommand) {  // the remote viewer: ask for the zoomed region

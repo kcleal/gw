@@ -3,8 +3,9 @@
 // Variants table, so it shares the right-hand dock helpers (dockSlot, drawDockTitleButton).
 //
 // Rings, outside in: chromosome names and ticks, the ideogram (cytobands when loaded), optional
-// coverage sampled from the alignment files, then a ring per group of one-locus variants (SVs,
-// small indels, SNVs). Two-locus SVs are translucent Bezier chords inside the rings.
+// coverage sampled from the alignment files, then a ring per group of variants at one place
+// (insertions, small indels, SNVs), each a block. SVs with two breakpoints are translucent Bezier
+// chords inside the rings.
 //
 // The variant file is read again by the plot itself, a slice per frame, so the window stays
 // responsive and the Variants table keeps its own lazy loading. Coverage is sampled the same way.
@@ -142,18 +143,20 @@ static int addChrom(const std::string& name, int64_t length, bool fromData) {
     return (int)s.chroms.size() - 1;
 }
 
-// Index of a chromosome named in the variant file; "1" and "chr1" are taken as the same
-static int resolveChrom(const std::string& name) {
-    State& s = state();
+// Index of a chromosome, or -1; "1" and "chr1" are taken as the same
+static int findChrom(const std::string& name) {
+    const State& s = state();
     auto it = s.chromIndex.find(name);
     if (it != s.chromIndex.end()) return it->second;
-    if (name.size() > 3 && name.compare(0, 3, "chr") == 0) {
-        it = s.chromIndex.find(name.substr(3));
-        if (it != s.chromIndex.end()) return it->second;
-    } else {
-        it = s.chromIndex.find("chr" + name);
-        if (it != s.chromIndex.end()) return it->second;
-    }
+    it = s.chromIndex.find(name.size() > 3 && name.compare(0, 3, "chr") == 0 ? name.substr(3) : "chr" + name);
+    return it != s.chromIndex.end() ? it->second : -1;
+}
+
+// Index of a chromosome named in the variant file, added when it is new
+static int resolveChrom(const std::string& name) {
+    State& s = state();
+    const int known = findChrom(name);
+    if (known >= 0) return known;
     const int i = addChrom(name, 0, true);
     if (!std::any_of(s.chroms.begin(), s.chroms.end(), [](const Chrom& c) { return c.shown; }))
         s.chroms[i].shown = true;
@@ -219,6 +222,8 @@ void reset() {
     s.track.reset();
     s.zoom = 1;
     s.pan = ImVec2(0, 0);
+    s.zoomSteps = 0;
+    s.zoomToView = false;
     s.hovered = s.selected = -1;
     s.filtered = false;
     s.pass.clear();
@@ -859,8 +864,7 @@ static Layout makeLayout(ImVec2 canvasMin, ImVec2 canvasMax, bool showCoverage) 
     L.R0 = std::max(24.0f, std::min(size.x, size.y) * 0.5f - outer);
     L.R = L.R0 * s.zoom;
     L.c = ImVec2(canvasMin.x + size.x * 0.5f + s.pan.x, canvasMin.y + size.y * 0.5f + s.pan.y);
-    L.lane[LaneSv] = s.kindCounts[Del] + s.kindCounts[Dup] + s.kindCounts[Inv] + s.kindCounts[Ins] +
-                     s.kindCounts[Bnd] + s.kindCounts[Other] > 0;
+    L.lane[LaneSv] = s.kindCounts[Ins] + s.kindCounts[Other] > 0;  // the other SVs are arcs
     L.lane[LaneIndel] = s.kindCounts[Indel] > 0;
     L.lane[LaneSnv] = s.kindCounts[Snv] > 0;
     float ideoT = std::clamp(L.R0 * 0.055f, 5.0f, 14.0f);
@@ -977,15 +981,31 @@ static ImU32 skColor(const SkPaint& p, float alpha = 1.0f) {
     return IM_COL32(SkColorGetR(c), SkColorGetG(c), SkColorGetB(c), (int)(SkColorGetA(c) * alpha));
 }
 
+// Light themes draw the plot on white, where the palette's hairlines and panel shades, made for
+// controls, are lost: there these are shades of the text instead
+static ImU32 inkColor(const ImVec4& darkThemes, float darkAlpha, float lightAlpha) {
+    const auto& pal = Themes::UI::palette();
+    return pal.light ? Themes::UI::u32(pal.text, lightAlpha) : Themes::UI::u32(darkThemes, darkAlpha);
+}
+
+// Greys of the cytobands (and the coverage) are darkened on light themes, most of all the white
+// bands, which could not be told from the plot's background; colours are kept
+static ImU32 bandColor(const SkPaint& p, float darken) {
+    const SkColor c = p.getColor();
+    const int r = SkColorGetR(c), g = SkColorGetG(c), b = SkColorGetB(c);
+    if (!Themes::UI::palette().light || std::max({r, g, b}) - std::min({r, g, b}) > 40) return skColor(p);
+    return IM_COL32((int)(r * darken), (int)(g * darken), (int)(b * darken), SkColorGetA(c));
+}
+
 static ImU32 kindColor(const Themes::BaseTheme& t, int kind, float alpha = 1.0f) {
     switch (kind) {
         case Del: return skColor(t.fcDel, alpha);
         case Dup: return skColor(t.fcDup, alpha);
         case Inv: return skColor(t.fcInvF, alpha);
         case Ins: return skColor(t.fcIns, alpha);
-        // Breakends in grey on white and gold on black, rather than the themes' pale
+        // Breakends in dark grey on white and gold on black, rather than the themes' pale
         // translocation pink, which is lost against the plot's background
-        case Bnd: return Themes::UI::palette().light ? IM_COL32(120, 120, 120, (int)(255 * alpha))
+        case Bnd: return Themes::UI::palette().light ? IM_COL32(72, 72, 78, (int)(255 * alpha))
                                                      : IM_COL32(232, 178, 40, (int)(255 * alpha));
         case Indel: return skColor(t.fcSoftClip, alpha);
         case Snv: return Themes::UI::u32(Themes::UI::palette().text, 0.75f * alpha);
@@ -1042,7 +1062,7 @@ static int arcSegments(double a0, double a1, float r) {
     return std::clamp((int)((a1 - a0) * r / 5.0) + 1, 1, 160);
 }
 
-// Where a one-locus variant's mark is drawn: its angles, widened to be seen
+// Where a variant's block is drawn: the angles it covers, widened to be seen
 static void markAngles(const Layout& L, const Variant& v, double& a0, double& a1) {
     const int64_t start = v.chrom2 == v.chrom ? std::min(v.pos, v.end) : v.pos;
     const int64_t end = v.chrom2 == v.chrom ? std::max(v.end, v.pos + 1) : v.pos + 1;
@@ -1057,11 +1077,11 @@ static void markAngles(const Layout& L, const Variant& v, double& a0, double& a1
     }
 }
 
-// Drawn as a chord: two loci on different chromosomes, or far enough apart on one
-static bool drawnAsChord(const Layout& L, const Variant& v) {
-    if (!v.twoLoci()) return false;
-    if (v.chrom2 != v.chrom) return true;
-    return std::fabs(angleOf(L, v.chrom2, v.end) - angleOf(L, v.chrom, v.pos)) * L.chordR >= 8.0;
+// Drawn as an arc: SVs with two breakpoints. Arcs that overlap or nest can all be seen, where
+// blocks would hide each other. By what the variant is, never by its size on screen, so it does
+// not change shape with the zoom
+static bool drawnAsChord(const Variant& v) {
+    return v.chrom2 != v.chrom || v.kind == Del || v.kind == Dup || v.kind == Inv || v.kind == Bnd;
 }
 
 // On chromosomes shown, and within them: a reference shorter than the variant file's contigs
@@ -1072,7 +1092,7 @@ static bool drawable(const Layout& L, const Variant& v) {
     return v.pos <= s.chroms[v.chrom].length && v.end <= s.chroms[v.chrom2].length;
 }
 
-struct Chord { ImVec2 p1, ctrl, p2; };
+struct Chord { ImVec2 p1, c1, c2, p2; };
 
 static Chord chordOf(const Layout& L, const Variant& v) {
     const double a1 = angleOf(L, v.chrom, v.pos), a2 = angleOf(L, v.chrom2, v.end);
@@ -1082,19 +1102,49 @@ static Chord chordOf(const Layout& L, const Variant& v) {
     if (std::fabs(a2 - a1) > kPi) mid += kPi;  // the short way round
     const float rc = L.chordR;
     const float len = 2.0f * rc * (float)std::sin(d * 0.5);
-    const float ctrlR = std::max(0.0f, std::min(rc * (float)std::cos(d * 0.5) - 0.35f * len, rc * (float)(1.0 - d / kPi)));
-    return {polar(L, a1, rc), polar(L, mid, ctrlR), polar(L, a2, rc)};
+    // 8 pixels deep and more with length, so that two places close together are still an arc that
+    // can be seen, and one inside another is shallower than it
+    const float ctrlR = std::max(0.0f, std::min(rc * (float)std::cos(d * 0.5) - 0.35f * len - 16.0f, rc * (float)(1.0 - d / kPi)));
+    Chord c{polar(L, a1, rc), {}, {}, polar(L, a2, rc)};
+    // One control point, as a cubic; for ends close together, two level with the ends instead, so
+    // that a short arc is a rounded loop and not a spike
+    const ImVec2 q = polar(L, mid, ctrlR);
+    const float loop = std::clamp(1.0f - len / 40.0f, 0.0f, 1.0f);
+    const ImVec2 in((q.x - polar(L, mid, rc).x) * 0.67f, (q.y - polar(L, mid, rc).y) * 0.67f);
+    auto control = [&](ImVec2 p) {
+        return ImVec2((p.x + (q.x - p.x) * 2.0f / 3.0f) * (1 - loop) + (p.x + in.x) * loop,
+                      (p.y + (q.y - p.y) * 2.0f / 3.0f) * (1 - loop) + (p.y + in.y) * loop);
+    };
+    c.c1 = control(c.p1);
+    c.c2 = control(c.p2);
+    return c;
+}
+
+// Enough lines for a smooth curve: more for one drawn large, when few are on screen
+static int chordSegments(const Chord& c) {
+    const float bend = std::hypot(c.p1.x - c.c1.x - c.c2.x + c.p2.x, c.p1.y - c.c1.y - c.c2.y + c.p2.y);
+    return std::clamp((int)std::sqrt(bend * 1.5f), 12, 96);
 }
 
 static ImVec2 bezierAt(const Chord& c, float t) {
     const float u = 1 - t;
-    return ImVec2(u * u * c.p1.x + 2 * u * t * c.ctrl.x + t * t * c.p2.x,
-                  u * u * c.p1.y + 2 * u * t * c.ctrl.y + t * t * c.p2.y);
+    const float a = u * u * u, b = 3 * u * u * t, d = 3 * u * t * t, e = t * t * t;
+    return ImVec2(a * c.p1.x + b * c.c1.x + d * c.c2.x + e * c.p2.x, a * c.p1.y + b * c.c1.y + d * c.c2.y + e * c.p2.y);
+}
+
+static void drawChord(ImDrawList* dl, const Chord& c, ImU32 col, float thickness) {
+    const float apart = std::hypot(c.p2.x - c.p1.x, c.p2.y - c.p1.y);
+    if (apart < 3.0f) {  // no room between the two sides: a tick as wide as the loop would be
+        const ImVec2 from((c.p1.x + c.p2.x) * 0.5f, (c.p1.y + c.p2.y) * 0.5f);
+        dl->AddLine(from, bezierAt(c, 0.5f), col, thickness + apart * 0.5f);
+    } else {
+        dl->AddBezierCubic(c.p1, c.c1, c.c2, c.p2, col, thickness, chordSegments(c));
+    }
 }
 
 static bool chordInView(const Chord& c, ImVec2 mn, ImVec2 mx) {
-    const float x0 = std::min({c.p1.x, c.ctrl.x, c.p2.x}), x1 = std::max({c.p1.x, c.ctrl.x, c.p2.x});
-    const float y0 = std::min({c.p1.y, c.ctrl.y, c.p2.y}), y1 = std::max({c.p1.y, c.ctrl.y, c.p2.y});
+    const float x0 = std::min({c.p1.x, c.c1.x, c.c2.x, c.p2.x}), x1 = std::max({c.p1.x, c.c1.x, c.c2.x, c.p2.x});
+    const float y0 = std::min({c.p1.y, c.c1.y, c.c2.y, c.p2.y}), y1 = std::max({c.p1.y, c.c1.y, c.c2.y, c.p2.y});
     return x1 >= mn.x && x0 <= mx.x && y1 >= mn.y && y0 <= mx.y;
 }
 
@@ -1116,7 +1166,7 @@ bool variantPoint(int i, ImVec2& out) {
     if (!L.valid || i < 0 || i >= (int)s.variants.size()) return false;
     const Variant& v = s.variants[i];
     if (!passes(i) || !drawable(L, v)) return false;
-    if (drawnAsChord(L, v)) {
+    if (drawnAsChord(v)) {
         out = bezierAt(chordOf(L, v), 0.5f);
     } else {
         double a0, a1;
@@ -1247,7 +1297,7 @@ static void drawLegend(ImDrawList* dl, const Themes::BaseTheme& theme, ImVec2 mn
     const float fs = legendFontSize();
     ImFont* font = ImGui::GetFont();
     const float sw = fs * 0.75f, rowH = fs + 3.0f;
-    const ImU32 textCol = Themes::UI::u32(Themes::UI::palette().textMuted);
+    const ImU32 textCol = inkColor(Themes::UI::palette().textMuted, 1.0f, 0.85f);
     int rows = 0;
     for (int k = 0; k < KindCount; ++k) rows += legendCount(k) > 0;
     if (rows == 0) return;
@@ -1286,6 +1336,139 @@ static int currentTableVariant(Manager::GwPlot* plot) {
     return it == state().byLocus.end() ? -1 : it->second;
 }
 
+// -----------------------------------------------------------------------------
+// Zoom
+// -----------------------------------------------------------------------------
+
+static constexpr float kMaxZoom = 20000.0f;
+
+// The region of the alignment view that is active, when there is one to zoom to; else null, with
+// the reason in `why`
+static const Utils::Region* regionInView(const Manager::GwPlot* plot, const char*& why) {
+    why = "Zoom to the region in the alignment view";
+    if (plot->mode != Manager::Show::SINGLE || plot->regions.empty()) {
+        why = "Open the alignment view to zoom to its region";
+        return nullptr;
+    }
+    const Utils::Region& r = plot->regions[std::clamp(plot->regionSelection, 0, (int)plot->regions.size() - 1)];
+    const int chrom = r.chrom.empty() ? -1 : findChrom(r.chrom);
+    if (chrom < 0 || !std::any_of(segments().begin(), segments().end(), [&](const Segment& g) { return g.chrom == chrom; })) {
+        why = "The chromosome in the alignment view is not drawn in this plot";
+        return nullptr;
+    }
+    if (!std::any_of(segments().begin(), segments().end(), [&](const Segment& g) {
+            return g.chrom == chrom && r.start < g.end && r.end >= g.start; })) {
+        why = "The region in the alignment view is outside the clusters drawn";
+        return nullptr;
+    }
+    return &r;
+}
+
+// Middle of the rings, from the ring's centre
+static float ringMiddle(const Layout& L) { return (L.R + L.chordR) * 0.5f; }
+
+// Zooms by a factor, keeping what is at a screen point where it is: the same angle, and the same
+// place across the rings, which thicken as the zoom grows
+static void zoomAbout(ImVec2 at, float factor, ImVec2 mn, ImVec2 plotMax) {
+    State& s = state();
+    const Layout before = makeLayout(mn, plotMax, s.showCoverage);
+    s.zoom = std::clamp(s.zoom * factor, 1.0f, kMaxZoom);
+    if (s.zoom == 1.0f) {
+        s.pan = ImVec2(0, 0);
+        return;
+    }
+    const Layout after = makeLayout(mn, plotMax, s.showCoverage);  // same pan, same centre
+    const ImVec2 v(at.x - before.c.x, at.y - before.c.y);
+    const float r = std::sqrt(v.x * v.x + v.y * v.y);
+    if (r <= 1e-3f) return;
+    // Outside the ring: the same distance outside (names and ticks keep their size); in the
+    // rings: the same place across them; inside: in proportion to the space
+    float to;
+    if (r >= before.R) to = after.R + (r - before.R);
+    else if (r >= before.chordR) to = after.R - (before.R - r) * after.band / before.band;
+    else to = r * after.chordR / std::max(1.0f, before.chordR);
+    const ImVec2 c(at.x - v.x / r * to, at.y - v.y / r * to);
+    s.pan = ImVec2(s.pan.x + c.x - before.c.x, s.pan.y + c.y - before.c.y);
+}
+
+// What the zoom buttons zoom about: the middle of the plot. But while that is among the chords and
+// the ring beside it is on screen, the ring, which would otherwise be off screen after a press or
+// two with nothing left to see. From the whole circle, the ring at the region in view
+static ImVec2 buttonZoomPoint(const Manager::GwPlot* plot, ImVec2 mn, ImVec2 plotMax) {
+    const State& s = state();
+    const Layout L = makeLayout(mn, plotMax, s.showCoverage);
+    const ImVec2 mid((mn.x + plotMax.x) * 0.5f, (mn.y + plotMax.y) * 0.5f);
+    if (!L.valid) return mid;
+    const ImVec2 v(mid.x - L.c.x, mid.y - L.c.y);
+    if (v.x * v.x + v.y * v.y >= L.chordR * L.chordR) return mid;
+    double a = std::atan2(v.y, v.x);
+    if (std::fabs(v.x) < 1.0f && std::fabs(v.y) < 1.0f) {
+        const char* why;
+        const Utils::Region* r = regionInView(plot, why);
+        a = r ? angleOf(L, findChrom(r->chrom), ((int64_t)r->start + r->end) / 2) : -kPi / 2;
+    }
+    const ImVec2 p = polar(L, a, ringMiddle(L));
+    return p.x >= mn.x && p.x <= plotMax.x && p.y >= mn.y && p.y <= plotMax.y ? p : mid;
+}
+
+// Puts a region's part of the rings in the middle of the plot, across half its width when the
+// zoom goes that far
+static void zoomToRegion(const Utils::Region& region, ImVec2 mn, ImVec2 plotMax) {
+    State& s = state();
+    const int chrom = findChrom(region.chrom);
+    const Layout whole = makeLayout(mn, plotMax, s.showCoverage);
+    if (!whole.valid || chrom < 0 || whole.segCount[chrom] <= 0) return;
+    const double a0 = angleOf(whole, chrom, region.start), a1 = angleOf(whole, chrom, std::max(region.start + 1, region.end));
+    const double across = 2.0 * whole.R0 * std::sin(std::min(a1 - a0, kPi) * 0.5);  // unzoomed
+    const double want = 0.5 * std::min(plotMax.x - mn.x, plotMax.y - mn.y);
+    s.zoom = (float)std::clamp(want / std::max(across, 1e-9), 1.0, (double)kMaxZoom);
+    s.pan = ImVec2(0, 0);
+    if (s.zoom == 1.0f) return;
+    const Layout L = makeLayout(mn, plotMax, s.showCoverage);
+    const double a = (a0 + a1) * 0.5, r = ringMiddle(L);
+    s.pan = ImVec2((float)(-std::cos(a) * r), (float)(-std::sin(a) * r));
+}
+
+bool ringPoint(const std::string& chrom, int64_t pos, ImVec2& out) {
+    const int i = findChrom(chrom);
+    if (i < 0 || !lastLayout.valid || i >= (int)lastLayout.segCount.size() || lastLayout.segCount[i] <= 0) return false;
+    out = polar(lastLayout, angleOf(lastLayout, i, pos), ringMiddle(lastLayout));
+    return true;
+}
+
+// Zoom out, zoom in and zoom to the region in view, with the icons of the region boxes
+static void drawZoomButtons(Manager::GwPlot* plot) {
+    State& s = state();
+    const float side = ImGui::GetFrameHeight();
+    const float stroke = iconStrokeThickness(plot->monitorScale);
+    const char* why;
+    const bool viewable = regionInView(plot, why) != nullptr;
+    auto button = [&](const char* id, ZoomIcon icon, bool enabled, bool repeat, const char* tip, ImVec2& at) {
+        ImGui::BeginDisabled(!enabled);
+        ImGui::PushItemFlag(ImGuiItemFlags_ButtonRepeat, repeat);  // held down, keeps zooming
+        const bool pressed = ImGui::Button(id, ImVec2(side, side));
+        ImGui::PopItemFlag();
+        if (repeat && ImGui::IsItemActive()) plot->requestUiWake(ImGui::GetTime() + 0.02);
+        ImGui::EndDisabled();
+        const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+        at = ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
+        const bool lit = enabled && (ImGui::IsItemHovered() || ImGui::IsItemActive());
+        const auto& pal = Themes::UI::palette();
+        drawZoomIcon(ImGui::GetWindowDrawList(), a, b,
+                     Themes::UI::u32(lit ? pal.text : pal.textMuted, enabled ? 1.0f : ImGui::GetStyle().DisabledAlpha), stroke, icon);
+        if (!ImGui::IsItemActive() && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort | ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s", tip);
+        return pressed;
+    };
+    Themes::UI::pushIconButtonStyle();
+    if (button("##circos_zoom_out", ZoomIcon::Out, s.zoom > 1.0f, true, "Zoom out", s.zoomOutAt)) --s.zoomSteps;
+    ImGui::SameLine(0, 0);
+    if (button("##circos_zoom_in", ZoomIcon::In, s.zoom < kMaxZoom, true, "Zoom in", s.zoomInAt)) ++s.zoomSteps;
+    ImGui::SameLine(0, 0);
+    if (button("##circos_zoom_view", ZoomIcon::Target, viewable, false, why, s.zoomViewAt)) s.zoomToView = true;
+    Themes::UI::popIconButtonStyle();
+}
+
 // The plot: rings, marks, chords, labels, legend; hit tests and zoom / pan
 static void drawCanvas(Manager::GwPlot* plot) {
     State& s = state();
@@ -1313,30 +1496,16 @@ static void drawCanvas(Manager::GwPlot* plot) {
     }
     ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
 
-    // Zoom about the pointer with the wheel; drag to pan. What is under the pointer stays there:
-    // the same angle, and the same place across the rings, which thicken as the zoom grows
+    // Zoom about the pointer with the wheel, or with the toolbar's buttons; drag to pan
     const Legend legend = planLegend(mn, mx);
-    if (hoveredCanvas && io.MouseWheel != 0.0f) {
-        const ImVec2 plotMax(mx.x, mx.y - legend.band);
-        const Layout before = makeLayout(mn, plotMax, s.showCoverage);
-        s.zoom = std::clamp(s.zoom * std::pow(1.18f, io.MouseWheel), 1.0f, 20000.0f);
-        if (s.zoom == 1.0f) {
-            s.pan = ImVec2(0, 0);
-        } else {
-            const Layout after = makeLayout(mn, plotMax, s.showCoverage);  // same pan, same centre
-            const ImVec2 v(io.MousePos.x - before.c.x, io.MousePos.y - before.c.y);
-            const float r = std::sqrt(v.x * v.x + v.y * v.y);
-            if (r > 1e-3f) {
-                // Outside the ring: the same distance outside (names and ticks keep their size);
-                // in the rings: the same place across them; inside: in proportion to the space
-                float to;
-                if (r >= before.R) to = after.R + (r - before.R);
-                else if (r >= before.chordR) to = after.R - (before.R - r) * after.band / before.band;
-                else to = r * after.chordR / std::max(1.0f, before.chordR);
-                const ImVec2 c(io.MousePos.x - v.x / r * to, io.MousePos.y - v.y / r * to);
-                s.pan = ImVec2(s.pan.x + c.x - before.c.x, s.pan.y + c.y - before.c.y);
-            }
-        }
+    const ImVec2 plotMax(mx.x, mx.y - legend.band);
+    if (hoveredCanvas && io.MouseWheel != 0.0f) zoomAbout(io.MousePos, std::pow(1.18f, io.MouseWheel), mn, plotMax);
+    if (s.zoomSteps != 0) zoomAbout(buttonZoomPoint(plot, mn, plotMax), std::pow(1.5f, (float)s.zoomSteps), mn, plotMax);
+    s.zoomSteps = 0;
+    if (s.zoomToView) {
+        const char* why;
+        if (const Utils::Region* r = regionInView(plot, why)) zoomToRegion(*r, mn, plotMax);
+        s.zoomToView = false;
     }
     // Measured from where the button was pressed, not summed per frame, so the plot stays under
     // the pointer; also on the release frame, for a move that arrives with the release
@@ -1349,13 +1518,13 @@ static void drawCanvas(Manager::GwPlot* plot) {
     }
     if (dragged && active) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
 
-    Layout L = makeLayout(mn, ImVec2(mx.x, mx.y - legend.band), s.showCoverage);
+    Layout L = makeLayout(mn, plotMax, s.showCoverage);
     // The ring's unzoomed radius changed (the window resized, docked or undocked): scale the pan
     // with it, so a zoomed view keeps what is at the middle of the plot instead of flying off
     static float panR0 = 0;
     if (panR0 > 0 && L.R0 != panR0 && (s.pan.x != 0 || s.pan.y != 0)) {
         s.pan = ImVec2(s.pan.x * L.R0 / panR0, s.pan.y * L.R0 / panR0);
-        L = makeLayout(mn, ImVec2(mx.x, mx.y - legend.band), s.showCoverage);
+        L = makeLayout(mn, plotMax, s.showCoverage);
     }
     panR0 = L.R0;
     lastLayout = L;
@@ -1380,9 +1549,9 @@ static void drawCanvas(Manager::GwPlot* plot) {
         const double a0 = g.a0, a1 = segEnd(L, g);
         forVisible(vis, a0, a1, [&](double lo, double hi) {
             for (int l = 0; l < LaneCount; ++l)
-                if (L.lane[l]) ringSector(dl, L.c, L.laneIn[l], L.laneOut[l], lo, hi, Themes::UI::u32(pal.hover, 0.45f), arcSegments(lo, hi, L.laneOut[l]));
+                if (L.lane[l]) ringSector(dl, L.c, L.laneIn[l], L.laneOut[l], lo, hi, inkColor(pal.hover, 0.45f, 0.09f), arcSegments(lo, hi, L.laneOut[l]));
             if (s.showCoverage)
-                ringSector(dl, L.c, L.covIn, L.covOut, lo, hi, Themes::UI::u32(pal.hover, 0.3f), arcSegments(lo, hi, L.covOut));
+                ringSector(dl, L.c, L.covIn, L.covOut, lo, hi, inkColor(pal.hover, 0.3f, 0.06f), arcSegments(lo, hi, L.covOut));
         });
         auto bands = plot->ideogram.find(ch.name);
         if (bands == plot->ideogram.end()) {
@@ -1390,7 +1559,7 @@ static void drawCanvas(Manager::GwPlot* plot) {
             bands = plot->ideogram.find(alt);
         }
         forVisible(vis, a0, a1, [&](double lo, double hi) {
-            ringSector(dl, L.c, L.ideoIn, L.ideoOut, lo, hi, Themes::UI::u32(pal.card), arcSegments(lo, hi, L.R));
+            ringSector(dl, L.c, L.ideoIn, L.ideoOut, lo, hi, inkColor(pal.card, 1.0f, 0.13f), arcSegments(lo, hi, L.R));
         });
         if (bands != plot->ideogram.end()) {
             for (const auto& b : bands->second) {
@@ -1401,13 +1570,13 @@ static void drawCanvas(Manager::GwPlot* plot) {
                 const SkColor c = b.paint.getColor();
                 if (SkColorGetA(c) == 0) continue;
                 forVisible(vis, b0, b1, [&](double lo, double hi) {
-                    ringSector(dl, L.c, L.ideoIn, L.ideoOut, lo, hi, skColor(b.paint), arcSegments(lo, hi, L.R));
+                    ringSector(dl, L.c, L.ideoIn, L.ideoOut, lo, hi, bandColor(b.paint, 0.85f), arcSegments(lo, hi, L.R));
                 });
             }
         }
         // Thin outline of the segment
         forVisible(vis, a0, a1, [&](double lo, double hi) {
-            const ImU32 edge = Themes::UI::u32(pal.border);
+            const ImU32 edge = inkColor(pal.border, 1.0f, 0.6f);
             dl->PathArcTo(L.c, L.ideoOut, (float)lo, (float)hi, arcSegments(lo, hi, L.R));
             dl->PathStroke(edge, 0, 1.0f);
             dl->PathArcTo(L.c, L.ideoIn, (float)lo, (float)hi, arcSegments(lo, hi, L.ideoIn));
@@ -1460,7 +1629,7 @@ static void drawCanvas(Manager::GwPlot* plot) {
             else plot->requestUiWake(ImGui::GetTime() + 0.016);
         }
         const float scale = coverage.scaleShown;
-        const ImU32 col = skColor(theme.fcCoverage);
+        const ImU32 col = bandColor(theme.fcCoverage, 0.7f);
         const int64_t bs = std::max<int64_t>(1, coverage.binSize);
         // Zoomed in far enough that the coarse bins are wider than a few pixels: finer bins, about
         // 2 px wide, read in the background once the view has settled. Until a layer of them is
@@ -1588,8 +1757,12 @@ static void drawCanvas(Manager::GwPlot* plot) {
         }
     }
 
-    // Variants, while the guard is not waiting: marks binned to the pixel so a dense file draws
-    // one mark per pixel and kind, chords binned by their two ends
+    // Variants, while the guard is not waiting: blocks binned to the pixel so a dense file draws
+    // one block per pixel and kind, chords binned by their two ends. Blocks are drawn widest first,
+    // so a small variant inside a large one stays in sight
+    struct Block { double a0, a1; int kind; };
+    static std::vector<Block> blocks;
+    blocks.clear();
     const int tableVariant = currentTableVariant(plot);
     if (tableVariant >= 0) s.selected = tableVariant;
     static std::vector<uint8_t> occupied;
@@ -1602,6 +1775,7 @@ static void drawCanvas(Manager::GwPlot* plot) {
     const double chordBin = 2.0 / std::max(1.0f, L.chordR);
     int hoverBest = -1;
     float hoverDist = 6.0f;
+    double hoverWidth = 0;
     const ImVec2 mouse = io.MousePos;
     const bool probe = hoveredCanvas && !dragged;
     const double mouseA = std::atan2(mouse.y - L.c.y, mouse.x - L.c.x);
@@ -1612,12 +1786,12 @@ static void drawCanvas(Manager::GwPlot* plot) {
             if (!passes(vi)) continue;
             const Variant& v = s.variants[vi];
             if (!drawable(L, v)) { ++s.hiddenVariants; continue; }
-            if (drawnAsChord(L, v)) {
+            if (drawnAsChord(v)) {
                 const Chord c = chordOf(L, v);
                 if (!chordInView(c, mn, mx)) continue;
                 if (probe && mouseR <= L.chordR + 4.0f) {
                     const float d = distToChord(c, mouse);
-                    if (d < hoverDist) { hoverDist = d; hoverBest = vi; }
+                    if (d < hoverDist) { hoverDist = d; hoverBest = vi; hoverWidth = 0; }
                 }
                 const double a1 = angleOf(L, v.chrom, v.pos), a2 = angleOf(L, v.chrom2, v.end);
                 const uint64_t key = ((uint64_t)(int64_t)std::floor(a1 / chordBin + 1e6) << 34) ^
@@ -1625,17 +1799,20 @@ static void drawCanvas(Manager::GwPlot* plot) {
                 if (!chordBins.insert(key).second) { ++s.drawnVariants; continue; }
                 if (dl->VtxBuffer.Size > vtxLimit - reserve) { ++s.hiddenVariants; continue; }
                 dl->Flags = savedFlags;
-                dl->AddBezierQuadratic(c.p1, c.ctrl, c.p2, kindColor(theme, v.kind, 0.8f), 1.7f, 14);
+                drawChord(dl, c, kindColor(theme, v.kind, 0.85f), 1.7f);
                 dl->Flags &= ~ImDrawListFlags_AntiAliasedFill;
                 ++s.drawnVariants;
             } else {
                 double a0, a1;
                 markAngles(L, v, a0, a1);
                 const double am = (a0 + a1) * 0.5;
-                if (!angleVisible(vis, am)) continue;
                 const int l = laneOf(v.kind);
+                const double width = (a1 - a0) * L.laneOut[l];
+                bool onScreen = false;
+                forVisible(vis, a0, a1, [&](double, double) { onScreen = true; });
+                if (!onScreen) continue;
                 const ImVec2 p = polar(L, am, L.laneOut[l]);
-                if (p.x < mn.x - 4 || p.x > mx.x + 4 || p.y < mn.y - 4 || p.y > mx.y + 4) {
+                if (width < 3.0 && (p.x < mn.x - 4 || p.x > mx.x + 4 || p.y < mn.y - 4 || p.y > mx.y + 4)) {
                     const ImVec2 q = polar(L, am, L.laneIn[l]);
                     if (q.x < mn.x - 4 || q.x > mx.x + 4 || q.y < mn.y - 4 || q.y > mx.y + 4) continue;
                 }
@@ -1643,11 +1820,16 @@ static void drawCanvas(Manager::GwPlot* plot) {
                     double da = mouseA - am;
                     while (da > kPi) da -= kTau;
                     while (da < -kPi) da += kTau;
-                    const float d = std::max(0.0f, (float)(std::fabs(da) - (a1 - a0) * 0.5) * mouseR);
-                    if (d < hoverDist) { hoverDist = d; hoverBest = vi; }
+                    // Anywhere in a wide block counts as 3 pixels away, and the narrower of two wins,
+                    // so a small variant inside a large one can be pointed at
+                    const float d = std::max(width > 12.0 ? 3.0f : 0.0f, (float)(std::fabs(da) - (a1 - a0) * 0.5) * mouseR);
+                    if (d < hoverDist || (d == hoverDist && hoverBest >= 0 && width < hoverWidth)) {
+                        hoverDist = d;
+                        hoverBest = vi;
+                        hoverWidth = width;
+                    }
                 }
                 // One mark per 1.5 px of ring and kind; wide marks always drawn
-                const double width = (a1 - a0) * L.laneOut[l];
                 if (width < 3.0) {
                     double d = std::fmod(am - occA0, kTau);
                     if (d < 0) d += kTau;
@@ -1658,10 +1840,23 @@ static void drawCanvas(Manager::GwPlot* plot) {
                         occupied[bin] |= bit;
                     }
                 }
-                if (dl->VtxBuffer.Size > vtxLimit - reserve) { ++s.hiddenVariants; continue; }
-                markSector(dl, L.c, L.laneIn[l], L.laneOut[l], a0, a1, kindColor(theme, v.kind, 0.9f), arcSegments(a0, a1, L.laneOut[l]));
-                ++s.drawnVariants;
+                blocks.push_back({a0, a1, v.kind});
             }
+        }
+        std::stable_sort(blocks.begin(), blocks.end(), [](const Block& a, const Block& b) { return a.a1 - a.a0 > b.a1 - b.a0; });
+        for (const Block& b : blocks) {
+            if (dl->VtxBuffer.Size > vtxLimit - reserve) { ++s.hiddenVariants; continue; }
+            const int l = laneOf(b.kind);
+            forVisible(vis, b.a0, b.a1, [&](double lo, double hi) {
+                markSector(dl, L.c, L.laneIn[l], L.laneOut[l], lo, hi, kindColor(theme, b.kind, 0.9f), arcSegments(lo, hi, L.laneOut[l]));
+            });
+            // A hairline at each end, so that blocks of one kind that meet or overlap are told apart
+            if ((b.a1 - b.a0) * L.laneOut[l] >= 8.0) {
+                dl->Flags |= ImDrawListFlags_AntiAliasedLines;
+                for (double a : {b.a0, b.a1})
+                    if (angleVisible(vis, a)) dl->AddLine(polar(L, a, L.laneIn[l]), polar(L, a, L.laneOut[l]), pal.light ? IM_COL32_WHITE : IM_COL32_BLACK, 1.0f);
+            }
+            ++s.drawnVariants;
         }
         dl->Flags = savedFlags;
     }
@@ -1676,7 +1871,7 @@ static void drawCanvas(Manager::GwPlot* plot) {
         const bool tickLabels = L.R >= 150.0f;
         const float fsSmall = ImGui::GetFontSize() * 0.72f;
         ImFont* font = ImGui::GetFont();
-        const ImU32 tickCol = Themes::UI::u32(pal.textMuted, 0.8f);
+        const ImU32 tickCol = inkColor(pal.textMuted, 0.8f, 0.8f);
         const ImU32 nameCol = Themes::UI::u32(pal.text);
         int shownCount = 0;
         for (size_t i = 0; i < s.chroms.size(); ++i) shownCount += !std::isnan(L.a0[i]);
@@ -1764,9 +1959,9 @@ static void drawCanvas(Manager::GwPlot* plot) {
         const Variant& v = s.variants[vi];
         if (!drawable(L, v)) return;
         const ImU32 accent = Themes::UI::u32(pal.accent);
-        if (drawnAsChord(L, v)) {
+        if (drawnAsChord(v)) {
             const Chord c = chordOf(L, v);
-            dl->AddBezierQuadratic(c.p1, c.ctrl, c.p2, kindColor(theme, v.kind), hover ? 3.0f : 2.4f, 32);
+            drawChord(dl, c, kindColor(theme, v.kind), hover ? 3.0f : 2.4f);
             if (!hover) {
                 dl->AddCircle(c.p1, 4.0f, accent, 0, 1.6f);
                 dl->AddCircle(c.p2, 4.0f, accent, 0, 1.6f);
@@ -1776,11 +1971,19 @@ static void drawCanvas(Manager::GwPlot* plot) {
             markAngles(L, v, a0, a1);
             const int l = laneOf(v.kind);
             const double pad = 2.0 / std::max(1.0f, L.laneOut[l]);
-            markSector(dl, L.c, L.laneIn[l] - 1, L.laneOut[l] + 1, a0 - pad, a1 + pad, kindColor(theme, v.kind), arcSegments(a0, a1, L.laneOut[l]));
-            if (!hover) {
-                const ImVec2 p = polar(L, (a0 + a1) * 0.5, L.laneOut[l] + 6.0f);
-                dl->AddCircleFilled(p, 3.0f, accent);
-            }
+            const bool wide = (a1 - a0) * L.laneOut[l] > 12.0;
+            forVisible(vis, a0 - pad, a1 + pad, [&](double lo, double hi) {
+                const int n = arcSegments(lo, hi, L.laneOut[l]);
+                if (wide) {  // outlined, to leave the variants inside it in sight
+                    dl->PathArcTo(L.c, L.laneOut[l] + 1, (float)lo, (float)hi, n);
+                    dl->PathArcTo(L.c, L.laneIn[l] - 1, (float)hi, (float)lo, n);
+                    dl->PathStroke(hover ? Themes::UI::u32(pal.text) : accent, ImDrawFlags_Closed, 1.8f);
+                } else {
+                    markSector(dl, L.c, L.laneIn[l] - 1, L.laneOut[l] + 1, lo, hi, kindColor(theme, v.kind), n);
+                }
+                // The dot goes in the middle of the part on screen
+                if (!hover) dl->AddCircleFilled(polar(L, (lo + hi) * 0.5, L.laneOut[l] + 6.0f), 3.0f, accent);
+            });
         }
     };
     if (!s.guardPending) {
@@ -1954,7 +2157,9 @@ void drawImGuiCircos(Manager::GwPlot* plot, bool& redraw) {
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort | ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("Cluster size in kb");
-        nextFits(buttonW("Reset view"));
+        nextFits(ImGui::GetFrameHeight() * 3 + style.ItemSpacing.x + buttonW("Reset view"));
+        drawZoomButtons(plot);
+        ImGui::SameLine();
         if (ImGui::Button("Reset view")) {
             s.zoom = 1;
             s.pan = ImVec2(0, 0);
@@ -1979,7 +2184,7 @@ void drawImGuiCircos(Manager::GwPlot* plot, bool& redraw) {
         ImGui::AlignTextToFramePadding();
         ImGui::TextDisabled("%s", status.c_str());
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
-            ImGui::SetTooltip("%s\nWheel to zoom, drag to pan, click a variant to visit it", vt.path.c_str());
+            ImGui::SetTooltip("%s\nWheel or the magnifiers to zoom, drag to pan, click a variant to visit it", vt.path.c_str());
 
         // Docked, ask for a square plot below the toolbar (see dockSlot)
         s.dockWant = ImGui::GetCursorPosY() + ImGui::GetContentRegionAvail().x + style.WindowPadding.y;

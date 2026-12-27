@@ -514,6 +514,7 @@ The track_label_parser_rules setting, or --track-labels, sets the default for ev
 
     {"circos", "", "on/off/chroms/...", "Show the variant file as a Circos plot", C::Variants, NoFlags, R"(
 It docks under the Variants table and follows the table's filters.
+Zoom with the wheel or the magnifier buttons; the target button zooms to the region in the alignment view.
 > circos                       # open or close
 > circos chroms chr1,chr2      # kept for files opened later
 > circos chroms main           # or all, autosomes, variants, default

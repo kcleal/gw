@@ -1,6 +1,6 @@
 // imgui_circos.h
 // Circos plot of the current variant file, opened from the Variants table. Chromosomes are laid
-// round a circle; one-locus variants are marks on variant rings and two-locus structural variants
+// round a circle; variants at one place are blocks on variant rings, and SVs with two breakpoints
 // are chords between their breakpoints. Drawn with ImGui draw lists in a dockable window.
 #pragma once
 
@@ -54,7 +54,6 @@ namespace Circos {
         int ordinal{0};           // record number in the file, '--vcf-filter' applied
         uint8_t kind{Other};
         std::string id, vartype;
-        bool twoLoci() const { return chrom2 != chrom || kind == Del || kind == Dup || kind == Inv || kind == Bnd; }
     };
 
     struct Chrom {
@@ -92,6 +91,9 @@ namespace Circos {
         // View: zoom about the canvas centre, pan in screen pixels
         float zoom{1};
         ImVec2 pan{0, 0};
+        // Asked for by the toolbar, done when the plot is next laid out
+        int zoomSteps{0};        // presses of zoom in (+) or zoom out (-)
+        bool zoomToView{false};  // to the region shown in the alignment view
         bool showCoverage{false};
         int hovered{-1}, selected{-1};
 
@@ -116,6 +118,7 @@ namespace Circos {
         // Last frame, for hit tests and the UI tests
         ImVec2 canvasMin{0, 0}, canvasMax{0, 0};
         ImVec2 buttonMin{0, 0}, buttonMax{0, 0};  // Circos button in the Variants table
+        ImVec2 zoomOutAt{0, 0}, zoomInAt{0, 0}, zoomViewAt{0, 0};  // middles of the zoom buttons
         ImVec2 clusterFieldMin{0, 0}, clusterFieldMax{0, 0};  // cluster size field in the toolbar
         int drawnVariants{0}, hiddenVariants{0};  // hidden: chromosome not shown; filtered ones are neither
         float dockWant{0};          // height the docked window asks for: a square plot under the toolbar
@@ -138,6 +141,10 @@ namespace Circos {
     // Screen point to click to visit variant i, as laid out in the last frame; false when it is
     // not drawn (a hidden chromosome, off screen)
     bool variantPoint(int i, ImVec2& out);
+
+    // Screen point in the middle of the rings at a position, as laid out in the last frame; false
+    // when its chromosome is not drawn. The point may be off screen
+    bool ringPoint(const std::string& chrom, int64_t pos, ImVec2& out);
 
 }  // namespace Circos
 }  // namespace Menu
