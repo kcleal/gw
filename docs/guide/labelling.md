@@ -19,7 +19,8 @@ GW can also write a modified VCF with labels in the filter column.
 
 1. Open a variant file (VCF, BCF, BED or a GW label file) — drag it onto the window and choose
    **Variant file as tiled images**, or start GW with `-v variants.vcf`
-2. GW opens the first variant in the alignment view, with the Variants panel alongside
+2. GW opens the first variant in the alignment view, with the Variants panel alongside (docked on
+   the right when GW starts with `-v`)
 3. Step through the variants and label each one — see [Reviewing variants](#reviewing-variants)
 4. [Save the labels](#saving-and-loading-labels) with the file icon in the **Variant List** header
 

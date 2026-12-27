@@ -27,7 +27,8 @@ it by hand — delete it and GW creates a fresh one on restart.
 `dock_windows` (General) docks the Tools panel, the Variants table, the Circos plot and the
 read, coverage, track and sequence popups on the right of the window when `true`, or opens them all as
 floating windows when `false` (the default)
-([Docked popups]({{ site.baseurl }}/guide/interface.html#docked-popups)).
+([Docked popups]({{ site.baseurl }}/guide/interface.html#docked-popups)). When GW starts with `-v`,
+the Variants table and Circos plot are docked either way.
 
 `mouse_wheel` (Navigation) sets what the mouse wheel does. `zoom`, the default, zooms in and out.
 `scroll` scrolls the reads of the alignment pane under the pointer, three rows a notch, or the rows

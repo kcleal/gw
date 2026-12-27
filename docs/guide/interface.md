@@ -176,7 +176,8 @@ Press `D` in a floating popup's title bar to dock that kind, and `D` in a docked
 bar to undock it again: each popup becomes a window of its own that you can move. Set
 `dock_windows` in **Settings → General** (or the `[general]` section of `.gw.ini`) to `true` to
 start with Tools, the Variants table, the Circos plot and every popup docked, or `false` (the
-default) to start with them all floating.
+default) to start with them all floating. When GW starts with a variant file (`-v`), the Variants
+table and Circos plot are docked either way: press `D` in the title bar, or use `dock off`, to float them.
 
 ## Command bar
 

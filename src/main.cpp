@@ -445,6 +445,8 @@ int main(int argc, char *argv[]) try {
                 bool cacheStdin = (v == "-");
                 plotter.addVariantTrack(v, iopts.start_index, cacheStdin, false);
             }
+            // The Variants table, and the Circos plot under it, start docked whatever 'dock_windows' says
+            plotter.labelTableDocked = plotter.circosDocked = true;
             if (program.is_used("--resume")) plotter.resumeLabelling();
             // Variant files open on their first variant in the alignment view; Tab shows the tiles
             if (!plotter.showVariantFileInAlignmentView()) {

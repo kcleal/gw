@@ -786,7 +786,7 @@ const std::vector<Setting>& settings() {
         {"General", "dimensions", "Starting window size in pixels (width x height), used from the next start"},
         {"General", "font", "Font name, used from the next start"},
         {"General", "font_size", "Font size"},
-        {"General", "dock_windows", "Dock Tools, Variants and the info popups (read, coverage, track, sequence) on the right [true, false]"},
+        {"General", "dock_windows", "Dock Tools, Variants and the info popups (read, coverage, track, sequence) on the right [true, false]. With -v, Variants always starts docked"},
         {"General", "threads", "Number of threads for reading files, used from the next start"},
         {"General", "session_file", "Where the session is saved and restored from"},
         {"General", "ylim", "Number of rows of reads shown"},
