@@ -295,9 +295,9 @@ jobs:
             exit 1
           fi
 
-          # A copy of the .deb without the version in its name, for stable links:
+          # Publish the .deb without the version in its name, so this link always works:
           # https://github.com/kcleal/gw/releases/latest/download/gw_amd64.deb
-          for f in dist/*.deb; do cp "$f" dist/gw_amd64.deb; break; done
+          mv dist/gw_*_amd64.deb dist/gw_amd64.deb
           # Windows installer script (installs GW through MSYS2's pacman)
           cp deps/gw-windows-installer.vbs dist/
           ls -l dist

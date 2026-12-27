@@ -15,7 +15,7 @@ Pre-built GW v2 packages are on the [Releases page](https://github.com/kcleal/gw
 | Platform | File | Install |
 | -------- | ---- | ------- |
 | macOS, Apple silicon | `gw_macos_m1.dmg` | Drag GW into Applications, then see [Opening the macOS app](#opening-the-macos-app) |
-| Linux, Debian/Ubuntu x86-64 | `gw_*.deb` | `sudo apt install ./gw_*.deb` |
+| Linux, Debian/Ubuntu x86-64 | [`gw_amd64.deb`](https://github.com/kcleal/gw/releases/latest/download/gw_amd64.deb) | `sudo apt install ./gw_amd64.deb` |
 | Windows 10 or 11, x86-64 | `gw.exe` | Needs MSYS2 first: follow [Installing on Windows](#installing-on-windows) |
 
 GW v2 is also packaged for conda and Homebrew:
