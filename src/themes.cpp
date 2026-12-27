@@ -1682,6 +1682,15 @@ namespace Themes {
 
     const SkGlyphID glyphs[1] = {100};
 
+    // Letters keep their own widths and spacing, and are only sharpened from top to bottom. FreeType
+    // (Linux, browser) otherwise fits them to whole pixels both ways, which looks blocky on a screen
+    // at 100% scaling
+    static void smoothText(SkFont& font) {
+        font.setEdging(SkFont::Edging::kAntiAlias);
+        font.setHinting(SkFontHinting::kSlight);
+        font.setSubpixel(true);
+    }
+
     EXPORT Fonts::Fonts() {
         rect = SkRect::MakeEmpty();
         path = SkPath();
@@ -1806,6 +1815,7 @@ namespace Themes {
             }
             if (face) {
                 overlay = SkFont(face);
+                smoothText(overlay);
             } else {
                 std::cerr << "WASM: font loading failed, falling back to default typeface\n";
                 overlay = SkFont();
@@ -1854,6 +1864,7 @@ namespace Themes {
         }
 
         overlay = SkFont(face);
+        smoothText(overlay);
         SkScalar ts = size;
         overlay.setSize(ts);
         fontTypefaceSize = size;
@@ -1895,6 +1906,7 @@ namespace Themes {
         SkScalar ts = size;
         overlay.setSize(ts);
         overlay.setTypeface(face);
+        smoothText(overlay);
         fontTypefaceSize = size;
     }
 

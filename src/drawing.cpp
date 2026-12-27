@@ -607,10 +607,47 @@ namespace Drawing {
         canvas->drawPath(chevrons.snapshot(), paint);
     }
 
+    // Where whole pixels fall on a canvas, for filling reads with crisp rows and smooth points
+    struct PixelGrid {
+        bool on{false};  // false for PDF and SVG, which have no pixels, and for scaled canvases
+        float dx{0}, dy{0};
+        explicit PixelGrid(SkCanvas *canvas) {
+            const SkMatrix m = canvas->getTotalMatrix();
+            on = canvas->getSurface() != nullptr && m.isTranslate();
+            dx = m.getTranslateX();
+            dy = m.getTranslateY();
+        }
+        // The pixel edge an unsmoothed fill would use
+        float x(float v) const { return std::ceil(v + dx - 0.5f) - dx; }
+        float y(float v) const { return std::ceil(v + dy - 0.5f) - dy; }
+    };
+
+    // Fills the read shape in 'points': corners 0 and 2 to 4 are square, and 'tip' is the point.
+    // The square sides are put on whole pixels, so only the slopes are smoothed. Smoothing the
+    // shape where it lies would blur the top and bottom of every row
+    inline void fillPointedRead(SkCanvas *const canvas, SkPathBuilder &path, const SkPaint &faceColor,
+                                const PixelGrid &grid, const int tip) {
+        path.reset();
+        if (!grid.on) {
+            addClosedPolygon(path, points, 5);
+            canvas->drawPath(path.snapshot(), faceColor);
+            return;
+        }
+        SkPoint p[5];
+        for (int i = 0; i < 5; ++i) p[i] = SkPoint::Make(grid.x(points[i].fX), grid.y(points[i].fY));
+        const int base = tip == 1 ? 0 : 2;  // a corner on the pointed side
+        p[tip].fX = p[base].fX + (points[tip].fX - points[base].fX);
+        p[tip].fY = (p[0].fY + p[2].fY) * 0.5f;
+        addClosedPolygon(path, p, 5);
+        SkPaint smooth = faceColor;
+        smooth.setAntiAlias(true);
+        canvas->drawPath(path.snapshot(), smooth);
+    }
+
     inline void drawLeftPointedRectangle(SkCanvas *const canvas, const float polygonH, const float yScaledOffset, const float start,
                                          const float width, const float xOffset, const SkPaint &faceColor,
                                          SkPathBuilder &path, const float slop, bool edged, const SkPaint &edgeColor,
-                                         const SkPaint *highlight = nullptr) {
+                                         const PixelGrid &grid, const SkPaint *highlight = nullptr) {
         const float startX = start + xOffset;
         const float midY = yScaledOffset + (polygonH * 0.5);
         const float endY = yScaledOffset + polygonH;
@@ -621,9 +658,7 @@ namespace Drawing {
         points[2] = SkPoint::Make(startX, endY);
         points[3] = SkPoint::Make(endX, endY);
         points[4] = SkPoint::Make(endX, yScaledOffset);
-        path.reset();
-        addClosedPolygon(path, points, 5);
-        canvas->drawPath(path.snapshot(), faceColor);
+        fillPointedRead(canvas, path, faceColor, grid, 1);
         if (edged || highlight) {
             points[0].fY += 0.5;
             points[4].fY += 0.5;
@@ -639,7 +674,7 @@ namespace Drawing {
     inline void drawRightPointedRectangle(SkCanvas *const canvas, const float polygonH, const float yScaledOffset, float start,
                                           float width, const float xOffset, const SkPaint &faceColor,
                                           SkPathBuilder &path, const float slop, bool edged, const SkPaint &edgeColor,
-                                          const SkPaint *highlight = nullptr) {
+                                          const PixelGrid &grid, const SkPaint *highlight = nullptr) {
 
         const float startX = start + xOffset;
         const float endY = yScaledOffset + polygonH;
@@ -651,9 +686,7 @@ namespace Drawing {
         points[2] = SkPoint::Make(endX, endY);
         points[3] = SkPoint::Make(slopedEndX, midY);
         points[4] = SkPoint::Make(endX, yScaledOffset);
-        path.reset();
-        addClosedPolygon(path, points, 5);
-        canvas->drawPath(path.snapshot(), faceColor);
+        fillPointedRead(canvas, path, faceColor, grid, 3);
         if (edged || highlight) {
             points[0].fY += 0.5;
             points[4].fY += 0.5;
@@ -737,6 +770,13 @@ namespace Drawing {
     // Per thread: headless -v export draws several plots at once, one per thread
     thread_local std::array<sk_sp<SkTextBlob>, 16> lookup_table_bam_textblobs;
 
+    // Single base letters start on a whole pixel, so the same base looks the same everywhere
+    static SkFont letterFont(const Themes::Fonts &fonts) {
+        SkFont font = fonts.overlay;
+        font.setSubpixel(false);
+        return font;
+    }
+
     void initializeTextBlobs(const Themes::Fonts &fonts) {
         // Nibble to text
         std::array<const char*, 16> lookup_table_bam_text = {
@@ -765,7 +805,7 @@ namespace Drawing {
         }
         for (int i = 0; i < 16; i++) {
             lookup_table_bam_textblobs[i] = SkTextBlob::MakeFromString(
-                lookup_table_bam_text[i], fonts.overlay);
+                lookup_table_bam_text[i], letterFont(fonts));
         }
         builtFor = fonts.overlay;
         built = true;
@@ -981,16 +1021,16 @@ namespace Drawing {
     void drawBlock(const bool plotPointedPolygons, const bool pointLeft, const bool edged, const float s, const float width,
                    const float pointSlop, const float pH, const float yScaledOffset, const float xOffset,
                    SkCanvas *const canvas, SkPathBuilder &path, SkRect &rect, const SkPaint &faceColor, const SkPaint &edgeColor,
-                   const SkPaint *highlight = nullptr) {
+                   const PixelGrid &grid, const SkPaint *highlight = nullptr) {
 
         if (plotPointedPolygons) {
             if (pointLeft) {
                 drawLeftPointedRectangle(canvas, pH, yScaledOffset, s, width,
-                                         xOffset, faceColor, path, pointSlop, edged, edgeColor, highlight);
+                                         xOffset, faceColor, path, pointSlop, edged, edgeColor, grid, highlight);
 
             } else {
                 drawRightPointedRectangle(canvas, pH, yScaledOffset, s, width,
-                                          xOffset, faceColor, path, pointSlop, edged, edgeColor, highlight);
+                                          xOffset, faceColor, path, pointSlop, edged, edgeColor, grid, highlight);
 
             }
         } else {
@@ -1197,6 +1237,7 @@ namespace Drawing {
 
         SkRect rect;
         SkPathBuilder path;
+        const PixelGrid grid(canvas);
 
         // Reused between calls to save allocations; per thread, as plots may be drawn in parallel
         static thread_local std::vector<TextItemIns> text_ins;
@@ -1310,7 +1351,7 @@ namespace Drawing {
                         e = (double)a.blocks[idx - 1].end - regionBegin;
                         width = (e - s) * xScaling;
                         drawBlock(plotPointedPolygons, pointLeft, edged, (float) s * xScaling, (float) width,
-                                  pointSlop, pH, yScaledOffset, xOffset, canvas, path, rect, *faceColor, *edgeColor, highlight);
+                                  pointSlop, pH, yScaledOffset, xOffset, canvas, path, rect, *faceColor, *edgeColor, grid, highlight);
                         idx_begin = idx;
                     }
                 }
@@ -1319,7 +1360,7 @@ namespace Drawing {
                 e = (double)a.blocks[idx - 1].end - regionBegin;
                 width = (e - s) * xScaling;
                 drawBlock(plotPointedPolygons, pointLeft, edged, (float) s * xScaling, (float) width,
-                          pointSlop, pH, yScaledOffset, xOffset, canvas, path, rect, *faceColor, *edgeColor, highlight);
+                          pointSlop, pH, yScaledOffset, xOffset, canvas, path, rect, *faceColor, *edgeColor, grid, highlight);
                 idx_begin = idx;
 
                 idx = 1;
@@ -1360,7 +1401,7 @@ namespace Drawing {
                 e = (double)a.blocks[0].end - regionBegin;
                 width = (e - s) * xScaling;
                 drawBlock(plotPointedPolygons, pointLeft, edged, (float) s * xScaling, (float) width,
-                          pointSlop, pH, yScaledOffset, xOffset, canvas, path, rect, *faceColor, *edgeColor, highlight);
+                          pointSlop, pH, yScaledOffset, xOffset, canvas, path, rect, *faceColor, *edgeColor, grid, highlight);
             }
 
             // add soft-clip blocks
@@ -1378,7 +1419,7 @@ namespace Drawing {
                         if (pointLeft && plotPointedPolygons) {
                             drawLeftPointedRectangle(canvas, pH, yScaledOffset, s * xScaling, width * xScaling,
                                                      xOffset, (mapq == 0) ? theme.fcSoftClip0 : theme.fcSoftClip,
-                                                     path, pointSlop, false, *edgeColor);
+                                                     path, pointSlop, false, *edgeColor, grid);
                         } else {
                             drawRectangle(canvas, pH, yScaledOffset, (s * xScaling) + xOffset, width * xScaling,
                                           (mapq == 0) ? theme.fcSoftClip0 : theme.fcSoftClip, rect);
@@ -1406,7 +1447,7 @@ namespace Drawing {
                         if (!pointLeft && plotPointedPolygons) {
                             drawRightPointedRectangle(canvas, pH, yScaledOffset, s * xScaling, width * xScaling,
                                                       xOffset, (mapq == 0) ? theme.fcSoftClip0 : theme.fcSoftClip, path,
-                                                      pointSlop, false, *edgeColor);
+                                                      pointSlop, false, *edgeColor, grid);
                         } else {
                             drawRectangle(canvas, pH, yScaledOffset, (s * xScaling) + xOffset, width * xScaling,
                                           (mapq == 0) ? theme.fcSoftClip0 : theme.fcSoftClip, rect);
@@ -1786,7 +1827,7 @@ namespace Drawing {
                     }
                     sk_sp<SkTextBlob> &blob = letterBlobs[(unsigned char) base];
                     if (!blob) {
-                        blob = SkTextBlob::MakeFromText(&base, 1, fonts.overlay, SkTextEncoding::kUTF8);
+                        blob = SkTextBlob::MakeFromText(&base, 1, letterFont(fonts), SkTextEncoding::kUTF8);
                     }
                     canvas->drawTextBlob(blob, i + v, yp, *faceColor);
                     i += xScaling;
