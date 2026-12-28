@@ -1,0 +1,73 @@
+name: Retry unstarted jobs
+
+# GitHub is short of macOS machines at times. A job that is given none within 15 minutes is
+# cancelled, and the gw workflow fails though nothing is wrong with the build. This runs such a
+# job again until it gets one, along with any that wait for it, so a release then goes ahead.
+#
+# Only jobs GitHub notes as "not acquired by Runner" are run again: not builds that failed, nor
+# jobs cancelled by hand. GitHub reads this file from the default branch only.
+
+on:
+  workflow_run:
+    workflows: [gw]
+    types: [completed]
+
+permissions:
+  actions: write  # to run jobs again
+  checks: read    # to read why they were cancelled
+
+# One at a time for each run of gw
+concurrency:
+  group: retry-${{ github.event.workflow_run.id }}
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion != 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: run them again
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          MAX_ATTEMPTS: 8   # of the gw run in all, those started by hand included
+          POLL: 60          # seconds
+        run: |
+          while true; do
+            # A failed request is tried again at the next poll
+            run=$(gh api "repos/$REPO/actions/runs/$RUN_ID") || { sleep "$POLL"; continue; }
+            if [ "$(jq -r .status <<< "$run")" != completed ]; then
+              sleep "$POLL"
+              continue
+            fi
+            attempt=$(jq -r .run_attempt <<< "$run")
+
+            jobs=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?filter=latest&per_page=100")
+            unstarted=""
+            for id in $(jq -r '.jobs[] | select(.conclusion == "cancelled") | .id' <<< "$jobs"); do
+              notes=$(gh api "repos/$REPO/check-runs/$id/annotations")
+              if jq -e 'any(.[]; .message | contains("not acquired by Runner"))' <<< "$notes" > /dev/null; then
+                unstarted=$id
+                break
+              fi
+            done
+            if [ -z "$unstarted" ]; then
+              echo "Attempt $attempt: no job is without a machine, so there is nothing to run again"
+              exit 0
+            fi
+            if [ "$attempt" -ge "$MAX_ATTEMPTS" ]; then
+              echo "::error::Still no machine for job $unstarted after $attempt attempts"
+              exit 1
+            fi
+
+            echo "Attempt $attempt: job $unstarted was given no machine, running it again"
+            gh api -X POST "repos/$REPO/actions/jobs/$unstarted/rerun"
+
+            # Until the new attempt shows, the run still reads as completed
+            for _ in $(seq 20); do
+              sleep "$((POLL / 6))"
+              now=$(gh api "repos/$REPO/actions/runs/$RUN_ID" | jq -r .run_attempt) || continue
+              [ "$now" != "$attempt" ] && break
+            done
+          done
