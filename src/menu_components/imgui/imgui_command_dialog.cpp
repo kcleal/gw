@@ -93,13 +93,14 @@ static bool pointerOverOtherWindow() {
 }
 
 // Items that show while the pointer is near stay for this long after it leaves. lastNear is the
-// item's own record of when it was last near
+// item's own record of when it was last near. Not a variable called 'near': Windows' headers
+// define that word as nothing
 static const double hoverLingerSeconds = 0.6;
-static bool nearOrLingering(Manager::GwPlot* plot, bool near, double& lastNear) {
+static bool nearOrLingering(Manager::GwPlot* plot, bool isNear, double& lastNear) {
     const double now = ImGui::GetTime();
-    if (near) lastNear = now;
+    if (isNear) lastNear = now;
     if (now < lastNear || now - lastNear > hoverLingerSeconds) return false;
-    if (!near) plot->requestUiWake(lastNear + hoverLingerSeconds + 0.01);  // to take it away, with no more input
+    if (!isNear) plot->requestUiWake(lastNear + hoverLingerSeconds + 0.01);  // to take it away, with no more input
     return true;
 }
 
