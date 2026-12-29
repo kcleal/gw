@@ -103,6 +103,17 @@ static bool trimToPageView(const Manager::GwPlot* plot, float& top, float& heigh
     return true;
 }
 
+// The mark at the top right of a pane's reads, left of where the scroll bar goes, that marks the
+// scroll bar and the row limit box while they are hidden (see drawHintMark). An empty rect when
+// it is not drawn: with the hide_icons setting, or in a column too narrow for it
+static ImRect paneHintRect(const Manager::GwPlot* plot, float left, float right, float top) {
+    const float side = plot->fonts.overlayHeight * 2 / plot->monitorScale;
+    const ImVec2 size = hintMarkSize(side);
+    if (plot->opts.hide_icons || right - left < size.x * 4) return ImRect(right - 20.0f, top, right - 20.0f, top);
+    const ImVec2 at(IM_ROUND(right - 20.0f - size.x), IM_ROUND(top + 2.0f + (side - size.y) * 0.5f));
+    return ImRect(at, ImVec2(at.x + size.x, at.y + size.y));
+}
+
 // The page scroll bar: at the right of the plot in the single view, between the reference rows
 // and the slider, while the page is taller than the window. Drag the thumb, click above or below
 // it to page, or use the wheel over it (or shift + wheel anywhere).
@@ -158,8 +169,9 @@ void drawImGuiPageScrollbar(Manager::GwPlot* plot) {
 }
 
 // The tab at the foot of the page: a short rounded bar centred under the lowest track (or pane,
-// with no tracks), shown while the pointer is near the foot. Dragging it sizes that track and the
-// page with it: down runs the page on below the window (the page scroll bar appears), up gives
+// with no tracks), shown while the pointer is near the foot; until then a small arrow marks it,
+// unless the hide_icons setting is on. Dragging either sizes that track and the page with it:
+// down runs the page on below the window (the page scroll bar appears), up gives
 // the height back.
 void drawImGuiPageFootGrip(Manager::GwPlot* plot) {
     static bool dragging = false;
@@ -172,8 +184,10 @@ void drawImGuiPageFootGrip(Manager::GwPlot* plot) {
     const ImVec2 bar(std::min(56.0f, width), 6.0f);
     const ImVec2 at(std::floor((width - hit.x) * 0.5f), foot - hit.y);
     const bool nearby = io.MousePos.x >= 0 && io.MousePos.x <= width &&
-                        io.MousePos.y >= foot - 32.0f && io.MousePos.y <= foot + 4.0f && !pointerOverOtherWindow();
-    if (!nearby && !dragging) return;
+                        io.MousePos.y >= foot - 32.0f && io.MousePos.y <= foot + 4.0f;
+    static double lastNear = -1;
+    const bool mark = !dragging && (pointerOverOtherWindow() || !nearOrLingering(plot, nearby, lastNear));
+    if (mark && plot->opts.hide_icons) return;
     ImGui::SetNextWindowPos(at, ImGuiCond_Always);
     ImGui::SetNextWindowSize(hit, ImGuiCond_Always);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
@@ -189,8 +203,15 @@ void drawImGuiPageFootGrip(Manager::GwPlot* plot) {
     else if (active) plot->dragPageFoot(io.MousePos.y * ms);  // also while the page scrolls on under a still pointer
     dragging = active;
     if (hovered || active) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
-    // A rounded bar in the scroll bar colours, with a border so it reads over the data
     ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (mark) {
+        const float height = hintMarkSize(plot->fonts.overlayHeight * 2 / plot->monitorScale).y;
+        drawHintArrow(dl, plot->opts.theme, ImVec2(p0.x + hit.x * 0.5f, p0.y + hit.y * 0.5f), height, ImGuiDir_Down);
+        ImGui::End();
+        ImGui::PopStyleVar(2);
+        return;
+    }
+    // A rounded bar in the scroll bar colours, with a border so it reads over the data
     const ImVec2 b0(p0.x + std::floor((hit.x - bar.x) * 0.5f), p0.y + hit.y - bar.y - 3.0f);
     const ImVec2 b1(b0.x + bar.x, b0.y + bar.y);
     const ImU32 fill = ImGui::GetColorU32(active ? ImGuiCol_ScrollbarGrabActive
@@ -209,6 +230,7 @@ void drawImGuiAlignmentScrollbars(Manager::GwPlot* plot) {
     // layoutMs is the cost of the last re-stack; it decides whether the view
     // follows the drag or only updates on release (deep pileups).
     struct DragState { int value{0}; int maximum{0}; int rows{1}; bool active{false}; bool edited{false};
+                       double lastNear{-1};
                        float startMouse{0}; int startValue{0}; double layoutMs{-1}; size_t layoutReads{0}; };
     static std::unordered_map<size_t, DragState> drags;
     auto& io = ImGui::GetIO();
@@ -225,10 +247,13 @@ void drawImGuiAlignmentScrollbars(Manager::GwPlot* plot) {
         if (!trimToPageView(plot, top, height)) continue;
         bool nearby = io.MousePos.x >= right - 28.0f && io.MousePos.x <= right + 6.0f &&
                       io.MousePos.y >= top && io.MousePos.y <= top + height;
-        // Shown while the pointer is near, and always once the reads are scrolled, so a pane that
+        const float left = (remote ? meta->xOffset : cl->xOffset) / ms;
+        nearby = nearby || paneHintRect(plot, left, right, top).Contains(io.MousePos);
+        // Shown while the pointer is near and a little after, and always once the reads are scrolled, so a pane that
         // is not at the top says so (as track scroll bars stay while there are rows to scroll)
         const int offset = remote ? meta->value : cl->vScroll;
-        if ((!nearby || pointerOverOtherWindow()) && !drag.active && offset == 0) continue;
+        const bool shown = nearOrLingering(plot, nearby || drag.active, drag.lastNear) && !pointerOverOtherWindow();
+        if (!shown && !drag.active && offset == 0) continue;
         if (!drag.active) {
             // covArr stores depth deltas. Use the peak already calculated by
             // the coverage renderer instead of scanning large regions on hover.
@@ -366,12 +391,13 @@ void drawImGuiTrackScrollbars(Manager::GwPlot* plot) {
     }
 }
 
-// Small ylim box at the top of the read scrollbar. It only appears when the
-// pointer is near the scrollbar (or the box itself), so it works for touch too.
+// Small ylim box at the top of the read scrollbar. It only appears when the pointer is near the
+// scrollbar, the mark that stands for it, or the box itself.
 void drawImGuiYlimBox(Manager::GwPlot* plot) {
     if (plot->mode != Manager::Show::SINGLE || !plot->opts.alignments || plot->trackY <= 0) return;
     static int shownFor = -1;       // collection whose box is visible
     static double lastNear = -1.0;  // keep the box briefly after the pointer leaves
+    static double openedAt = 0;
     static bool editing = false;
     auto& io = ImGui::GetIO();
     const float ms = plot->monitorScale;
@@ -381,21 +407,23 @@ void drawImGuiYlimBox(Manager::GwPlot* plot) {
     const float boxH = plot->fonts.overlayHeight * 2 / ms;
     const float valueW = ImGui::CalcTextSize("00000").x + 8.0f;
     const float boxW = boxH * 2 + valueW;
-    auto boxPos = [&](size_t i, float& right, float& top, float& height) {
+    auto boxPos = [&](size_t i, float& right, float& top, float& height, ImRect& hint) {
         const auto* cl = remote ? nullptr : &plot->collections[i];
         const auto* meta = remote ? &plot->remoteScrollbars[i] : nullptr;
         right = (remote ? meta->xOffset + meta->regionPixels : cl->xOffset + cl->regionPixels) / ms;
         top = (remote ? meta->yOffset : cl->yOffset) / ms;
         height = std::max(1.0f, ((remote ? plot->trackY : cl->readH) - plot->gap) / ms);  // this pane's reads
         if (!trimToPageView(plot, top, height)) { top = -1e6f; height = 0; }  // scrolled out of view
-        return ImVec2(right - 20.0f - boxW, top + 2.0f);
+        hint = paneHintRect(plot, (remote ? meta->xOffset : cl->xOffset) / ms, right, top);
+        return ImVec2(right - 20.0f - boxW, top + 2.0f);  // over the mark, which it replaces
     };
+    ImRect hint;
     int nearIdx = -1;
     const bool blocked = pointerOverOtherWindow();
     if (blocked) editing = false;
     for (size_t i = 0; i < count && nearIdx < 0 && !blocked; ++i) {
         float right, top, height;
-        ImVec2 p0 = boxPos(i, right, top, height);
+        ImVec2 p0 = boxPos(i, right, top, height, hint);
         bool nearBar = io.MousePos.x >= right - 28.0f && io.MousePos.x <= right + 6.0f &&
                        io.MousePos.y >= top && io.MousePos.y <= top + height;
         bool nearBox = io.MousePos.x >= p0.x - 6.0f && io.MousePos.x <= right + 6.0f &&
@@ -404,13 +432,22 @@ void drawImGuiYlimBox(Manager::GwPlot* plot) {
     }
     const double now = ImGui::GetTime();
     if (nearIdx >= 0) {
+        if (shownFor != nearIdx) openedAt = now;
         shownFor = nearIdx;
         lastNear = now;
     }
-    if (shownFor >= (int)count || blocked || (nearIdx < 0 && !editing && now - lastNear > 0.6)) shownFor = -1;
+    if (shownFor >= (int)count || blocked || (!nearOrLingering(plot, nearIdx >= 0, lastNear) && !editing)) shownFor = -1;
+    for (size_t i = 0; i < count; ++i) {
+        float r, t, h;
+        boxPos(i, r, t, h, hint);
+        if (h <= 0 || hint.GetWidth() <= 0 || shownFor == (int)i) continue;
+        char id[48];
+        std::snprintf(id, sizeof(id), "##ylim_box_more_%d", (int)i);
+        drawHintMark(plot, id, hint, true);
+    }
     if (shownFor < 0) { editing = false; return; }
     float right, top, height;
-    ImVec2 pos = boxPos(shownFor, right, top, height);
+    ImVec2 pos = boxPos(shownFor, right, top, height, hint);
 
     auto toImCol = [](SkColor c, float alpha = 1.f) {
         return IM_COL32(SkColorGetR(c), SkColorGetG(c), SkColorGetB(c), (int)(255 * alpha));
@@ -463,7 +500,7 @@ void drawImGuiYlimBox(Manager::GwPlot* plot) {
     editing = ImGui::IsItemActive();
     ImGui::PopStyleColor(4);
     ImGui::SameLine();
-    if (stepButton("##ylim_plus", true)) newValue = value + step;
+    if (stepButton("##ylim_plus", true) && !tapOpenedButtons(hint, openedAt)) newValue = value + step;
     editing = editing || ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows);
     if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && !ImGui::IsAnyItemActive())
         ImGui::SetTooltip(tlen ? "Max template length (y axis)" : "Max read rows (ylim)");

@@ -30,6 +30,12 @@ floating windows when `false` (the default)
 ([Docked popups]({{ site.baseurl }}/guide/interface.html#docked-popups)). When GW starts with `-v`,
 the Variants table and Circos plot are docked either way.
 
+`hide_icons` (General) is `false` by default: a small faint arrow marks each place on the plot where
+buttons open when you point at it (beside the names of files and tracks, at the top right of the reads,
+and at the foot of the view, for the tab that makes it taller), and the variant step arrows stay on screen. Set it to
+`true` for a cleaner plot, where these show only while the pointer is near them, or for the arrows,
+moving.
+
 `mouse_wheel` (Navigation) sets what the mouse wheel does. `zoom`, the default, zooms in and out.
 `scroll` scrolls the reads of the alignment pane under the pointer, three rows a notch, or the rows
 of a track that scrolls; at the top or foot of the reads, or away from the panes, it scrolls the

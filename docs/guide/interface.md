@@ -50,9 +50,9 @@ files need more height than the window has, the part of the view between the ref
 ideogram scrolls; the menu, scale bar, reference and ideogram stay in place, and a scrollbar
 appears at the right edge of the plot. Drag it or click above or below its thumb, use the mouse
 wheel over it, or hold `SHIFT` and use the wheel or `PAGE_DOWN` / `PAGE_UP` anywhere. An image
-saved from the window shows the page as it is scrolled; headless output never scrolls. A tab
-appears in the middle of the foot of the view when the pointer is near the bottom of the lowest track
-(or alignment pane, with no tracks): drag it down to make that track taller and run the page on below
+saved from the window shows the page as it is scrolled; headless output never scrolls. A small
+downward arrow sits in the middle of the foot of the lowest track (or alignment pane, with no tracks)
+when that is in view. It becomes a tab when the pointer is near the foot: drag it down to make that track taller and run the page on below
 the window, or up to make it shorter again.
 
 Drag the line between two regions to make one column wider. Drag the line between two alignment

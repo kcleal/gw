@@ -35,7 +35,7 @@ BED features with an `itemRgb` colour are drawn in it.
 - **Click** a feature for a popup with its fields. VCF/BCF, GFF/GTF and bigBed records are shown
   as a table; a VCF record lists INFO fields and per-sample FORMAT values
 - **Drag** the line above the tracks to resize the track area
-- **Click** a track's name label to rename it. Point at the label for buttons to close (`x`) or hide
+- **Click** a track's name label to rename it. Point at the label, or the small `›` beside it, for buttons to close (`x`) or hide
   (eye) the track; show it again from **Hide** in the display options, or with `unhide`
 - Tick **Expand tracks** in the display options to draw overlapping features on separate rows
 
@@ -76,7 +76,7 @@ back.
 With **Expand tracks** on, overlapping features stack in rows. By default a track fits all of its
 rows into its height, so with many rows they get thin and lose their labels. Click **Fit** on the
 track's row in **Main menu → Tracks**, or the matching button beside the track's label on screen
-(shown with the close and hide buttons when the pointer is over the label), to switch it to **Scroll**: rows keep a readable height with
+(with the close and hide buttons), to switch it to **Scroll**: rows keep a readable height with
 labels, and when there are more than fit, the track gets a scroll bar on the right. Drag the bar,
 click above or below it to page, or use the mouse wheel over the track (ctrl + wheel still zooms).
 The same switch is the `track-scroll` command:

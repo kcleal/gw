@@ -883,8 +883,19 @@ static void testPageFootTab() {
     const float ms=std::max(1.0f,g.monitorScale);
     auto frame=[&]{ImGui::NewFrame();Menu::drawImGuiPageFootGrip(&g);ImGui::Render();};
     auto shown=[&]{ImGuiWindow* tab=ImGui::FindWindowByName("##page_foot_tab");return tab&&tab->Active;};
-    // Away from the foot: no tab
+    // Away from the foot: a small arrow by default (narrower than the tab), and nothing with hide_icons
+    auto drawnWidth=[&]{float lo=1e9f,hi=-1e9f;
+        for(auto& v:ImGui::FindWindowByName("##page_foot_tab")->DrawList->VtxBuffer){lo=std::min(lo,v.pos.x);hi=std::max(hi,v.pos.x);}
+        return hi-lo;};
     io.AddMousePosEvent(500,100);frame();frame();
+    assert(shown() && drawnWidth()>4 && drawnWidth()<24);
+    io.AddMousePosEvent(500,g.pageFootY()/ms-6);frame();frame();
+    assert(shown() && drawnWidth()>50);
+    io.AddMousePosEvent(500,100);for(int k=0;k<12;++k)frame();
+    assert(drawnWidth()>50);  // stays a little after the pointer leaves
+    for(int k=0;k<40;++k)frame();
+    assert(drawnWidth()<24);
+    g.opts.hide_icons=true;frame();
     assert(!shown());
     // Near the foot, anywhere across: the tab shows, centred, and stays up over itself
     const float foot=g.pageFootY()/ms;
@@ -909,6 +920,104 @@ static void testPageFootTab() {
     assert(g.pageGrow==0 && g.pageExtra==0);
     ImGui::DestroyContext();
     std::cout<<"Page foot tab: ok\n";
+}
+
+// Buttons that open near the pointer are marked by a small arrow while they are not shown, unless
+// hide_icons is on; and a short or partly scrolled track at the bottom keeps its buttons
+static void testIconHints() {
+    Themes::IniOptions options;options.threads=1;options.data_labels=true;
+    assert(!options.hide_icons);
+    std::vector<std::string> one{"test/test.bam"},trk{"test/a.bed","test/test.bed"};
+    std::string reg="chr1:21000-23000";std::vector<Utils::Region> regions{Utils::parseRegion(reg)};
+    Manager::GwPlot g("test/test.fa",one,options,regions,trk);
+    g.terminalOutput=false;g.resizeCanvas(1000,800);g.showUIOverlay=true;g.processed=false;g.drawScreen();
+    ImGui::CreateContext();
+    auto& io=ImGui::GetIO();
+    io.IniFilename=nullptr;io.DisplaySize={1000,800};io.DeltaTime=1.0f/60;
+    unsigned char* pixels;int w,h;io.Fonts->GetTexDataAsRGBA32(&pixels,&w,&h);
+    const float ms=std::max(1.0f,g.monitorScale);
+    auto frame=[&]{ImGui::NewFrame();bool redraw=false;
+        Menu::drawImGuiDataLabels(&g,g.gap,g.fonts.overlayHeight,redraw);
+        Menu::drawImGuiAlignmentScrollbars(&g);Menu::drawImGuiYlimBox(&g);ImGui::Render();};
+    auto win=[&](const std::string& name)->ImGuiWindow*{auto* x=ImGui::FindWindowByName(name.c_str());return x&&x->Active?x:nullptr;};
+    auto point=[&](ImVec2 p){io.AddMousePosEvent(p.x,p.y);for(int k=0;k<3;++k)frame();};
+    auto centre=[&](const char* name){assert(win(name));return win(name)->Rect().GetCenter();};
+    const ImVec2 away(500,300);
+    auto leave=[&]{point(away);for(int k=0;k<60;++k)frame();};
+    leave();
+    for(const char* n:{"##datalabel_more_bam0","##datalabel_more_trk0","##datalabel_more_trk1","##ylim_box_more_0"}) assert(win(n));
+    for(const char* n:{"##datalabel_close_bam0","##datalabel_close_trk0","##datalabel_close_trk1","##ylim_box","##alignment_scroll_0"}) assert(!win(n));
+    // The buttons take the arrow's place, and ignore the tap that opened them but not the next one
+    const ImVec2 mark=centre("##datalabel_more_trk0");
+    point(mark);
+    assert(win("##datalabel_close_trk0") && win("##datalabel_hide_trk0") && !win("##datalabel_close_trk1"));
+    assert(!win("##datalabel_more_trk0") && win("##datalabel_close_trk0")->Rect().Contains(mark));
+    auto tap=[&]{io.AddMouseButtonEvent(0,true);frame();io.AddMouseButtonEvent(0,false);frame();frame();};
+    tap();assert(g.tracks.size()==2 && !win("Close track?"));
+    for(int k=0;k<30;++k)frame();
+    tap();assert(win("Close track?"));
+    io.AddKeyEvent(ImGuiKey_Escape,true);frame();io.AddKeyEvent(ImGuiKey_Escape,false);frame();frame();
+    assert(!win("Close track?") && g.tracks.size()==2);
+    point(mark);
+    point(centre("##datalabel_hide_trk0"));assert(win("##datalabel_hide_trk0"));  // still open over the buttons
+    // They stay a little after the pointer leaves, unless it goes to another name
+    for(int k=0;k<3;++k)point(away);
+    assert(win("##datalabel_close_trk0") && !win("##datalabel_more_trk0"));
+    leave();assert(!win("##datalabel_close_trk0") && win("##datalabel_more_trk0"));
+    point(mark);point(centre("##datalabel_more_trk1"));
+    assert(win("##datalabel_close_trk1") && !win("##datalabel_close_trk0"));
+    leave();
+    // The one by the reads opens the row limit box and the scroll bar
+    const ImVec2 paneMark=centre("##ylim_box_more_0");
+    const int ylim=g.opts.ylim;
+    point(paneMark);
+    assert(win("##ylim_box") && win("##alignment_scroll_0") && !win("##ylim_box_more_0"));
+    assert(win("##ylim_box")->Rect().Contains(paneMark));
+    tap();assert(g.opts.ylim==ylim);
+    leave();assert(!win("##ylim_box") && !win("##alignment_scroll_0"));
+
+    // A bottom track too short for its name, or with only its top in view, keeps its buttons, in view
+    const float foot=g.pageViewBottom()/ms;
+    auto reachable=[&]{
+        leave();
+        assert(win("##datalabel_more_trk1") && win("##datalabel_more_trk1")->Rect().Max.y<=foot+1);
+        point(centre("##datalabel_more_trk1"));
+        assert(win("##datalabel_close_trk1") && !win("##datalabel_close_trk0"));
+        const ImRect c=win("##datalabel_close_trk1")->Rect();
+        assert(c.Max.y<=foot+1 && c.GetHeight()>=14);
+        point(centre("##datalabel_hide_trk1"));assert(win("##datalabel_hide_trk1"));
+    };
+    const float savedTabix=g.totalTabixY;
+    const auto h0=g.tracks[0].px_height,h1=g.tracks[1].px_height;
+    g.tracks[0].px_height=60*ms;g.tracks[1].px_height=20*ms;g.totalTabixY=80*ms;reachable();
+    g.tracks[1].px_height=100*ms;g.totalTabixY=75*ms;reachable();  // 15 of its 100 in view
+    g.opts.data_labels=false;reachable();g.opts.data_labels=true;
+    g.totalTabixY=60*ms;leave();assert(!win("##datalabel_more_trk1"));  // all below the view
+    g.tracks[0].px_height=h0;g.tracks[1].px_height=h1;g.totalTabixY=savedTabix;
+
+    // A pane whose name has scrolled off the top keeps them too, at the top of the view
+    {
+        std::vector<std::string> three{"test/test.bam","test/test.bam","test/test.bam"},none;
+        std::vector<Utils::Region> rs{Utils::parseRegion(reg)};
+        Manager::GwPlot p("test/test.fa",three,options,rs,none);
+        p.terminalOutput=false;p.resizeCanvas(1000,500);p.showUIOverlay=true;p.processed=false;p.drawScreen();
+        assert(p.pageExtra>100*ms);
+        p.setPageScroll(100*ms);p.drawScreen();
+        for(int k=0;k<3;++k){ImGui::NewFrame();bool redraw=false;
+            Menu::drawImGuiDataLabels(&p,p.gap,p.fonts.overlayHeight,redraw);ImGui::Render();}
+        ImGuiWindow* top=win("##datalabel_more_bam0");
+        assert(top && top->Pos.y>=p.pageViewTop()/ms-1 && top->Pos.y<p.pageViewTop()/ms+20);
+        assert(!win("##datalabel_bam0"));
+        frame();frame();
+    }
+
+    // hide_icons: nothing at rest, and the buttons right beside the name near the pointer
+    g.opts.hide_icons=true;leave();
+    for(const char* n:{"##datalabel_more_bam0","##datalabel_more_trk0","##ylim_box_more_0","##datalabel_close_trk0","##ylim_box"}) assert(!win(n));
+    point(centre("##datalabel_trk0"));
+    assert(win("##datalabel_close_trk0") && std::abs(win("##datalabel_close_trk0")->Pos.x-win("##datalabel_trk0")->Rect().Max.x-2)<=1);
+    ImGui::DestroyContext();
+    std::cout<<"Icon hints: ok\n";
 }
 
 // mouse_wheel = scroll: the wheel scrolls the reads of the pane under the pointer, then the page
@@ -1990,6 +2099,7 @@ int main() {
     testSortAllRegions();
     testPageScroll();
     testPageFootTab();
+    testIconHints();
     testWheelScroll();
     testPlotPick();
     testCoverageMaxLabel();
@@ -3526,7 +3636,7 @@ int main() {
         assert(std::abs((lo.x+hi.x)*.5f-mid.x)<0.01f && std::abs((lo.y+hi.y)*.5f-mid.y)<0.01f);
         assert(close->Pos.x==std::round(close->Pos.x) && close->Pos.y==std::round(close->Pos.y));
         // With labels hidden the close pill still appears, in the label's place
-        plot.opts.data_labels=false;
+        plot.opts.data_labels=false; plot.opts.hide_icons=true;
         io.AddMousePosEvent(-100,-100); frame();
         io.AddMousePosEvent(plot.gap+6, trackTop+plot.gap+4); frame(); frame();
         close=ImGui::FindWindowByName("##datalabel_close_trk0");

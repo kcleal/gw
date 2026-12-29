@@ -801,6 +801,7 @@ const std::vector<Setting>& settings() {
         {"General", "scale_bar", "Show scale bars [true, false]"},
         {"General", "centre_line", "Draw a line down the middle of each region; zoomed in, it frames the centre base [true, false]"},
         {"General", "data_labels", "Show the names of files and tracks [true, false]"},
+        {"General", "hide_icons", "Hide the buttons on the plot until the mouse is near, without the small arrows that mark where they are [true, false]"},
         {"General", "tabix_track_height", "Share of the window used by tracks"},
         {"General", "expand_tracks", "Show overlapping track features on separate rows [true, false]"},
         {"General", "track_label_parser_rules", "Fields used as labels, by track format, e.g. GTF:gene_name;GFF3:Name"},

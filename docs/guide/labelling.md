@@ -50,8 +50,8 @@ and three controls tie it to the variant list:
 | **Label chip** | The pill below the tracks, in its own strip above the ideogram, shows the variant's label, type, genotype and position. Click it to cycle the label |
 | **Number keys** | `1` sets the first label, `2` the second, and so on |
 
-The arrows are faint until the pointer is over them, and fade out after five seconds without
-pointer movement, so they stay out of screenshots. Move the pointer to bring them back.
+The arrows are faint until the pointer is over them. With the `hide_icons` setting on, they also fade
+out after five seconds without pointer movement; move the pointer to bring them back.
 
 Once you pan or zoom away from the variant, the chip shrinks to the label alone. Clicking it then
 returns to the variant instead of changing the label. The number keys always label the variant

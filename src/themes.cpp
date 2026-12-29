@@ -1024,6 +1024,11 @@ namespace Themes {
             sub["dock_windows"] = "false";
             update_ini = true;
         }
+        if (sub.has("hide_icons")) {
+            hide_icons = sub["hide_icons"] == "true";
+        } else {
+            sub["hide_icons"] = "false";
+        }
         if (sub.has("sv_arcs")) {
             sv_arcs = sub["sv_arcs"] == "true";
         } else {

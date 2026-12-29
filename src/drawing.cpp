@@ -3030,11 +3030,12 @@ namespace Drawing {
         sk_sp<SkTextBlob> blob = SkTextBlob::MakeFromString(trk.name.c_str(), fonts.overlay);
         const float text_width = fonts.measureTextWidth(trk.name);
         const float rr = 2.5f * monitorScale;
-        SkRect rect = SkRect::MakeXYWH(padX + monitorScale, trackTop + gap + monitorScale,
-                                       text_width + 16 * monitorScale, fonts.overlayHeight * 2);
+        const float height = trackNameHeight((float) trk.px_height, fonts.overlayHeight, monitorScale);
+        const float top = trackNameTop(trackTop, (float) trk.px_height, height, gap, monitorScale);
+        SkRect rect = SkRect::MakeXYWH(padX + monitorScale, top, text_width + 16 * monitorScale, height);
         canvas->drawRoundRect(rect, rr, rr, opts.theme.bgPaint);
         canvas->drawRoundRect(rect, rr, rr, opts.theme.lcLabel);
-        canvas->drawTextBlob(blob, padX + 8 * monitorScale, trackTop + gap + fonts.overlayHeight * 1.5f, opts.theme.tcDel);
+        canvas->drawTextBlob(blob, padX + 8 * monitorScale, top - monitorScale + (height + fonts.overlayHeight) * 0.5f, opts.theme.tcDel);
     }
 
     static SkColor mixColour(SkColor a, SkColor b, float t) {
@@ -3453,28 +3454,7 @@ namespace Drawing {
 
                 // Draw data labels
                 if (opts.data_labels && regionIdx == 0) {
-
-                    if (trk.name.empty()) {
-                        std::filesystem::path fsp(trk.path);
-    #if defined(_WIN32) || defined(_WIN64)
-                        std::wstring ws = fsp.filename().wstring();  // keep the path temporary's buffer alive
-                        trk.name = std::string(ws.begin(), ws.end());
-    #else
-                        trk.name = fsp.filename();
-    #endif
-                    }
-
-                    const char * name_s = trk.name.c_str();
-                    sk_sp<SkTextBlob> blob = SkTextBlob::MakeFromString(name_s, fonts.overlay);
-                    float text_width = fonts.measureTextWidth(trk.name);
-                    float rr = 2.5*monitorScale;
-                    rect.setXYWH(padX + monitorScale, trackTop + gap + monitorScale,
-                                text_width + 8 * monitorScale + 8 * monitorScale, fonts.overlayHeight * 2);
-                    canvas->drawRoundRect(rect, rr, rr, opts.theme.bgPaint);
-                    canvas->drawRoundRect(rect, rr, rr, opts.theme.lcLabel);
-                    canvas->drawTextBlob(blob, padX + 8 * monitorScale,
-                                        trackTop + gap + fonts.overlayHeight * 1.5, opts.theme.tcDel);
-
+                    drawTrackNameLabel(trk, opts, canvas, fonts, padX, trackTop, gap, monitorScale);
                 }
 
                 trackIdx += 1;

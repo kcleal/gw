@@ -13,7 +13,7 @@ description: Viewing alignment and variant data in GW
 
 Drag-and-drop a BAM/CRAM onto the window, or use **Main menu → Open file → Local file**. Each
 file gets its own panel, stacked vertically. Reorder, resize, hide or close panels in
-**Main menu → Tracks**, or point at a panel's name label for buttons to close (`x`) or hide (eye) it.
+**Main menu → Tracks**, or point at a panel's name, or the small `›` beside it, for buttons to close (`x`) or hide (eye) it.
 
 ![Alignment view of a deletion with linked reads]({{ site.baseurl }}/assets/images/v2/alignments.png)
 
@@ -26,7 +26,8 @@ can be opened on its own and GW picks the reference.
 - **Click** a read for its popup: SAM fields, tags and sequence. The title-bar buttons go to the
   mate, add the mate as a new region, find the read's other alignments, or copy it as SAM
 - **Click** the coverage for per-base counts
-- **Scroll** through deep pileups with the scrollbar at the right of the panel
+- **Scroll** through deep pileups with the scrollbar at the right of the panel. It opens from the
+  small `‹` at the top right of the reads, with a box to set the most rows drawn
 
 ## Changing what is drawn
 

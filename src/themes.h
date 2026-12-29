@@ -246,6 +246,7 @@ namespace Themes {
         bool no_show, log2_cov, tlen_yscale, expand_tracks, vcf_as_tracks, bed_as_tracks, sv_arcs, parse_mods,
             scale_bar, alignments, data_labels,
             dock_windows;  // Tools, Variants and info popups open docked on the right
+        bool hide_icons{false};  // plot buttons show only near the pointer; else small marks show where they are
         float scroll_speed, read_y_gap;
         bool wheel_scrolls{false};  // [navigation] mouse_wheel: "zoom" (default) or "scroll" the pane under the pointer
         double tab_track_height;

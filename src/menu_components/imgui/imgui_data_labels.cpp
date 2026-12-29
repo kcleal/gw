@@ -1,5 +1,5 @@
 // imgui_data_labels.cpp
-// Editable data-label overlays for BAMs and tracks
+// Editable data-label overlays for BAMs and tracks, and the buttons beside them
 // Extracted from menu.cpp with no functional changes.
 
 #include <cstring>
@@ -8,6 +8,7 @@
 #include "menu.h"
 #include "plot_manager.h"
 #include "imgui.h"
+#include "imgui_internal.h"
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
 #include "imfilebrowser.h"
@@ -72,12 +73,45 @@ static bool drawLabelButton(Manager::GwPlot* plot, const char* id, ImVec2 pos, f
     return clicked;
 }
 
-// True when the pointer is over a label or the pills to its right (two, or three for a
-// track that can fit or scroll its rows)
-static bool overLabelOrButtons(float sx, float sy, float sw, float sh, int pills = 2) {
-    if (pointerOverOtherWindow()) return false;
-    const ImVec2 m = ImGui::GetIO().MousePos;
-    return m.x >= sx && m.x <= sx + sw + pills * (2.0f + sh) && m.y >= sy && m.y <= sy + sh;
+// The small faint chevron that marks where buttons are while they are not shown, unless the
+// 'hide_icons' setting is on. The buttons take its place when they open, on the side it points to.
+static ImVec2 hintMarkSize(float side) { return ImVec2(IM_ROUND(side * 0.45f), IM_ROUND(side * 0.62f)); }
+
+static void drawHintArrow(ImDrawList* dl, const Themes::BaseTheme& theme, ImVec2 c, float markHeight, ImGuiDir dir) {
+    auto toImCol = [](SkColor c, float alpha) {
+        return IM_COL32(SkColorGetR(c), SkColorGetG(c), SkColorGetB(c), (int)(255 * alpha));
+    };
+    const float arm = std::max(3.0f, markHeight * 0.22f);
+    const bool down = dir == ImGuiDir_Down;
+    const float tip = arm * (dir == ImGuiDir_Left ? -0.5f : 0.5f);
+    auto at = [&](float along, float across) { return down ? ImVec2(c.x + across, c.y + along) : ImVec2(c.x + along, c.y + across); };
+    // On a patch of background, so over a read or feature it is not taken for a strand arrow
+    const float along = arm * 0.5f + 3.5f, across = arm + 3.5f;
+    dl->AddRectFilled(at(-along, -across), at(along, across), toImCol(theme.bgPaint.getColor(), 1.0f), 2.5f);
+    const ImVec2 line[3] = {at(-tip, -arm), at(tip, 0), at(-tip, arm)};
+    dl->AddPolyline(line, 3, toImCol(theme.tcDel.getColor(), 0.55f), 0, 1.5f);
+}
+
+static void drawHintMark(Manager::GwPlot* plot, const char* id, const ImRect& at, bool pointsLeft) {
+    ImGui::SetNextWindowPos(at.Min, ImGuiCond_Always);
+    ImGui::SetNextWindowSize(at.GetSize(), ImGuiCond_Always);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(1, 1));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::Begin(id, nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoBackground |
+                 ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
+                 ImGuiWindowFlags_NoSavedSettings);
+    ImGui::BringWindowToDisplayBack(ImGui::GetCurrentWindow());
+    ImGui::InvisibleButton("##mark", at.GetSize());
+    drawHintArrow(ImGui::GetWindowDrawList(), plot->opts.theme, at.GetCenter(), at.GetHeight(), pointsLeft ? ImGuiDir_Left : ImGuiDir_Right);
+    ImGui::End();
+    ImGui::PopStyleVar(3);
+}
+
+// Buttons that open under a finger ignore the tap that opened them: it was meant for the mark
+static bool tapOpenedButtons(const ImRect& mark, double openedAt) {
+    const auto& io = ImGui::GetIO();
+    return mark.GetWidth() > 0 && mark.Contains(io.MouseClickedPos[0]) && io.MouseClickedTime[0] < openedAt + 0.3;
 }
 
 // Close then hide pills, the first at pos; then, for a track drawn as rows (fitRows >= 0), a
@@ -111,7 +145,7 @@ void drawImGuiDataLabels(Manager::GwPlot* plot,
     if (plot->mode != Manager::Show::SINGLE) {
         return;
     }
-    // With labels hidden only the close pills are drawn, in the label's place
+    // With labels hidden only the buttons are drawn, in the label's place
     const bool labels = plot->opts.data_labels;
 
     float ms = plot->monitorScale;
@@ -157,6 +191,77 @@ void drawImGuiDataLabels(Manager::GwPlot* plot,
         return !plot->pageScrollEnabled() || (y >= plot->pageViewTop() - 1 && y + h <= plot->pageViewBottom() + 1);
     };
 
+    const bool hints = !plot->opts.hide_icons;
+    const float viewTop = plot->pageScrollEnabled() ? plot->pageViewTop() / ms : -FLT_MAX;
+    const float viewBottom = plot->pageViewBottom() / ms;
+
+    // Where a label's parts go, in ImGui units: the name, and right of it (or in its place,
+    // when names are not drawn) the mark, which the buttons replace as they open. The buttons are
+    // offered as long as some of the item is in view: they shrink a little in a track too short for
+    // them, and stay in view when the item runs on above or below it, rather than being left out
+    struct Place { bool shown{false}, name{false}; ImRect label, mark, buttons; float side{0}; };
+    auto placeLabel = [&](ImVec2 at, ImVec2 size, float top, float height, int nButtons) {
+        Place p;
+        const float bottom = std::min(top + height, viewBottom);
+        const float inView = bottom - std::max(top, viewTop);
+        if (inView < std::min(8.0f, height)) return p;  // scrolled away
+        p.shown = true;
+        p.label = ImRect(at, ImVec2(at.x + size.x, std::min(at.y + size.y, bottom)));
+        p.name = labels && at.y >= viewTop - 1.0f && p.label.GetHeight() >= 4.0f;  // not cut off at the top
+        p.side = std::clamp(inView, std::min(14.0f, size.y), size.y);
+        const float x = labels ? at.x + size.x + 2.0f : at.x;
+        const float y = std::max(std::min(at.y, viewBottom - p.side), viewTop);
+        const ImVec2 mark = hints ? hintMarkSize(p.side) : ImVec2(0, 0);
+        p.mark.Min = ImVec2(IM_ROUND(x), IM_ROUND(y + (p.side - mark.y) * 0.5f));
+        p.mark.Max = ImVec2(p.mark.Min.x + mark.x, p.mark.Min.y + mark.y);
+        p.buttons.Min = ImVec2(x, y);
+        p.buttons.Max = ImVec2(p.buttons.Min.x + (float)nButtons * (p.side + 2.0f), y + p.side);
+        if (!p.name) p.label = ImRect(p.mark.Min, p.mark.Min);
+        return p;
+    };
+
+    // Buttons open while the pointer is over the name or mark, and stay open while it is over
+    // them and a little after. One set at a time, as those of short tracks would overlap: a set
+    // the pointer has left closes at once if it reaches another's name or mark
+    static int openButtons = -1;  // a file's index, or 100000 + a track's
+    static double openedAt = 0, lastNear = -1;
+    static ImRect openArea;
+    bool openSeen = false;
+    const bool covered = pointerOverOtherWindow();
+    auto buttonsOpen = [&](int key, const Place& p) {
+        ImRect closed = p.label, all;
+        ImRect mark = p.mark;
+        if (hints) mark.Expand(3.0f);
+        closed.Add(mark);
+        all = closed;
+        all.Add(p.buttons);
+        all.Expand(1.0f);
+        const ImVec2 m = ImGui::GetIO().MousePos;
+        if (openButtons == key) {
+            openArea = all;
+            if (covered || !nearOrLingering(plot, all.Contains(m), lastNear)) openButtons = -1;
+        } else if (!covered && (openButtons < 0 || !openArea.Contains(m)) && (hints ? closed : all).Contains(m)) {
+            openButtons = key;
+            openArea = all;
+            openedAt = lastNear = ImGui::GetTime();
+        }
+        openSeen = openSeen || openButtons == key;
+        return openButtons == key;
+    };
+    // Draws a label's mark, or its buttons if they are open
+    auto drawMarkOrButtons = [&](const char* kind, int index, int key, const Place& p, int fitRows) {
+        if (buttonsOpen(key, p)) {
+            const LabelButtons hit = drawLabelButtons(plot, kind, index, p.buttons.Min, p.side, fitRows);
+            return tapOpenedButtons(p.mark, openedAt) ? LabelButtons{} : hit;
+        }
+        if (hints) {
+            char id[64];
+            std::snprintf(id, sizeof(id), "##datalabel_more_%s%d", kind, index);
+            drawHintMark(plot, id, p.mark, false);
+        }
+        return LabelButtons{};
+    };
+
     // ---------------------------------------------------------------------
     // BAM labels (only regionIdx == 0 collections)
     // ---------------------------------------------------------------------
@@ -197,24 +302,25 @@ void drawImGuiDataLabels(Manager::GwPlot* plot,
         float sy = ly / ms;
         float sw = lw / ms;
         float sh = lh / ms;
-        if (!inPageView(ly, lh)) {  // scrolled under the reference rows or the slider
+        // Fit (autoscale) or scroll the reads; not offered for the insert-size layout
+        const int fitRows = plot->opts.alignments && !plot->opts.tlen_yscale ? (plot->bamFit(cl.bamIdx) ? 0 : 1) : -1;
+        const Place place = placeLabel(ImVec2(sx, sy), ImVec2(sw, sh), sy,
+                                       plot->opts.alignments ? std::max(sh, cl.readH / ms) : sh, fitRows >= 0 ? 3 : 2);
+        if (!place.shown) {  // scrolled under the reference rows or the slider
+            if (editingIndex == labelIdx) editingIndex = -1;
             labelIdx++;
             continue;
         }
-
-        // Fit (autoscale) or scroll the reads; not offered for the insert-size layout
-        const int fitRows = plot->opts.alignments && !plot->opts.tlen_yscale ? (plot->bamFit(cl.bamIdx) ? 0 : 1) : -1;
-        const int pills = fitRows >= 0 ? 3 : 2;
-        auto bamButtons = [&](ImVec2 pos) {
-            const LabelButtons hit = drawLabelButtons(plot, "bam", cl.bamIdx, pos, sh, fitRows);
+        auto bamButtons = [&]() {
+            const LabelButtons hit = drawMarkOrButtons("bam", cl.bamIdx, cl.bamIdx, place, fitRows);
             if (hit.close) askClose(true, cl.bamIdx, plot->bamLabel(cl.bamIdx));
             if (hit.hide) pending = "hide bam" + std::to_string(cl.bamIdx);
             if (hit.fit) pending = "bam-fit " + std::to_string(cl.bamIdx) + (fitRows == 1 ? " fit" : " scroll");
         };
 
         char winLabel[64];
-        if (!labels) {
-            if (overLabelOrButtons(sx, sy, std::max(0.0f, sw - pills * (2.0f + sh)), sh, pills)) bamButtons(ImVec2(sx, sy));
+        if (!place.name) {
+            bamButtons();
             labelIdx++;
             continue;
         }
@@ -223,7 +329,7 @@ void drawImGuiDataLabels(Manager::GwPlot* plot,
 
         if (editingIndex == labelIdx) {
             // ── Editing mode ─────────────────────────────────────────
-            ImGui::SetNextWindowPos(ImVec2(sx, sy), ImGuiCond_Always);
+            ImGui::SetNextWindowPos(ImVec2(sx, std::min(sy, viewBottom - sh - 4)), ImGuiCond_Always);
             ImGui::SetNextWindowSize(
                 ImVec2(std::max(sw, 150.0f), sh + 4),
                 ImGuiCond_Always);
@@ -274,14 +380,14 @@ void drawImGuiDataLabels(Manager::GwPlot* plot,
         }
         else {
             // ── Invisible click area ─────────────────────────────────
-            ImGui::SetNextWindowPos(ImVec2(sx, sy), ImGuiCond_Always);
-            ImGui::SetNextWindowSize(ImVec2(sw, sh), ImGuiCond_Always);
+            ImGui::SetNextWindowPos(place.label.Min, ImGuiCond_Always);
+            ImGui::SetNextWindowSize(place.label.GetSize(), ImGuiCond_Always);
 
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
             ImGui::Begin(winLabel, nullptr, flags);
             ImGui::SetCursorPos(ImVec2(0, 0));
 
-            if (ImGui::InvisibleButton("##click", ImVec2(sw, sh))) {
+            if (ImGui::InvisibleButton("##click", place.label.GetSize())) {
                 editingIndex = labelIdx;
                 editJustOpened = true;
                 std::strncpy(editBuf,
@@ -295,7 +401,7 @@ void drawImGuiDataLabels(Manager::GwPlot* plot,
             ImGui::End();
             ImGui::PopStyleVar();
 
-            if (overLabelOrButtons(sx, sy, sw, sh, pills)) bamButtons(ImVec2(sx + sw + 2.0f, sy));
+            bamButtons();
         }
 
         labelIdx++;
@@ -388,7 +494,6 @@ void drawImGuiDataLabels(Manager::GwPlot* plot,
 
     int nbams = static_cast<int>(plot->bams.size());
     float trackY = plot->tracksTop();  // where drawTracks() starts the panel, on a page that scrolls too
-    float padY = gap;
 
     for (size_t ti = 0; ti < plot->tracks.size(); ++ti) {
         auto& trk = plot->tracks[ti];
@@ -399,19 +504,21 @@ void drawImGuiDataLabels(Manager::GwPlot* plot,
         float text_width = plot->fonts.measureTextWidth(trk.name);
 
         float lx = gap + ms;
-        float ly = trackY + padY + ms;
         float lw = text_width + 16 * ms;
-        float lh = overlayHeight * 2;
+        float lh = Drawing::trackNameHeight((float)trk.px_height, overlayHeight, ms);
+        float ly = Drawing::trackNameTop(trackY, (float)trk.px_height, lh, gap, ms);
+        // A bigWig track shows its scale there instead of its name: the buttons go right of that
+        if (trk.kind == HGW::BIGWIG) lw = std::max(lw, 25 + plot->fonts.measureTextWidth("0000.000000"));
 
         float sx = lx / ms;
         float sy = ly / ms;
         float sw = lw / ms;
         float sh = lh / ms;
-        const bool nameShown = inPageView(ly, lh);  // false: scrolled out of view
+        const Place place = placeLabel(ImVec2(sx, sy), ImVec2(sw, sh), trackY / ms, (float)trk.px_height / ms,
+                                       trk.drawsRows() ? 3 : 2);
 
-        const int pills = trk.drawsRows() ? 3 : 2;
-        auto trackButtons = [&](ImVec2 pos) {
-            const LabelButtons hit = drawLabelButtons(plot, "trk", (int)ti, pos, sh,
+        auto trackButtons = [&]() {
+            const LabelButtons hit = drawMarkOrButtons("trk", (int)ti, 100000 + (int)ti, place,
                                                       trk.drawsRows() ? (int)trk.scrollRows : -1);
             if (hit.close)
                 askClose(false, (int)ti, trk.name.empty() ? std::filesystem::path(trk.path).filename().string() : trk.name);
@@ -421,18 +528,19 @@ void drawImGuiDataLabels(Manager::GwPlot* plot,
 
         char winLabel[64];
         if (!labels) {
-            if (nameShown && overLabelOrButtons(sx, sy, std::max(0.0f, sw - pills * (2.0f + sh)), sh, pills)) trackButtons(ImVec2(sx, sy));
+            if (place.shown) trackButtons();
             trackY += trk.px_height;
             continue;
         }
         std::snprintf(winLabel, sizeof(winLabel),
                       "##datalabel_trk%zu", ti);
 
-        if (!nameShown) {
+        if (!place.name) {
             if (editingIndex == thisIdx) editingIndex = -1;  // its box has scrolled away
+            if (place.shown) trackButtons();
         } else if (editingIndex == thisIdx) {
             // ── Editing mode ─────────────────────────────────────────
-            ImGui::SetNextWindowPos(ImVec2(sx, sy), ImGuiCond_Always);
+            ImGui::SetNextWindowPos(ImVec2(sx, std::min(sy, viewBottom - sh - 4)), ImGuiCond_Always);
             ImGui::SetNextWindowSize(
                 ImVec2(std::max(sw, 150.0f), sh + 4),
                 ImGuiCond_Always);
@@ -481,14 +589,14 @@ void drawImGuiDataLabels(Manager::GwPlot* plot,
         }
         else {
             // ── Invisible click area ─────────────────────────────────
-            ImGui::SetNextWindowPos(ImVec2(sx, sy), ImGuiCond_Always);
-            ImGui::SetNextWindowSize(ImVec2(sw, sh), ImGuiCond_Always);
+            ImGui::SetNextWindowPos(place.label.Min, ImGuiCond_Always);
+            ImGui::SetNextWindowSize(place.label.GetSize(), ImGuiCond_Always);
 
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
             ImGui::Begin(winLabel, nullptr, flags);
             ImGui::SetCursorPos(ImVec2(0, 0));
 
-            if (ImGui::InvisibleButton("##click", ImVec2(sw, sh))) {
+            if (ImGui::InvisibleButton("##click", place.label.GetSize())) {
                 editingIndex = thisIdx;
                 editJustOpened = true;
                 std::strncpy(editBuf,
@@ -502,7 +610,7 @@ void drawImGuiDataLabels(Manager::GwPlot* plot,
             ImGui::End();
             ImGui::PopStyleVar();
 
-            if (overLabelOrButtons(sx, sy, sw, sh, pills)) trackButtons(ImVec2(sx + sw + 2.0f, sy));
+            trackButtons();
         }
 
         // "GT: sample" labels of a VCF/BCF track's genotype rows: same box as drawTrackGenotypes()
@@ -567,6 +675,7 @@ void drawImGuiDataLabels(Manager::GwPlot* plot,
 
         trackY += trk.px_height;
     }
+    if (!openSeen) openButtons = -1;  // its file or track has gone
 
     if (confirmItemClose(confirmBam ? "Close file?" : "Close track?", confirmBam ? "the file" : "the track",
                          confirmName, redraw)) {

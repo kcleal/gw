@@ -81,7 +81,7 @@ Option optionFromStr(std::string &name,
         {"vcf_as_tracks", Bool}, {"bed_as_tracks", Bool},
         {"sv_arcs", Bool}, {"mods", Bool},
         {"mods_unmodified", Bool},
-        {"data_labels", Bool}, {"dock_windows", Bool},
+        {"data_labels", Bool}, {"dock_windows", Bool}, {"hide_icons", Bool},
 
         {"scroll_right", KeyboardKey}, {"scroll_left", KeyboardKey},
         {"zoom_out", KeyboardKey}, {"zoom_in", KeyboardKey},
@@ -188,6 +188,7 @@ void applyBoolOption(Option &new_opt, Themes::IniOptions &opts) {
     else if (new_opt.name == "mods_unmodified") { opts.mods_unmodified = v; }
     else if (new_opt.name == "data_labels") { opts.data_labels = v; }
     else if (new_opt.name == "dock_windows") { opts.dock_windows = v; }
+    else if (new_opt.name == "hide_icons") { opts.hide_icons = v; }
     else {
         std::cerr << "Error: not implemented: " << new_opt.name << std::endl;
         return;

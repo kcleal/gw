@@ -174,6 +174,15 @@ namespace Drawing {
         float offset;     // how far they are scrolled
     };
 
+    // The box with a track's name: a gap below the top of the track, or higher and then shorter in
+    // a track too short for that, so the name is not cut off. The buttons beside it use this too.
+    inline float trackNameHeight(float pxHeight, float overlayHeight, float monitorScale) {
+        return std::clamp(pxHeight - 2 * monitorScale, overlayHeight, overlayHeight * 2);
+    }
+    inline float trackNameTop(float trackTop, float pxHeight, float boxHeight, float gap, float monitorScale) {
+        return trackTop + monitorScale + std::clamp(pxHeight - boxHeight - 2 * monitorScale, 0.0f, std::max(gap, 0.0f));
+    }
+
     inline float trackScrollRowStep(float overlayHeight, float gap, float monitorScale) {
         return 10 * monitorScale + overlayHeight + 2 * monitorScale + gap * 0.5f;
     }

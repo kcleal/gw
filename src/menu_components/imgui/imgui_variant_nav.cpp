@@ -19,7 +19,7 @@ namespace Menu {
 
 namespace {
 
-const double arrowIdleSeconds = 5.0;   // arrows are hidden after this long without pointer activity
+const double arrowIdleSeconds = 5.0;   // with hide_icons, arrows go after this long without pointer activity
 const double arrowFadeSeconds = 0.4;
 const double labelFlashSeconds = 1.5;  // the chip shows in full for this long after a label change
 
@@ -104,7 +104,7 @@ void drawImGuiVariantNav(Manager::GwPlot* plot, bool& redraw) {
     const float plotBottom = (plot->fb_height - plot->sliderSpace) / scale;
     if (plotRight < 200 || plotBottom - plotTop < 160) return;
 
-    // ---- Pointer activity keeps the arrows on screen ----
+    // ---- Pointer activity keeps the arrows on screen, when they fade (hide_icons) ----
     static double lastActive = -1e9;
     static ImVec2 lastMouse(-FLT_MAX, -FLT_MAX);
     static std::vector<RegionKey> lastView;
@@ -130,7 +130,8 @@ void drawImGuiVariantNav(Manager::GwPlot* plot, bool& redraw) {
     const bool hasPrevious = position > 0;
     const bool hasNext = tiled ? (vt.blockStart + perPage < total || !allRead) : (live + 1 < total || !allRead);
     const double idle = now - lastActive;
-    float visibility = idle < arrowIdleSeconds ? 1.0f
+    const bool fades = plot->opts.hide_icons;
+    float visibility = !fades || idle < arrowIdleSeconds ? 1.0f
                      : (float)std::max(0.0, 1.0 - (idle - arrowIdleSeconds) / arrowFadeSeconds);
     if (visibility > 0) {
         const ImVec2 size(26, 52);
@@ -149,7 +150,7 @@ void drawImGuiVariantNav(Manager::GwPlot* plot, bool& redraw) {
         }
         // Wake the loop to fade the arrows out; it otherwise sleeps until the next event
         const double fadeStart = lastActive + arrowIdleSeconds;
-        plot->requestUiWake(now < fadeStart ? fadeStart : now + 1.0 / 30.0);
+        if (fades) plot->requestUiWake(now < fadeStart ? fadeStart : now + 1.0 / 30.0);
     }
 
     // ---- Chip: which variant the alignment view came from, and its label ----

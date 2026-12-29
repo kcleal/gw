@@ -92,6 +92,17 @@ static bool pointerOverOtherWindow() {
     return true;
 }
 
+// Items that show while the pointer is near stay for this long after it leaves. lastNear is the
+// item's own record of when it was last near
+static const double hoverLingerSeconds = 0.6;
+static bool nearOrLingering(Manager::GwPlot* plot, bool near, double& lastNear) {
+    const double now = ImGui::GetTime();
+    if (near) lastNear = now;
+    if (now < lastNear || now - lastNear > hoverLingerSeconds) return false;
+    if (!near) plot->requestUiWake(lastNear + hoverLingerSeconds + 0.01);  // to take it away, with no more input
+    return true;
+}
+
 // Stroke a glyph line exactly between two points. ImDrawList::AddLine shifts by half
 // a pixel, which pushes small centred glyphs (x, +, -) off centre.
 // Eye outline centred on c; crossed out for something hidden
