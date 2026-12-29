@@ -162,8 +162,17 @@ jobs:
           sudo hdiutil detach /Volumes/gw || true
           export TMPDIR=$(mktemp -d)
 
-          PATH="$PATH:$brew_bin" create-dmg 'gw.app' || true
+          # hdiutil fails now and then on GitHub's machines (e.g. "Resource busy"), so try a few times.
+          # There is no certificate to sign the image with; without --no-code-sign that is an error
+          made=false
+          for attempt in 1 2 3 4 5; do
+            if PATH="$PATH:$brew_bin" create-dmg --overwrite --no-code-sign 'gw.app'; then made=true; break; fi
+            echo "create-dmg failed (attempt $attempt)"
+            sudo hdiutil detach -force /Volumes/gw || true
+            sleep 15
+          done
           ls
+          if [ "$made" != true ]; then echo "::error::create-dmg could not make the disk image"; exit 1; fi
           mv gw\ undefined.dmg gw_macos_${{ matrix.arch }}.dmg
           ls
           pwd
