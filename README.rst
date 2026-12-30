@@ -133,6 +133,9 @@ All options: ``gw --help``.
 People you share a link with need only a web browser: each gets a GW of their own, reading your files
 over your network. See `Sharing <https://kcleal.github.io/gw/guide/sharing.html>`_.
 
+AI agents can use GW too, from the command line or in a web browser. See
+`AI agents <https://kcleal.github.io/gw/guide/agents.html>`_.
+
 Every action in the menus also has a command. Press ``/`` to open the command bar; the list of
 commands narrows as you type. A few of them::
 

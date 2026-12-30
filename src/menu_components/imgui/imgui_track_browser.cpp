@@ -148,7 +148,11 @@ void addBrowserTrack(Manager::GwPlot* plot, const Online::Entry& e, bool& redraw
     Online::rememberIndexes(e);
     std::string path = e.url;
     const size_t before = plot->tracks.size();
-    if (!plot->addTrack(path, true, true, true)) throw std::runtime_error("GW could not open this file");
+    {
+        Notices::Held held;  // the caller shows what is thrown
+        if (!plot->addTrack(path, true, true, true)) throw std::runtime_error(held.text().empty() ? "GW could not open this file" : held.text());
+        held.show(plot->notices);
+    }
     // Labelled as the Tracks window lists it, rather than by file name
     if (plot->tracks.size() > before && plot->tracks.back().path == path) plot->tracks.back().name = e.name;
     // As a refresh, but the read filters stay

@@ -148,6 +148,8 @@ GW v2 adds a versioned remote [viewer protocol]({{ site.baseurl }}/api/protocol.
 HTTP/WebSocket) with a WASM build of the renderer — embed GW views in web apps and drive them
 remotely, no X11 or VNC needed. See [API & integrations]({{ site.baseurl }}/api/).
 
+For a script or an AI agent working in the web version itself, see [AI agents]({{ site.baseurl }}/guide/agents.html).
+
 ## Graphics troubleshooting
 
 Check OpenGL with `glxinfo | grep "direct rendering"` (install `mesa-utils` if missing). Expect

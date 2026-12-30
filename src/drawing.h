@@ -53,6 +53,7 @@ namespace Drawing {
         float gap;
         float bamGap{0};  // space below the line between alignment files, see GwPlot::bamGap
         float monitorScale;
+        float hintSpace{0};  // kept clear at the right of the reads, where the scroll bar and its mark are
         float trackY;
         float covY;
         float yScaling;
@@ -182,6 +183,12 @@ namespace Drawing {
     inline float trackNameTop(float trackTop, float pxHeight, float boxHeight, float gap, float monitorScale) {
         return trackTop + monitorScale + std::clamp(pxHeight - boxHeight - 2 * monitorScale, 0.0f, std::max(gap, 0.0f));
     }
+
+    // The number at the top or bottom of a signal track's scale, and where its text starts: clear of the
+    // track's name and the buttons beside that, where 'named' says it is drawn in this region
+    std::string signalScaleText(const HGW::GwTrack &trk, float value);
+    float signalScaleLeft(const HGW::GwTrack &trk, const Themes::Fonts &fonts, float padX, float right, float textWidth,
+                          bool named, float monitorScale);
 
     inline float trackScrollRowStep(float overlayHeight, float gap, float monitorScale) {
         return 10 * monitorScale + overlayHeight + 2 * monitorScale + gap * 0.5f;

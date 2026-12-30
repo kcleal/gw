@@ -20,6 +20,7 @@
 #endif
 
 #include "htslib/hts.h"
+#include "base_counts.h"
 #include "drawing.h"
 #include "help.h"
 #include "hts_funcs.h"
@@ -802,51 +803,15 @@ namespace Term {
     }
 
 	void printCoverage(int pos, Segs::ReadCollection &cl, std::ostream& out, std::string* summary) {
-        int mA = 0, mT = 0, mC = 0, mG = 0, mN = 0;
-        // The queue is start-sorted. Include every read starting at or before the
-        // clicked position, even when the click is beyond the last read's start.
-        auto end = std::upper_bound(cl.readQueue.begin(), cl.readQueue.end(), pos,
-            [](int position, const Segs::Align& a) { return position < (int)a.pos; });
-        for (auto it = cl.readQueue.begin(); it != end; ++it) {
-            const auto& align = *it;
-            if (!align.delegate || align.y == -2 || pos < (int)align.pos ||
-                pos >= (int)align.reference_end) continue;
-            const bam1_t* record = align.delegate;
-            const auto* cigar = bam_get_cigar(record);
-            const auto* sequence = bam_get_seq(record);
-            int referencePos = align.pos;
-            int queryPos = 0;
-            // Only the CIGAR operation containing this position needs a base
-            // lookup; neither a reference fetch nor a whole-read scan is needed.
-            for (uint32_t k = 0; k < record->core.n_cigar; ++k) {
-                const int op = bam_cigar_op(cigar[k]);
-                const int length = bam_cigar_oplen(cigar[k]);
-                const int consumes = bam_cigar_type(op);
-                if ((consumes & 2) && pos < referencePos + length) {
-                    if (consumes & 1) {
-                        const int index = queryPos + pos - referencePos;
-                        if (index >= 0 && index < record->core.l_qseq) {
-                            switch (bam_seqi(sequence, index)) {
-                                case 1: ++mA; break;
-                                case 2: ++mC; break;
-                                case 4: ++mG; break;
-                                case 8: ++mT; break;
-                                default: ++mN; break;
-                            }
-                        }
-                    }
-                    break;
-                }
-                if (consumes & 1) queryPos += length;
-                if (consumes & 2) referencePos += length;
-            }
-        }
-		int totCov = mA + mT + mC + mG + mN;
+        const Segs::BaseCounts counts = Segs::countBases(pos, cl, summary != nullptr);
+        const int mA = counts.reads[Segs::BaseCounts::A], mC = counts.reads[Segs::BaseCounts::C];
+        const int mG = counts.reads[Segs::BaseCounts::G], mT = counts.reads[Segs::BaseCounts::T];
+        const int totCov = counts.depth;
 
         // These are total base counts, independent of the drawing mismatch cache.
         if (summary != nullptr) {
             *summary = "Coverage\tPosition\t" + cl.region->chrom + ":" + intToStringCommas(pos)
-                     + "\tDepth\t" + std::to_string(totCov)
+                     + "\tDepth\t" + (counts.source == Segs::BaseCounts::Estimate ? "~" : "") + std::to_string(totCov)
                      + "\tA\t" + std::to_string(mA)
                      + "\tC\t" + std::to_string(mC)
                      + "\tG\t" + std::to_string(mG)
@@ -889,6 +854,7 @@ namespace Term {
             return;
         }
         out << termcolor::bold << "    Pos  " << termcolor::reset << s;
+        if (summary) out << '\n' << counts.toText();  // the rest of the popup
 		out << std::flush;
 	}
 

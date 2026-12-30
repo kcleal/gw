@@ -308,14 +308,23 @@ namespace Share {
 
     // The commands that open the shared files at GW's current view. "@/" stands for the viewer's own address
     static std::vector<std::string> viewCommands(const Manager::GwPlot& plot, const Server& s) {
-        std::vector<std::string> bams, tracks, variants, out;
+        std::vector<std::string> bams, tracks, scales, variants, out;
+        int nTracks = 0;
         if (!plot.opts.theme_str.empty()) out.push_back("theme " + plot.opts.theme_str);
         bool allBams = true;
         for (const auto& f : s.files) {
             if (!s.shared.count(f.path)) { allBams = allBams && f.kind != File::Bam; continue; }
             const std::string url = f.remote ? f.path : "@/f/" + std::to_string(s.ids.at(f.path)) + "/" + urlEncode(f.name);
             if (f.kind == File::Genome) out.push_back("load genome " + url);
-            else if (f.kind == File::Track) tracks.push_back("load track " + url);
+            else if (f.kind == File::Track) {
+                tracks.push_back("load track " + url);
+                for (const auto& t : plot.tracks) {
+                    if (t.path != f.path || !t.isSignal() || t.scale == HGW::GwTrack::Scale::Auto) continue;
+                    scales.push_back("track-scale " + std::to_string(nTracks) + " " + t.scaleText());
+                    break;
+                }
+                ++nTracks;
+            }
             else if (f.kind == File::Variants) variants.push_back("load tiled " + url);
             else {
                 for (int i = 0; i < (int)plot.bam_paths.size(); ++i) {
@@ -326,6 +335,7 @@ namespace Share {
         }
         out.insert(out.end(), bams.begin(), bams.end());
         out.insert(out.end(), tracks.begin(), tracks.end());
+        out.insert(out.end(), scales.begin(), scales.end());
         out.insert(out.end(), variants.begin(), variants.end());
         if (!variants.empty() && plot.labelTableDocked) out.push_back("dock on");
         for (const auto& c : plot.sessionCommands()) {
@@ -338,6 +348,12 @@ namespace Share {
             if (r.chrom.empty()) continue;
             out.push_back((first ? "goto " : "add ") + r.chrom + ":" + std::to_string(r.start) + "-" + std::to_string(r.end));
             first = false;
+        }
+        for (const auto& r : plot.regions) {
+            if (r.sortOption == Utils::SortType::NONE || bams.empty()) continue;
+            const std::string words = Utils::sortWords(r.sortOption);
+            out.push_back("sort" + (words.empty() ? "" : " " + words) + (r.sortOption & Utils::SortType::POS ? " " + std::to_string(r.sortPos) : ""));
+            break;
         }
         // Nothing in view: start on the first chromosome rather than an empty page
         if (first && variants.empty() && plot.fai && faidx_nseq(plot.fai) > 0) out.push_back(std::string("goto ") + faidx_iseq(plot.fai, 0));
@@ -420,7 +436,10 @@ namespace Share {
         s->http.Get(".*", [raw](const httplib::Request& req, httplib::Response& res) { handle(*raw, req, res); });
         const std::string host = network ? "0.0.0.0" : "127.0.0.1";
         const int first = port > 0 ? port : DEFAULT_PORT, last = port > 0 ? port : DEFAULT_PORT + 99;
-        for (int p = first; p <= last && !s->port; ++p) if (s->http.bind_to_port(host, p)) s->port = p;
+        for (int p = first; p <= last && !s->port; ++p) {
+            if (s->http.bind_to_port(host, p)) s->port = p;
+            else s->http.stop();  // after a port that is in use, httplib refuses every other until this
+        }
         if (!s->port) {
             error = port > 0 ? "port " + std::to_string(port) + " is in use or not allowed" : "no free port was found";
             return false;

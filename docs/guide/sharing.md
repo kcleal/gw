@@ -17,6 +17,8 @@ browser. There is nothing to install and no files to download first.
 Everyone gets a GW of their own. They start at the view you have open, then move around, sort, filter
 and change the theme without affecting you or each other.
 
+An [AI agent]({{ site.baseurl }}/guide/agents.html) with a web browser can use the same link.
+
 <details open markdown="block">
 <summary>On this page</summary>
 {: .text-delta }
@@ -44,6 +46,26 @@ share network    # share every open file with computers on your network
 share local      # share only with this computer
 share stop
 ```
+
+## A link to data on the web
+
+When the files you have open came from `https://` addresses, there is nothing to share from your
+computer. **Main menu → Copy web link**, or the `web-link` command, copies a link that opens the same
+view in the [online GW]({{ site.baseurl }}/app/). It keeps working after you close GW.
+
+The link has the genome, files, regions, theme, filters, sorting and track scales. A reference on your
+computer that GW recognises as hg38, hg19 or T2T (hs1) is replaced by the online copy, so a genome and a
+region are enough for a link.
+
+Some files are left out, and GW lists them:
+
+- files on your computer: share those as above
+- addresses with a password, a signed key or token, or a private Share link, which anyone with the link could use
+- addresses that do not start with `https://`, such as `http://`, `s3://` and `gs://`, which the online GW cannot open
+
+{: .note }
+The website a file is on must allow web pages to read it (CORS). GW cannot check this for you, so try the
+link before you send it.
 
 ## Without a window
 

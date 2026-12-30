@@ -188,6 +188,15 @@ namespace Manager {
         return true;
     }
 
+    // True for a key the user has given to something in Settings > Keymap
+    bool GwPlot::keyInKeymap(int key) const {
+        for (int used : {opts.scroll_right, opts.scroll_left, opts.scroll_down, opts.scroll_up, opts.next_region_view,
+                         opts.previous_region_view, opts.zoom_out, opts.zoom_in, opts.cycle_link_mode, opts.find_alignments}) {
+            if (key == used) return true;
+        }
+        return false;
+    }
+
     // keeps track of input commands. returning GLFW_KEY_UNKNOWN stops further processing of key codes
     int GwPlot::registerKey(GLFWwindow* wind, int key, int scancode, int action, int mods) {
         std::ostream& out = (terminalOutput) ? std::cout : outStr;
@@ -327,16 +336,20 @@ namespace Manager {
                 }
             } else if ((mods & GLFW_MOD_ALT) && (key == GLFW_KEY_LEFT || key == GLFW_KEY_RIGHT) && mode != SETTINGS) {
                 inputText = key == GLFW_KEY_LEFT ? "back" : "forward";  // as in a web browser
-                commandProcessed();
+                commandProcessed(false);
                 return GLFW_KEY_UNKNOWN;
             } else if (ctrlPress && (key == GLFW_KEY_F || key == GLFW_KEY_B) && mode == SINGLE && !regions.empty() && !tracks.empty()) {
                 inputText = key == GLFW_KEY_F ? "next-feature" : "prev-feature";
-                commandProcessed();
+                commandProcessed(false);
                 return GLFW_KEY_UNKNOWN;
             } else if (ctrlPress && (key == GLFW_KEY_LEFT || key == GLFW_KEY_RIGHT) && !variantTracks.empty() &&
                        (mode == TILED || (mode == SINGLE && liveVariantIndex >= 0))) {
                 // Ctrl / Cmd + arrow: next or previous variant (alignment view) or page of tiles
                 stepVariant(key == GLFW_KEY_RIGHT ? 1 : -1);
+                return GLFW_KEY_UNKNOWN;
+            } else if (key == GLFW_KEY_N && action == GLFW_PRESS && !ctrlPress && !(mods & (GLFW_MOD_ALT | GLFW_MOD_CONTROL | GLFW_MOD_SUPER)) &&
+                       !variantTracks.empty() && (mode == TILED || mode == SINGLE) && !keyInKeymap(key)) {
+                Menu::pressNextUnlabelled(this, redraw);
                 return GLFW_KEY_UNKNOWN;
             } else if ((key == GLFW_KEY_RIGHT || key == GLFW_KEY_LEFT || key == GLFW_KEY_UP || key == GLFW_KEY_DOWN) && shiftPress) {
 #ifndef __EMSCRIPTEN__
@@ -848,6 +861,9 @@ namespace Manager {
         if (mode != Show::SINGLE) {
             return false;
         }
+        if (Menu::variantOrderSet(this)) {  // the Variants table is filtered or sorted
+            return Menu::stepInVariantOrder(this, delta);
+        }
         int target = liveVariantIndex >= 0 ? liveVariantIndex + delta : vt.blockStart + std::max(0, mouseOverTileIndex);
         if (target < 0) {
             return false;
@@ -1116,7 +1132,25 @@ namespace Manager {
         return false;
     }
 
-    bool GwPlot::commandProcessed() {
+    void GwPlot::showCommandOutput(const std::string& captured, Notices::Held& held) {
+        const std::string errors = Notices::errorsIn(captured);
+        if (errors.empty() || showCommandStatus) {
+            appendCommandOutput(captured);  // the Output window opens, or shows the error as it is open
+            if (errors.empty()) held.show(notices);
+            else if (const std::string more = held.text(captured); !more.empty()) appendCommandOutput(more + "\n");
+            return;
+        }
+        appendCommandOutput(captured);  // kept there for later
+        showCommandStatus = false;
+        // What was noticed on the way says more than the command did
+        if (held.notices.empty()) {
+            const bool noReference = errors.find("o reference genome") != std::string::npos;
+            held.notices.push_back({errors, "", noReference ? "Open reference" : "", noReference ? "load" : ""});
+        }
+        held.show(notices);
+    }
+
+    bool GwPlot::commandProcessed(bool typed) {
         if (remoteCommand) {
             if (inputText.empty()) return false;
             commandHistory.push_back(inputText);
@@ -1155,6 +1189,7 @@ namespace Manager {
             glfwSetCursor(window, normalCursor);
         }
         if (showUIOverlay) {
+            Notices::Held held;
             std::ostringstream capture;
             Commands::run_command_map(this, inputText, capture);
             std::string captured = capture.str();
@@ -1165,7 +1200,12 @@ namespace Manager {
             std::ostream& termOut = terminalOutput ? std::cout : outStr;
             termOut << captured;
 
-            appendCommandOutput(captured);
+            if (typed) {  // the Output window has room for the details, which are in the terminal already
+                const std::string more = held.text(captured);
+                appendCommandOutput(captured + (more.empty() ? "" : more + "\n"));
+            } else {
+                showCommandOutput(captured, held);
+            }
         } else {
             std::ostream& out = (terminalOutput) ? std::cout : outStr;
             std::ostringstream capture;
@@ -1286,9 +1326,11 @@ namespace Manager {
             if (path.empty()) continue;
             if (!Utils::isRemote(path) && !Utils::is_file_exist(path)) {
                 outerr << "Warning: track file does not exists - " << path << std::endl;
+                notify("A track of this genome was not found: " + path, path);
                 continue;
             }
             if (std::any_of(tracks.begin(), tracks.end(), [&](const HGW::GwTrack &t) { return t.path == path; })) continue;
+            if (askForIndex(path, true, true)) continue;
             tracks.emplace_back();
             try {
                 tracks.back().track_label_parser_rules = opts.track_label_parser_rules;
@@ -1299,6 +1341,7 @@ namespace Manager {
             } catch (...) {
                 tracks.pop_back();
                 outerr << termcolor::red << "Error:" << termcolor::reset << " could not open track " << path << std::endl;
+                notify("Could not open track " + path, path);
             }
         }
         tracksLayoutDirty = true;
@@ -1315,6 +1358,7 @@ namespace Manager {
             if (resolved.empty()) {
                 outerr << termcolor::red << "Error:" << termcolor::reset
                        << " could not mount remote genome " << ini_path << std::endl;
+                notify("Could not mount remote genome " + ini_path, "", "Try again", "load genome \"" + genome_tag_or_path + "\"");
                 return;
             }
             ini_path = resolved;
@@ -1339,6 +1383,7 @@ namespace Manager {
                 outerr << termcolor::bold << "\n" << opts.genome_tag << termcolor::reset << " loaded from " << reference << std::endl;
             } else {
                 outerr << termcolor::red << "Error:" << termcolor::reset << " could not open " << genome_tag_or_path << " at " << ini_path << std::endl;
+                notify("Could not open " + genome_tag_or_path + " at " + ini_path, "", "Try again", "load genome \"" + genome_tag_or_path + "\"");
             }
             if (fai_test != nullptr) { fai_destroy(fai_test); }
         } else {
@@ -1351,7 +1396,10 @@ namespace Manager {
 #endif
             const std::string asGiven = genome_tag_or_path;
 #ifndef __EMSCRIPTEN__
-            if (!resolveTwoBitReference(genome_tag_or_path, opts.ini_path)) return;
+            if (!resolveTwoBitReference(genome_tag_or_path, opts.ini_path)) {
+                notify("Could not convert " + asGiven + " to FASTA", asGiven);
+                return;
+            }
 #endif
             faidx_t *fai_test = Online::loadFai(genome_tag_or_path);
             if (fai_test != nullptr) {
@@ -1372,6 +1420,9 @@ namespace Manager {
                 if (!assembly.empty()) loadIdeogramForAssembly(assembly);
             } else {
                 outerr << termcolor::red << "Error:" << termcolor::reset << " could not open " << genome_tag_or_path << std::endl;
+                const bool retry = Utils::isRemote(asGiven);
+                notify("Could not open " + genome_tag_or_path + ". A reference must be FASTA, compressed with bgzip or not at all", genome_tag_or_path,
+                       retry ? "Try again" : "Open reference", retry ? "load genome \"" + asGiven + "\"" : "load");
             }
             if (fai_test != nullptr) { fai_destroy(fai_test); }
         }
@@ -1414,6 +1465,7 @@ namespace Manager {
                 outerr << termcolor::bold << "\n" << opts.genome_tag << termcolor::reset << " loaded from " << reference << std::endl;
             } else {
                 outerr << termcolor::red << "Error:" << termcolor::reset << " could not open " << opts.myIni["genomes"][opts.genome_tag].c_str() << std::endl;
+                notify("Could not open the reference " + opts.myIni["genomes"][opts.genome_tag], "", "Open reference", "load");
             }
             if (fai_test != nullptr) { fai_destroy(fai_test); }
         }
@@ -1673,7 +1725,7 @@ namespace Manager {
                                     const int parse_mods_threshold = (opts.parse_mods) ? opts.mods_qual_threshold: 0;
                                     HGW::collectReadsAndCoverage(cl, bams[cl.bamIdx], headers[cl.bamIdx], indexes[cl.bamIdx],
                                         opts.threads, &region, (bool)opts.max_coverage, filters, pool, parse_mods_threshold, opts.soft_clip_threshold > 0);
-                                    sort_option = static_cast<Utils::SortType>(Segs::getSortCodes(cl.readQueue, opts.threads, pool, &region));
+                                    sort_option = static_cast<Utils::SortType>(Segs::getSortCodes(cl, headers[cl.bamIdx], opts, pool, &region));
                                     int maxY = Segs::findY(cl, cl.readQueue, opts.link_op, opts, false, sort_option);
                                     if (maxY > samMaxY) {
                                         samMaxY = maxY;
@@ -1849,6 +1901,7 @@ namespace Manager {
     bool GwPlot::addTrack(std::string &path, bool print_message=true, bool vcf_as_track=false, bool bed_as_track=true) {
         std::ostream& out = (terminalOutput) ? std::cout : outStr;
         bool good = false;
+        if (askForIndex(path, vcf_as_track, bed_as_track)) return true;
         if (Utils::endsWith(Online::typedName(path), ".bam") || Utils::endsWith(Online::typedName(path), ".cram")) {
             good = addBam(path);
             if (good && print_message)
@@ -1863,6 +1916,7 @@ namespace Manager {
                 std::string resolved = resolve_genome_path(path);
                 if (resolved.empty()) {
                     outStr << termcolor::red << "Error:" << termcolor::reset << " could not stream " << path << "\n";
+                    notify("Could not stream " + path, path, "Try again", "load \"" + path + "\"");
                     redraw = false;
                     return false;
                 }
@@ -1875,6 +1929,7 @@ namespace Manager {
                 addVariantTrack(path, opts.start_index, false, false);
             } catch (const std::exception& error) {
                 out << termcolor::red << "Error:" << termcolor::reset << " could not open " << path << " as tiles: " << error.what() << "\n";
+                notify(Index::needed(path) && Index::missing(path) ? Index::whyNone(path) : "Could not open " + path + " as images", path);
                 redraw = false;
                 return false;
             }
@@ -1902,6 +1957,7 @@ namespace Manager {
                 if (print_message) {
                     outStr << termcolor::red << "Error:" << termcolor::reset << " " << e.what() << "\n";
                 }
+                notify("Could not open the session " + path + ": " + e.what(), path);
                 return false;
             }
             good = true;
@@ -1913,6 +1969,7 @@ namespace Manager {
                 std::string resolved = resolve_genome_path(path);
                 if (resolved.empty()) {
                     outStr << termcolor::red << "Error:" << termcolor::reset << " could not stream " << path << "\n";
+                    notify("Could not stream " + path, path, "Try again", "load \"" + path + "\"");
                     redraw = false;
                     return false;
                 }
@@ -1940,6 +1997,9 @@ namespace Manager {
                 if (print_message) {
                     out << termcolor::red << "Error:" << termcolor::reset << " could not open track " << path << "\n";
                 }
+                const bool retry = Utils::isRemote(path);
+                notify(Index::needed(path) && Index::missing(path) ? Index::whyNone(path) : "Could not open track " + path, path,
+                       retry ? "Try again" : "", retry ? "load track \"" + path + "\"" : "");
             }
         }
         if (good) {
@@ -1947,6 +2007,13 @@ namespace Manager {
             redraw = true;
             imageCacheQueue.clear();
             imageCache.clear();
+            if (Utils::endsWith(path, ".bam") || Utils::endsWith(path, ".cram")) {
+                // addBam() has looked at its index
+            } else if (!Index::missing(path)) {
+                noteIndexState(path);
+            } else if (std::error_code ec; indexing.canAsk && std::filesystem::file_size(path, ec) > 10000000 && !ec) {
+                notify(path + " has no index, so all of it was read", path, "Build index", "build-index \"" + path + "\"");
+            }
             // Data opened before any reference brings in the reference it was made with
             if (reference.empty()) Menu::openReferenceForData(this, path);
         } else {
@@ -3274,7 +3341,7 @@ namespace Manager {
         // Keep the genomic origin integral: floats lose base precision past 2^24.
         int pos = cl.region->start + (int)(((double)xW - cl.xOffset) / cl.xScaling);
         // Coverage-area click (above the reads): open coverage popup
-        if (yW < cl.yOffset && cl.region->end - cl.region->start < 75000) {
+        if (yW < cl.yOffset && (cl.region->end - cl.region->start < 75000 || !cl.sampledCov.empty())) {
             std::ostringstream uiOut;
             // Capture a machine-readable record for the terminal (depth + per-base counts).
             Term::printCoverage(pos, cl, uiOut, &selectedFeature);
@@ -4408,8 +4475,11 @@ namespace Manager {
         if (remoteCommand) {
             remoteCommand(cmd);
         } else {
-            std::ostream& out = terminalOutput ? std::cout : outStr;
-            Commands::run_command_map(this, cmd, out);
+            Notices::Held held;
+            std::ostringstream captured;
+            Commands::run_command_map(this, cmd, captured);
+            (terminalOutput ? std::cout : outStr) << captured.str();
+            showCommandOutput(captured.str(), held);
         }
         redraw = true;
     }

@@ -47,6 +47,7 @@ and three controls tie it to the variant list:
 | Control | What it does |
 |---------|--------------|
 | **Step arrows** | The triangles at the left and right edges of the plot go to the previous and next variant. So does `Cmd`/`Ctrl` + `←`/`→` |
+| **Next unlabelled** | The button beside the label chip, or `N`, goes to the next variant you have not labelled |
 | **Label chip** | The pill below the tracks, in its own strip above the ideogram, shows the variant's label, type, genotype and position. Click it to cycle the label |
 | **Number keys** | `1` sets the first label, `2` the second, and so on |
 
@@ -64,6 +65,24 @@ the triangle on any other row to open that variant.
 
 `PASS` is drawn as the chip that stands out — bright on dark themes, dark on light themes — and
 every other label is subdued.
+
+### Working through the list
+
+The step arrows follow the Variant list as it is shown: filter it, and they visit only the variants that
+pass; sort it, and they go down the rows in that order. This is so with the panel closed too, and the
+arrows' tooltips say when a filter or a sort is on. Setting a filter or a sort never moves the view. If the
+variant in view is not in the list, the arrows go to its neighbours that are. In the tile view the arrows
+turn the pages, which stay in the order of the file.
+
+Above the list, a count such as "12 of 340 labelled" and a thin bar show how far you have come, for the
+variants listed. GW reads the file as you go, so the count reads "12 labelled so far" until all of it has
+been read.
+
+**Next unlabelled** (also `N`, or the `next-unlabelled` command) goes down the list from the variant in view
+to the next one without a label, then once more from the top, and says when all are done. In the
+tile view it turns to the page with that variant and marks its tile. A variant counts as labelled once you
+have set its label, even to the label it already had, or when the label file you loaded has a
+date for it.
 
 ### Many at a time: the tile view
 
@@ -343,7 +362,7 @@ Tab-separated columns:
 column, and their positions are one less than in the VCF. They still load, and are updated when
 saved again. Earlier versions of GW do not match the positions in the new files.
 
-`labelled_date` is only filled when a label was set by hand — blank means the variant was visited
+`labelled_date` is only filled when a label was set by hand, if only to confirm the one it had — blank means the variant was visited
 but kept the label parsed from the file. `--out-labels` auto-saves every minute. If you close GW with
 labels that have no file to go to, it asks where to save them.
 

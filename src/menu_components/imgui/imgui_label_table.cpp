@@ -1165,12 +1165,14 @@ enum VariantSort { SortFile = 0, SortPosition, SortType, SortLabel, SortComment 
 // The rows that match the text filter, in the chosen order. Kept between frames: a file may hold
 // millions of variants, so it is only worked out again when something it depends on changes
 struct VariantRows {
-    std::string track, filter;
+    unsigned long serial = 0;   // the track (GwVariantTrack::serial)
+    std::string filter;
     size_t read = 0;            // labels looked at so far
     unsigned long edits = 0;
     int sort = SortFile;
     bool descending = false;
     std::vector<int> rows;
+    unsigned long version = 0;  // changes with the rows
 };
 
 // A label given to many variants at once, and how to take it back
@@ -1179,6 +1181,211 @@ struct BulkLabel {
     struct Before { int row, i; bool clicked; std::string savedDate; };
     std::vector<Before> before;
 };
+
+// What the table was asked to show of each variant file. Not part of its window, as stepping through
+// the variants follows it with the window closed too
+static std::unordered_map<std::string, int> sampleByTrack;
+static std::unordered_map<std::string, std::string> filterCommittedByTrack; // committed on Apply
+static std::unordered_map<std::string, std::string> exprFilterByTrack;
+static std::unordered_map<std::string, ExprFilterState> exprStateByTrack;
+static std::unordered_map<std::string, std::pair<int, bool>> sortByTrack;  // VariantSort, descending
+static std::string exprParsedText;   // the expression exprParsed was read from
+static ParsedExpr exprParsed;
+
+// The variants the table lists, in its order
+struct VariantOrder {
+    const std::vector<int>* rows = nullptr;  // indices into the track's labels
+    bool filtered = false;
+    int sort = SortFile;
+    bool descending = false;
+    bool complete = false;    // the whole file is read and every variant checked against the filters
+    int decided = 0;          // the first variant still to be read or checked
+    size_t undecided = 0;     // variants read, but still to be checked against Expr
+    size_t beforeExpr = 0;    // rows that match the text filter
+    size_t read = 0;          // variants read from the file
+};
+
+// True for a label set by hand, in this session or an earlier one
+static bool labelledByHand(const Utils::Label& l) { return l.clicked || !l.savedDate.empty(); }
+
+static bool moreVariants(const HGW::GwVariantTrack& vt) {
+    return vt.type == HGW::TrackType::VCF ? !vt.vcf.done
+         : vt.type == HGW::TrackType::GW_TRACK ? !vt.variantTrack.done
+         : vt.multiLabels.size() < vt.image_glob.size();  // the labels of images are made as they are needed
+}
+
+static void readVariants(HGW::GwVariantTrack& vt, double milliseconds) {
+    const auto t0 = std::chrono::steady_clock::now();
+    while (moreVariants(vt) &&
+           std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() < milliseconds) {
+        const int n = (int)vt.multiLabels.size();
+        if (vt.type == HGW::TrackType::IMAGES) vt.appendImageLabels(n, 256);
+        else vt.iterateToIndex(n + 256);
+    }
+}
+
+// The order of the table's rows
+static bool variantBefore(const std::vector<Utils::Label>& labels, int x, int y, int sort, bool descending) {
+    if (sort == SortFile) return x < y;
+    static const std::string none;
+    const Utils::Label &p = labels[x], &q = labels[y];
+    int c = 0;
+    if (sort == SortPosition) {
+        c = compareChroms(p.chrom, q.chrom);
+        if (c == 0) c = p.pos < q.pos ? -1 : p.pos > q.pos;
+    } else if (sort == SortType) {
+        c = p.vartype.compare(q.vartype);
+    } else if (sort == SortLabel) {
+        c = (p.labels.empty() ? none : p.labels[p.i]).compare(q.labels.empty() ? none : q.labels[q.i]);
+    } else {
+        c = p.comment.compare(q.comment);
+    }
+    if (c == 0) return x < y;  // else the order of the file
+    return descending ? c > 0 : c < 0;
+}
+
+// Brings the table's rows up to date with its filters, its sort, the labels and what is read of the
+// file. Called by whatever needs them, but the work is done once a frame
+static const VariantOrder& updateVariantOrder(Manager::GwPlot* plot, HGW::GwVariantTrack& vt) {
+    static VariantOrder order;
+    static VariantRows cached;
+    static std::vector<int> exprKept;
+    // What exprKept was made from, once every row was checked; it holds until one of these changes
+    static unsigned long keptVersion = 0;
+    static std::string keptExpr;
+    static int keptSample = 0;
+
+    const std::string& trackKey = vt.path;
+    auto& labels = vt.multiLabels;
+    std::string trimmedFilter = filterCommittedByTrack[trackKey];
+    Utils::trim(trimmedFilter);
+    const bool inUi = ImGui::GetCurrentContext() != nullptr;
+    const std::string exprFilter = inUi && vt.type == HGW::TrackType::VCF ? exprFilterByTrack[trackKey] : std::string();
+    const bool exprRows = !exprFilter.empty();
+    const int sample = sampleByTrack[trackKey];
+    const int sortColumn = sortByTrack[trackKey].first;
+    const bool sortDescending = sortByTrack[trackKey].second;
+
+    static int doneFrame = -1;
+    static std::string doneExpr;
+    static int doneSample = 0;
+    const int frame = inUi ? ImGui::GetFrameCount() : -1;
+    if (frame >= 0 && frame == doneFrame && cached.serial == vt.serial && cached.filter == trimmedFilter &&
+        cached.sort == sortColumn && cached.descending == sortDescending && cached.edits == Utils::labelEdits &&
+        cached.read == labels.size() && doneExpr == exprFilter && doneSample == sample) return order;
+
+    // A filter covers the whole file: the rest of it is read, a time slice per frame, and
+    // the matches are listed as they are found
+    const bool filterActive = !trimmedFilter.empty() || exprRows;
+    if (filterActive && moreVariants(vt)) {
+        readVariants(vt, 8.0);
+        if (inUi) plot->requestUiWake(ImGui::GetTime());
+    }
+    if (!filterActive) publishTableFilter(trackKey, false, true, {});
+
+    {
+        const bool byLabel = !trimmedFilter.empty() || sortColumn == SortLabel || sortColumn == SortComment;
+        if (cached.serial != vt.serial || cached.filter != trimmedFilter || cached.read > labels.size() ||
+            cached.sort != sortColumn || cached.descending != sortDescending ||
+            (byLabel && cached.edits != Utils::labelEdits)) {
+            cached = {vt.serial, trimmedFilter, 0, 0, sortColumn, sortDescending, {}, cached.version + 1};
+        }
+        cached.edits = Utils::labelEdits;
+        Utils::Region filterRegion;
+        const bool useRegionFilter = parsedRegionQuery(trimmedFilter, filterRegion);
+        const std::string filterLower = lowerCopy(trimmedFilter);
+        const size_t before = cached.rows.size();
+        std::string hay;
+        for (size_t n = cached.read; n < labels.size(); ++n) {
+            const int i = (int)n;
+            Utils::Label& lbl = labels[n];
+            bool keep = trimmedFilter.empty();
+            if (!keep && useRegionFilter) {
+                keep = (i < (int)vt.multiRegions.size())
+                     ? labelOverlapsRegion(vt.multiRegions[i], lbl, filterRegion)
+                     : labelOverlapsRegion({}, lbl, filterRegion);
+            }
+            if (!keep && !filterLower.empty()) {
+                hay.clear();
+                hay += lbl.chrom; hay += ':'; hay += std::to_string(lbl.pos + 1); hay += ' ';
+                hay += lbl.variantId; hay += ' ';
+                if (!lbl.labels.empty()) hay += lbl.current();
+                hay += ' '; hay += lbl.comment; hay += ' '; hay += lbl.vartype;
+                for (auto& c : hay) c = (char)std::tolower((unsigned char)c);
+                keep = hay.find(filterLower) != std::string::npos;
+            }
+            if (keep) cached.rows.push_back(i);
+        }
+        cached.read = labels.size();
+        if (cached.rows.size() != before) {
+            ++cached.version;
+            if (sortColumn != SortFile) {  // the new rows, then all together
+                auto compare = [&](int x, int y) { return variantBefore(labels, x, y, sortColumn, sortDescending); };
+                const auto added = cached.rows.begin() + (long)before;
+                std::sort(added, cached.rows.end(), compare);
+                std::inplace_merge(cached.rows.begin(), added, cached.rows.end(), compare);
+            }
+        }
+    }
+
+    // Expression filter, applied up front so the list can be clipped to the visible rows, and
+    // also while the list is out of sight (the Circos plot follows it)
+    size_t exprUnknown = 0;
+    int firstUnknown = (int)labels.size();
+    if (exprRows) {
+        // Label clauses follow labelling at once; the rest is read from the file once
+        if (exprParsedText != exprFilter) {
+            exprParsed = parseExpr(exprFilter);
+            exprParsedText = exprFilter;
+        }
+        const bool labelClauses = exprParsed.recordClauses < (int)exprParsed.clauses.size();
+        if (labelClauses || keptVersion != cached.version || keptExpr != exprFilter || keptSample != sample) {
+            const bool more = moreVariants(vt);
+            exprKept = cached.rows;
+            if (exprParsed.root >= 0) {
+                ExprFilterState& st = exprStateByTrack[trackKey];
+                const bool needRecords = exprParsed.recordClauses > 0;
+                if (needRecords) {
+                    exprUnknown = updateExprFilter(st, vt, labels, exprKept, exprParsed, sample, more);
+                    if (exprUnknown > 0) plot->requestUiWake(ImGui::GetTime());  // carry on next frame
+                }
+                size_t kept = 0;
+                for (int i : exprKept) {
+                    if (needRecords && !st.known[(size_t)i]) {
+                        firstUnknown = std::min(firstUnknown, i);
+                        continue;
+                    }
+                    if (exprPasses(exprParsed, exprParsed.root, needRecords ? st.bits[(size_t)i] : 0, labels[(size_t)i].current()))
+                        exprKept[kept++] = i;
+                }
+                exprKept.resize(kept);
+            }
+            keptVersion = exprUnknown == 0 && !more ? cached.version : 0;
+            keptExpr = exprFilter;
+            keptSample = sample;
+        }
+    } else if (exprStateByTrack.count(trackKey)) {
+        exprStateByTrack.erase(trackKey);
+    }
+
+    order.rows = exprRows ? &exprKept : &cached.rows;
+    order.filtered = filterActive;
+    order.sort = sortColumn;
+    order.descending = sortDescending;
+    order.undecided = exprUnknown;
+    order.decided = firstUnknown;
+    order.complete = !moreVariants(vt) && exprUnknown == 0;
+    order.beforeExpr = cached.rows.size();
+    order.read = cached.read;
+    if (filterActive) publishTableFilter(trackKey, true, order.complete, *order.rows);
+    doneFrame = frame;
+    doneExpr = exprFilter;
+    doneSample = sample;
+    return order;
+}
+
+// The labelled count, its bar and the button for the next unlabelled variant (imgui_variant_queue.cpp)
+static void drawReviewProgress(Manager::GwPlot* plot, HGW::GwVariantTrack& vt, bool& redraw);
 
 void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
         if (!plot->labelTableDialogOpen) return;
@@ -1246,11 +1453,7 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
         if (vt.multiLabels.empty()) { plot->labelTableDialogOpen = false; return; }
 
         static std::unordered_map<std::string, int> selectedByTrack;
-        static std::unordered_map<std::string, int> sampleByTrack;
         static std::unordered_map<std::string, std::string> filterPendingByTrack; // text box buffer
-        static std::unordered_map<std::string, std::string> filterCommittedByTrack; // committed on Apply
-        static std::unordered_map<std::string, std::string> exprFilterByTrack;
-        static std::unordered_map<std::string, ExprFilterState> exprStateByTrack;
         static std::unordered_map<std::string, std::string> exprFilterPendingByTrack;
         static std::unordered_map<std::string, std::vector<RowData>> detailCache;
         static std::unordered_map<std::string, bool> labelDetailsOpenByTrack;
@@ -1297,8 +1500,6 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
         std::string& filterText     = filterCommittedByTrack[trackKey];
         std::string& exprFilter     = exprFilterByTrack[trackKey];
         std::string& exprPending    = exprFilterPendingByTrack[trackKey];
-        static std::string exprParsedText;   // the expression exprParsed was read from
-        static ParsedExpr exprParsed;
         bool& labelDetailsOpen      = labelDetailsOpenByTrack[trackKey];
         std::string& commentEdit    = commentEditByTrack[trackKey];
         int& labelDetailsRow        = labelDetailsRowByTrack[trackKey];
@@ -1515,111 +1716,15 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
 
             ImGui::Separator();
 
-            // A filter covers the whole file: the rest of it is read, a time slice per frame, and
-            // the matches are listed as they are found
-            const bool filterActive = !trimmedFilter.empty() || (!exprFilter.empty() && isVcfTrack);
-            if (filterActive && hasMoreVariants()) {
-                const auto t0 = std::chrono::steady_clock::now();
-                while (hasMoreVariants() &&
-                       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() < 8.0)
-                    vt.iterateToIndex((int)vt.multiLabels.size() + 256);
-                plot->requestUiWake(ImGui::GetTime());
-            }
-            if (!filterActive) publishTableFilter(trackKey, false, true, {});
-
-            // The visible rows: those that match the committed filter, in the order chosen by the headers
-            static VariantRows cached;
-            static std::unordered_map<std::string, std::pair<int, bool>> sortByTrack;
+            // The visible rows: those that match the committed filters, in the order chosen by the headers
+            const VariantOrder& order = updateVariantOrder(plot, vt);
+            const bool filterActive = order.filtered;
+            const std::vector<int>& visibleRows = *order.rows;
+            const size_t exprUnknown = order.undecided;
             int& sortColumn = sortByTrack[trackKey].first;
             bool& sortDescending = sortByTrack[trackKey].second;
-            {
-                const bool byLabel = !trimmedFilter.empty() || sortColumn == SortLabel || sortColumn == SortComment;
-                if (cached.track != trackKey || cached.filter != trimmedFilter || cached.read > labels.size() ||
-                    cached.sort != sortColumn || cached.descending != sortDescending ||
-                    (byLabel && cached.edits != Utils::labelEdits)) {
-                    cached = {trackKey, trimmedFilter, 0, Utils::labelEdits, sortColumn, sortDescending, {}};
-                }
-                Utils::Region filterRegion;
-                const bool useRegionFilter = parsedRegionQuery(trimmedFilter, filterRegion);
-                const std::string filterLower = lowerCopy(trimmedFilter);
-                const size_t before = cached.rows.size();
-                std::string hay;
-                for (size_t n = cached.read; n < labels.size(); ++n) {
-                    const int i = (int)n;
-                    Utils::Label& lbl = labels[n];
-                    bool keep = trimmedFilter.empty();
-                    if (!keep && useRegionFilter) {
-                        keep = (i < (int)vt.multiRegions.size())
-                             ? labelOverlapsRegion(vt.multiRegions[i], lbl, filterRegion)
-                             : labelOverlapsRegion({}, lbl, filterRegion);
-                    }
-                    if (!keep && !filterLower.empty()) {
-                        hay.clear();
-                        hay += lbl.chrom; hay += ':'; hay += std::to_string(lbl.pos + 1); hay += ' ';
-                        hay += lbl.variantId; hay += ' ';
-                        if (!lbl.labels.empty()) hay += lbl.current();
-                        hay += ' '; hay += lbl.comment; hay += ' '; hay += lbl.vartype;
-                        for (auto& c : hay) c = (char)std::tolower((unsigned char)c);
-                        keep = hay.find(filterLower) != std::string::npos;
-                    }
-                    if (keep) cached.rows.push_back(i);
-                }
-                cached.read = labels.size();
-                if (sortColumn != SortFile && cached.rows.size() != before) {
-                    static const std::string none;
-                    auto compare = [&](int x, int y) {
-                        const Utils::Label &p = labels[x], &q = labels[y];
-                        int c = 0;
-                        if (sortColumn == SortPosition) {
-                            c = compareChroms(p.chrom, q.chrom);
-                            if (c == 0) c = p.pos < q.pos ? -1 : p.pos > q.pos;
-                        } else if (sortColumn == SortType) {
-                            c = p.vartype.compare(q.vartype);
-                        } else if (sortColumn == SortLabel) {
-                            c = (p.labels.empty() ? none : p.labels[p.i]).compare(q.labels.empty() ? none : q.labels[q.i]);
-                        } else {
-                            c = p.comment.compare(q.comment);
-                        }
-                        if (c == 0) return x < y;  // else the order of the file
-                        return sortDescending ? c > 0 : c < 0;
-                    };
-                    std::sort(cached.rows.begin(), cached.rows.end(), compare);
-                }
-            }
-            const bool exprRows = !exprFilter.empty() && isVcfTrack;
-            static std::vector<int> exprKept;
-            if (exprRows) exprKept = cached.rows;
-            std::vector<int>& visibleRows = exprRows ? exprKept : cached.rows;
 
-            // Expression filter, applied up front so the list can be clipped to the visible rows, and
-            // also while the list is out of sight (the Circos plot follows it)
-            const size_t preExprCount = visibleRows.size();
-            size_t exprUnknown = 0;
-            if (!exprFilter.empty() && isVcfTrack) {
-                // Label clauses follow labelling at once; the rest is read from the file once
-                if (exprParsedText != exprFilter) {
-                    exprParsed = parseExpr(exprFilter);
-                    exprParsedText = exprFilter;
-                }
-                if (exprParsed.root >= 0) {
-                    ExprFilterState& st = exprStateByTrack[trackKey];
-                    const bool needRecords = exprParsed.recordClauses > 0;
-                    if (needRecords) {
-                        exprUnknown = updateExprFilter(st, vt, labels, visibleRows, exprParsed, selectedSampleIdx, hasMoreVariants());
-                        if (exprUnknown > 0) plot->requestUiWake(ImGui::GetTime());  // carry on next frame
-                    }
-                    size_t kept = 0;
-                    for (int i : visibleRows) {
-                        if (needRecords && !st.known[(size_t)i]) continue;
-                        if (exprPasses(exprParsed, exprParsed.root, needRecords ? st.bits[(size_t)i] : 0, labels[(size_t)i].current()))
-                            visibleRows[kept++] = i;
-                    }
-                    visibleRows.resize(kept);
-                }
-            } else if (exprStateByTrack.count(trackKey)) {
-                exprStateByTrack.erase(trackKey);
-            }
-            if (filterActive) publishTableFilter(trackKey, true, !hasMoreVariants() && exprUnknown == 0, visibleRows);
+            drawReviewProgress(plot, vt, redraw);
 
             // --- Section 1: Master List (top pane, resizable) ---
             // Per-track persisted fraction of the remaining vertical space used by the master list.
@@ -1676,13 +1781,12 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
                         plot->requestUiWake(ImGui::GetTime());
                         redraw = true;
                     }
-                    const bool ready = useChosen || (!hasMoreVariants() && exprUnknown == 0 && cached.read == labels.size());
-                    auto labelled = [](const Utils::Label& l) { return l.clicked || !l.savedDate.empty(); };
+                    const bool ready = useChosen || (!hasMoreVariants() && exprUnknown == 0 && order.read == labels.size());
                     if (!ready) {
                         ImGui::TextDisabled("Reading the file... %s variants", Utils::formatNum((int)labels.size()).c_str());
                     } else {
                         size_t n = 0;
-                        for (int i : rows) n += !(keepLabelled && labelled(labels[i]));
+                        for (int i : rows) n += !(keepLabelled && labelledByHand(labels[i]));
                         ImGui::Text("Label %s %s variant%s", Utils::formatNum((int)n).c_str(),
                                     useChosen ? "chosen" : filterActive ? "filtered" : "listed", n == 1 ? "" : "s");
                         ImGui::Checkbox("Keep labels already given", &keepLabelled);
@@ -1695,7 +1799,7 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
                                 const std::string now = Utils::dateTime();
                                 for (int i : rows) {
                                     Utils::Label& l = labels[i];
-                                    if (keepLabelled && labelled(l)) continue;
+                                    if (keepLabelled && labelledByHand(l)) continue;
                                     auto at = std::find(l.labels.begin(), l.labels.end(), choices[choice]);
                                     lastBulk.before.push_back({i, l.i, l.clicked, l.savedDate});
                                     if (at == l.labels.end()) {
@@ -2079,7 +2183,7 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
                         // Two marks that make a cross when both apply: an upright bar for "labelled by
                         // hand" and a level bar for "has a comment". Drawn in the text colour so they
                         // are not mistaken for the genotype bars
-                        bool hasLabel   = lbl.clicked || !lbl.savedDate.empty();
+                        bool hasLabel   = labelledByHand(lbl);
                         bool hasComment = !lbl.comment.empty();
                         bool hasMarks   = hasLabel || hasComment;
 
@@ -2132,7 +2236,7 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
                     if (hasMoreVariants() &&
                         ((ImGui::IsWindowHovered() && ImGui::GetScrollMaxY() > 0 &&
                           ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - ImGui::GetWindowHeight() * 2) ||
-                         ((!trimmedFilter.empty() || !exprFilter.empty()) && preExprCount < 32))) {
+                         ((!trimmedFilter.empty() || !exprFilter.empty()) && order.beforeExpr < 32))) {
                         loadMore = true;
                         plot->redraw = true;
                         redraw = true;

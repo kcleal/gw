@@ -17,6 +17,8 @@
 #include <emscripten.h>
 #endif
 
+#include "../../web_link.h"
+
 namespace Menu {
 
 static std::string trackManagerLabel(const HGW::GwTrack& trk);  // imgui_track_manager.cpp
@@ -470,6 +472,14 @@ void drawImGuiTopMenu(Manager::GwPlot* plot, float gap, float overlayHeight, boo
             plot->shareDialogOpen = !plot->shareDialogOpen;
         }
 #endif
+        if (!plot->remoteCommand) {
+            const bool possible = !WebLink::make(*plot).url.empty();
+            if (ImGui::MenuItem("Copy web link", nullptr, false, possible)) execCommand(plot, "web-link", redraw);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort | ImGuiHoveredFlags_AllowWhenDisabled)) {
+                ImGui::SetTooltip(possible ? "Copy a link that opens this view in the online GW"
+                                           : "Needs files that are on the web, or an online genome and a region");
+            }
+        }
         if (ImGui::MenuItem("Settings")) {
             if (plot->mode != Manager::Show::SETTINGS) {
                 plot->last_mode = plot->mode;
@@ -567,15 +577,32 @@ void drawImGuiTopMenu(Manager::GwPlot* plot, float gap, float overlayHeight, boo
         ImGui::BeginDisabled(!haveReads || (!tiled && plot->regions.empty()));
         if (ImGui::BeginMenu("Sort")) {
             ImGui::PushItemFlag(ImGuiItemFlags_AutoClosePopups, false);
-            Utils::SortType srt = tiled ? plot->tileSortOption
-                : plot->regions.empty() ? Utils::SortType::NONE : plot->regions[plot->regionSelection].sortOption;
-            const Utils::SortType current = Utils::sortGroup(srt);
+            const Utils::SortType current = Utils::sortGroup(currentSort(plot));
+            auto sortBy = [&](Utils::SortType sort) {
+                execCommand(plot, sort == Utils::SortType::NONE ? "sort none" : sortCommand(sort), redraw);
+            };
             bool byNone = current == Utils::SortType::NONE;
-            if (ImGui::MenuItem("None", nullptr, byNone) && !byNone) execCommand(plot, "sort none", redraw);
+            if (ImGui::MenuItem("None", nullptr, byNone) && !byNone) sortBy(Utils::SortType::NONE);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Resets the view, including filters");
             for (const auto& g : Utils::sortGroups()) {
                 bool on = current == g.type;
-                if (ImGui::MenuItem(g.label, nullptr, on) && !on) execCommand(plot, std::string("sort ") + g.command, redraw);
+                if (ImGui::MenuItem(g.label, nullptr, on) && !on) sortBy(g.type);
+            }
+            // The read group, and the tag in use, beside the others; the rest one step further
+            const auto tags = sortTagChoices(plot);
+            const Utils::SortType rg = Utils::sortByTag("RG");
+            for (const auto& t : tags) {
+                const bool on = current == t.sort;
+                if ((on || t.sort == rg) && ImGui::MenuItem(t.label.c_str(), nullptr, on) && !on) sortBy(t.sort);
+            }
+            if (ImGui::BeginMenu("Other tag")) {
+                for (const auto& t : tags) {
+                    if (t.sort == rg || t.sort == current) continue;
+                    if (ImGui::MenuItem(t.label.c_str())) sortBy(t.sort);
+                }
+                const std::string tag = sortTagField(ImGui::GetFontSize() * 9.f);
+                if (!tag.empty()) sortBy(sortForTag(tag));
+                ImGui::EndMenu();
             }
             ImGui::PopItemFlag();
             ImGui::EndMenu();

@@ -93,7 +93,7 @@ CLIOptions CLIInterface::parseArguments(int argc, char* argv[], Themes::IniOptio
             .help("Bam/cram alignment file. Repeat for multiple files stacked vertically");
     program.add_argument("-r", "--region")
             .append()
-            .help("Region of alignment file to display in window. Repeat to horizontally split window into multiple regions");
+            .help("Region of alignment file to display in window, or the name of a gene. Repeat to horizontally split window into multiple regions");
     program.add_argument("-v", "--variants")
             .default_value(std::string{""}).append()
             .help("VCF/BCF/BED file to derive regions from. Can not be used with -i");
@@ -215,6 +215,9 @@ CLIOptions CLIInterface::parseArguments(int argc, char* argv[], Themes::IniOptio
     program.add_argument("--max-tlen")
             .default_value(iopts.max_tlen).append().scan<'i', int>()
             .help("Maximum tlen to display on plot");
+    program.add_argument("--build-index")
+            .default_value(false).implicit_value(true)
+            .help("Build the index of any alignment, track or variant file that has none, then carry on");
     program.add_argument("--serve-network")
             .default_value(false).implicit_value(true)
             .help("Share the files with web browsers on other computers on your network, through a private link. No window is opened");

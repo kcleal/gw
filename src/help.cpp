@@ -42,11 +42,11 @@ const std::vector<Command>& commands() {
     // ---------------------------------------------------------------- Moving around
 
     {"[locus]", "locus", "", "Go to a place, gene or feature: just type it, e.g. 'chr1:1-20000'", C::Navigate, Unlisted, R"(
-Type a chromosome, a position, a range, or the name of a gene or feature in an open track.
+Type a chromosome, a position, a range, or the name of a gene or feature. Names are looked for in the open tracks. In hg38, hg19 and T2T-CHM13, genes are found without a track too.
 > chr1
 > chr1:10000
 > chr1:1-20000
-> hTERT
+> TERT
 )"},
     {"add", "", "region(s)?", "Add a view of another region beside the current one", C::Navigate, BasicMenu, R"(
 The new region goes on the right. Several can be given at once. Without a region, the active one is opened a second time.
@@ -62,12 +62,12 @@ Works like a web browser. Panning and zooming are part of the visit to a place, 
 ALT + RIGHT does the same.
 )"},
     {"goto", "", "region/feature", "Go to a region, gene or feature", C::Navigate, NoFlags, R"(
-Moves the current region. Names are looked for in every open track. The word 'goto' can be left out, k and mb stand for thousands and millions, and without a chromosome the present one is used.
+Moves the current region. Names are looked for in every open track, then among the genes GW knows in hg38, hg19 and T2T-CHM13. The word 'goto' can be left out, k and mb stand for thousands and millions, and without a chromosome the present one is used.
 > goto chr1
 > goto chr1:1-20000
 > goto chr1:1.5mb-1.6mb
 > goto 15,000      # on the present chromosome, at the present zoom
-> goto hTERT     # searches all tracks for 'hTERT'
+> goto TERT      # a gene, or a feature of an open track
 )"},
     {"mate", "", "", "Go to the mate of the selected read", C::Navigate, RunsNow | BasicMenu, R"(
 Click a read first. 'mate add' opens the mate in a new region instead of moving this one. The reads are scrolled if the mate is stacked out of view.
@@ -179,7 +179,7 @@ Rows are alignment files and columns are regions, counted from 0.
 > filter mapq > 0 [1, -1]    # second file, last region
 )"},
     {"find", "f", "read name?", "Highlight all alignments of a read", C::Reads, BasicMenu, R"(
-Alignments with the same name get an outline. Without a name, the selected read is used.
+Alignments with the same name get an outline. Without a name, the selected read is used. The name of a gene or feature goes there, as 'goto' does.
 > find
 > find D00360:18:H8VC6ADXX:1:1107:5538:24033
 )"},
@@ -209,12 +209,16 @@ A group sorts every region shown. A position sorts the regions that contain it; 
 + supplementary | Supplementary alignments
 + duplicate | Duplicates
 + split | Reads with a supplementary alignment
++ tag XX | The value of a tag, such as RG for the read group; 'sort RG' also works
 + none | Back to the usual order
 > sort pos              # the base at the centre line
 > sort hap
 > sort 6400234         # by the base at this position
 > sort strand 120000   # by strand, then position
 > sort hap 120000
+> sort tag RG            # by read group, named by sample
+> sort tag RX pos        # by UMI, then the base at the centre line
+A tag gives each value a group, numbers in order, with reads that lack it last. If there are too many values for the rows, the commonest get a group and the others share one. Decimals are rounded to two figures.
 Sorting by position puts reads soft-clipped at that position on top, grouped by their clipped sequence, so reads with the same clip sit together. The S key sorts at the pointer.
 )"},
     {"tags", "", "", "Print all the tags of the selected read", C::Reads, RunsNow | BasicMenu, ""},
@@ -505,6 +509,19 @@ Works for VCF/BCF, GFF3, GTF and bigBed tracks. Fields are separated by commas.
 > track-labels 0 auto                     # back to the default
 The track_label_parser_rules setting, or --track-labels, sets the default for every track of a format.
 )"},
+    {"track-scale", "", "track? scale?", "Set the scale of a bigWig or bedGraph track", C::Tracks, NoFlags, R"(
+The number at the top of the track is the top of its scale. Click it to change the scale there.
+- auto | Each region follows the values in it (the default)
+- regions | One scale for the track in every region, from the values in view
+- shared | One scale for all the tracks set to shared, in every region
+- 10 | A fixed scale from 0 to 10. Give two numbers for the bottom and the top
+Values that run off a fixed scale are capped with a line at the edge of the track. Use 'all' in place of a track for every bigWig and bedGraph.
+> track-scale                    # list tracks and their scale
+> track-scale 0 10
+> track-scale 0 -5 5
+> track-scale all shared
+> track-scale 0 auto             # back to following the values
+)"},
     {"track-scroll", "", "track? mode?", "Fit all rows of a track, or scroll them", C::Tracks, NoFlags, R"(
 - fit | Rows shrink so that all are shown (the default)
 - scroll | Rows keep a readable height, with labels, and the mouse wheel scrolls them
@@ -527,6 +544,15 @@ Zoom with the wheel or the magnifier buttons; the target button zooms to the reg
 )"},
     {"grid", "", "width x height", "Set how many variant images are shown at once", C::Variants, BasicMenu, R"(
 > grid 8x8     # 64 images
+)"},
+    {"next-unlabelled", "next-unlabeled", "", "Go to the next variant you have not labelled", C::Variants, RunsNow, R"(
+It looks down the Variants table from the variant shown, in the table's order and with its filters, then once more from the top. A variant counts as labelled when it was given a label by hand, here or in the label file loaded. N does the same.
+)"},
+    {"next-variant", "", "", "Go to the next variant, or page of images", C::Variants, RunsNow, R"(
+The variants come in the order of the Variants table, with its filters and its sort. Pages of images are always in the order of the file. CTRL + RIGHT does the same (CMD on a Mac).
+)"},
+    {"prev-variant", "", "", "Go to the previous variant, or page of images", C::Variants, RunsNow, R"(
+As 'next-variant', the other way. CTRL + LEFT does the same (CMD on a Mac).
 )"},
     {"tiles", "", "on/off?", "Switch between variant images and the alignment view", C::Variants, BasicMenu, R"(
 Needs a variant file opened as images, e.g. with 'load tiled variants.vcf'. TAB does the same.
@@ -567,6 +593,13 @@ http(s), ftp, sftp, scp, s3 and gs addresses work. Sign-in details go in Setting
 > load sftp://host/data/a.bed
 > load s3://bucket/a.bam
 VCF, BCF and BED files open as tracks or as images, as set by vcf_as_tracks and bed_as_tracks in Settings.
+BAM, CRAM, BCF and compressed VCF, GFF and GTF files need an index beside them. GW offers to build a missing one.
+)"},
+    {"build-index", "", "file", "Make the index of a file that has none", C::Files, NoFlags, R"(
+Works for BAM, CRAM and BCF, and for VCF, GFF, GTF and BED compressed with bgzip. The file must be sorted by position. An index that is already there is not replaced.
+> build-index reads.bam
+> build-index "my variants.vcf.gz"
+The file opens when its index is ready. From the command line, --build-index does the same for all the files given.
 )"},
     {"remove", "rm", "name/index", "Close a region, file, track or ideogram", C::Files, BasicMenu, R"(
 A number alone is a region. A file or track can be given by its whole name.
@@ -609,6 +642,13 @@ Anyone with the link can see and copy the data. On a server, share without a win
 - gw hg38 -b your.bam --serve-network | Print a link for other computers on your network, and wait
 - gw hg38 -b your.bam --serve-local | Only this computer can connect, or yours through an SSH tunnel
 - --port 8090 | Use this port
+)"},
+    {"web-link", "", "", "Copy a link that opens this view in the online GW", C::Files, RunsNow, R"(
+For data that is already on the web, at https:// addresses. The link has the genome, files, regions, theme, filters, sorting and track scales, and opens in any web browser. Also in the main menu.
+
+Files on your computer are left out; use 'share' for those. So is any file whose address has a password, a key or a private Share link in it, as anyone with the link could read it. GW lists what was left out.
+
+The website a file is on has to let web pages read it (CORS). GW can not check that, so try the link before you send it.
 )"},
     {"view-command", "", "", "Print and copy the command line that opens this view", C::Files, RunsNow, R"(
 It has the reference, alignment files, regions, tracks, theme, link mode, filters, intron tracks and colour-by tag, so a view can be shared, scripted, or saved as an image with '-n'.
@@ -768,6 +808,7 @@ const std::vector<HotKey>& hotKeys() {
         {C::Layout, "Fewer / more rows of reads (ylim)", "CTRL + - / =", nullptr},
         {C::Layout, "Resize the window", "SHIFT + ARROW_KEY", nullptr},
         {C::Variants, "Next / previous variant, or page of images", "CTRL/CMD + RIGHT / LEFT", nullptr},
+        {C::Variants, "Next variant without a label", "N", nullptr},
         {C::Variants, "Switch between images and alignments", "TAB", nullptr},
         {C::Variants, "Label the variant", "1 - 9", nullptr},
         {C::General, "Type a command", "/", nullptr},

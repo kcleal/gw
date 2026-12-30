@@ -109,6 +109,50 @@ class StartupValidation(unittest.TestCase):
         # Validation also precedes the interactive genome picker.
         self.assert_clean_error('-v', self.root / 'missing.vcf')
 
+    def test_build_index(self):
+        data = self.root / 'to index'
+        data.mkdir()
+        bam, vcf, bcf, gff = (data / name for name in ('a.bam', 'a.vcf.gz', 'a.bcf', 'a.gff3.gz'))
+        shutil.copyfile(self.root / '1.bam', bam)
+        text = ('##fileformat=VCFv4.2\n##contig=<ID=1,length=500>\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n'
+                '1\t455\tv1\tA\tT\t.\t.\t.\n')
+
+        def view(*args):
+            return [self.root / '1.fa', '-r', '1:440-500', '-n', '-d', '600x350', '-f', data / 'out.png', *args]
+
+        # Without the option GW says how, and makes nothing
+        for args in (view('-b', bam), [self.root / '1.fa', '-b', bam, '--serve-local']):
+            self.assertIn('--build-index', self.assert_clean_error(*args).stderr)
+        self.assertEqual([f.name for f in data.iterdir()], ['a.bam'])
+        for path, ending in ((bam, '.bai'), (vcf, '.tbi'), (bcf, '.csi'), (gff, '.tbi')):
+            if path != bam:
+                if not shutil.which('bcftools') or not shutil.which('bgzip'):
+                    continue
+                if path == bcf:
+                    subprocess.run(['bcftools', 'view', '-Ob', '-o', str(bcf)], input=text, text=True, check=True)
+                else:
+                    lines = text if path == vcf else '1\t.\tgene\t450\t460\t.\t+\t.\tID=g\n'
+                    path.write_bytes(subprocess.run(['bgzip', '-c'], input=lines.encode(), capture_output=True, check=True).stdout)
+            with self.subTest(path=path.name):
+                args = view('--build-index', '-b' if path == bam else '--track', path)
+                index = pathlib.Path(str(path) + ending)
+                for again in (False, True):  # the second time there is nothing to do
+                    result = subprocess.run([str(GW), *map(str, args)], capture_output=True, text=True, timeout=30)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual('Building' in result.stderr, not again)
+                    made = made if again else index.stat().st_mtime_ns
+                    self.assertEqual(index.stat().st_mtime_ns, made)
+        # Files it can not be made for: the reason, and what to do
+        reads = subprocess.run(['samtools', 'view', '-h', str(bam)], capture_output=True, text=True, check=True).stdout
+        early = 'read2\t0\t1\t11\t60\t50M\t*\t0\t0\t' + 'A' * 50 + '\t' + 'I' * 50 + '\n'
+        subprocess.run(['samtools', 'view', '-b', '-o', str(data / 'unsorted.bam')], input=reads + early, text=True, check=True)
+        with gzip.open(data / 'plain.vcf.gz', 'wt') as out:
+            out.write(text)
+        for option, name, advice in (('-b', 'unsorted.bam', 'samtools sort'), ('--track', 'plain.vcf.gz', 'bgzip')):
+            with self.subTest(name=name):
+                self.assertIn(advice, self.assert_clean_error(*view('--build-index', option, data / name)).stderr)
+        self.assertFalse([f for f in data.iterdir() if f.name.startswith(('unsorted.bam.', 'plain.vcf.gz.')) or f.suffix == '.part'])
+
     def test_variant_open_errors(self):
         invalid = self.root / 'invalid.vcf'
         invalid.write_text('invalid variant header\n')
@@ -236,6 +280,16 @@ class StartupValidation(unittest.TestCase):
                         link + 'f/1/%2e%2e/secret.txt', link + 'secret.txt', link + 'f/0/1.bam'):
                 with self.subTest(url=url):
                     self.assertEqual(get(url)[0], 404)
+            # Another share takes the next port, also when something else has the usual one
+            other = subprocess.Popen([str(GW), '1.fa', '--serve-local'], cwd=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                second = next((line.strip() for line in other.stdout if line.startswith('http')), '')
+                self.assertRegex(second, r'^http://localhost:[0-9]+/s/')
+                self.assertNotEqual(second[:second.index('/s/')], host)
+                self.assertEqual(get(second + 'view')[0], 200)
+            finally:
+                other.send_signal(signal.SIGINT)
+                other.communicate(timeout=10)
             get(link + 'here?id=a')
             self.assertEqual(next(line.strip() for line in gw.stdout if 'viewing' in line), '1 person viewing')
         finally:

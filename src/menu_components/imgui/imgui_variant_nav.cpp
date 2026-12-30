@@ -47,7 +47,7 @@ const ImGuiWindowFlags overlayFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindo
         | ImGuiWindowFlags_NoBringToFrontOnFocus;
 
 // One arrow; returns true when clicked. `visibility` is 0..1 from the idle timer
-bool arrowButton(const char* name, ImVec2 pos, ImVec2 size, bool pointsRight, float visibility, bool& hovered) {
+bool arrowButton(const char* name, ImVec2 pos, ImVec2 size, bool pointsRight, float visibility, bool& hovered, const char* tip) {
     ImGui::SetNextWindowPos(pos, ImGuiCond_Always);
     ImGui::SetNextWindowSize(size, ImGuiCond_Always);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
@@ -66,7 +66,7 @@ bool arrowButton(const char* name, ImVec2 pos, ImVec2 size, bool pointsRight, fl
     dl->AddTriangleFilled(a, b, c, withAlpha(ImGuiCol_Text, alpha));
     if (hovered) {
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-        ImGui::SetTooltip("%s", pointsRight ? "Next" : "Previous");
+        ImGui::SetTooltip("%s", tip);
     }
     ImGui::End();
     ImGui::PopStyleVar(2);
@@ -76,6 +76,7 @@ bool arrowButton(const char* name, ImVec2 pos, ImVec2 size, bool pointsRight, fl
 }  // namespace
 
 void drawImGuiVariantNav(Manager::GwPlot* plot, bool& redraw) {
+    updateVariantQueue(plot, redraw);
     if (plot->variantTracks.empty() || plot->commandBoxOpen()) return;
     const bool tiled = plot->mode == Manager::Show::TILED;
     const bool single = plot->mode == Manager::Show::SINGLE;
@@ -123,8 +124,16 @@ void drawImGuiVariantNav(Manager::GwPlot* plot, bool& redraw) {
     // ---- Arrows ----
     const int perPage = std::max(1, plot->opts.number.x * plot->opts.number.y);
     const int position = tiled ? vt.blockStart : live;
-    const bool hasPrevious = position > 0;
-    const bool hasNext = tiled ? (vt.blockStart + perPage < total || !allRead) : (live + 1 < total || !allRead);
+    bool hasPrevious = position > 0;
+    bool hasNext = tiled ? (vt.blockStart + perPage < total || !allRead) : (live + 1 < total || !allRead);
+    const char *previousTip = "Previous", *nextTip = "Next";
+    if (single && variantOrderSet(plot)) {  // in the order of the Variants table, open or not
+        const VariantNeighbours n = variantNeighbours(plot);
+        hasPrevious = n.previous;
+        hasNext = n.next;
+        previousTip = n.filtered ? "Previous in the filtered list" : "Previous in the sorted list";
+        nextTip = n.filtered ? "Next in the filtered list" : "Next in the sorted list";
+    }
     const double idle = now - lastActive;
     const bool fades = plot->opts.hide_icons;
     float visibility = !fades || idle < arrowIdleSeconds ? 1.0f
@@ -136,8 +145,8 @@ void drawImGuiVariantNav(Manager::GwPlot* plot, bool& redraw) {
         const float edge = 8, rightEdge = 26;
         bool hovLeft = false, hovRight = false;
         int step = 0;
-        if (hasPrevious && arrowButton("##variant_step_prev", ImVec2(edge, y), size, false, visibility, hovLeft)) step = -1;
-        if (hasNext && arrowButton("##variant_step_next", ImVec2(plotRight - rightEdge - size.x, y), size, true, visibility, hovRight)) step = 1;
+        if (hasPrevious && arrowButton("##variant_step_prev", ImVec2(edge, y), size, false, visibility, hovLeft, previousTip)) step = -1;
+        if (hasNext && arrowButton("##variant_step_next", ImVec2(plotRight - rightEdge - size.x, y), size, true, visibility, hovRight, nextTip)) step = 1;
         if (hovLeft || hovRight) lastActive = now;  // never fade under the pointer
         if (step != 0) {
             plot->stepVariant(step);
@@ -197,7 +206,23 @@ void drawImGuiVariantNav(Manager::GwPlot* plot, bool& redraw) {
     const ImVec2 size(labelSize.x + (details.empty() ? 0 : gap + detailSize.x) + padX * 2, labelSize.y + padY * 2);
     // The chip sits in the band setScaling() keeps free below the tracks (variantChipSpace)
     const float bandH = plot->variantChipSpace / scale;
-    const ImVec2 pos((plotRight - size.x) * 0.5f,
+    // Beside it, a button for the next variant without a label. It keeps its place while the chip's
+    // width changes, so it can be pressed again and again. In a narrow plot it is only an icon
+    const char* nextText = "Next unlabelled";
+    const float nextH = labelSize.y + 10.0f, nextGap = 8.0f;
+    ImVec2 nextSize(ImGui::CalcTextSize(nextText).x + 24.0f, nextH);
+    float chipX = (plotRight - size.x) * 0.5f;
+    auto placeNext = [&]() {
+        return std::min(std::max(plotRight * 0.5f + 150.0f, chipX + size.x + nextGap), plotRight - nextGap - nextSize.x);
+    };
+    float nextX = placeNext();
+    if (nextX < chipX + size.x + nextGap) {
+        nextText = nullptr;
+        nextSize.x = nextH * 1.5f;
+        nextX = placeNext();
+        chipX = std::max(4.0f, std::min(chipX, nextX - nextGap - size.x));
+    }
+    const ImVec2 pos(chipX,
                      bandH > 0 ? plotBottom + (bandH - size.y) * 0.5f : plotBottom - size.y - 8);
     ImGui::SetNextWindowPos(pos, ImGuiCond_Always);
     ImGui::SetNextWindowSize(size, ImGuiCond_Always);
@@ -247,7 +272,35 @@ void drawImGuiVariantNav(Manager::GwPlot* plot, bool& redraw) {
         redraw = true;
     }
     ImGui::End();
+
+    ImGui::SetNextWindowPos(ImVec2(nextX, pos.y + (size.y - nextSize.y) * 0.5f), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(nextSize, ImGuiCond_Always);
+    ImGui::Begin("##variant_next_unlabelled", nullptr, overlayFlags);
+    ImGui::BringWindowToDisplayBack(ImGui::GetCurrentWindow());
+    const bool goNext = ImGui::InvisibleButton("##next", nextSize);
+    const bool overNext = ImGui::IsItemHovered();
+    {
+        ImDrawList* list = ImGui::GetWindowDrawList();
+        ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+        a.x += 1; a.y += 1; b.x -= 1; b.y -= 1;  // room for the outline inside the window
+        const ImU32 col = withAlpha(ImGuiCol_Text, overNext ? 1.0f : 0.75f);
+        list->AddRectFilled(a, b, withAlpha(overNext ? ImGuiCol_ButtonHovered : ImGuiCol_PopupBg, 1.0f), nextSize.y * 0.5f);
+        list->AddRect(a, b, ImGui::GetColorU32(ImGuiCol_Border), nextSize.y * 0.5f);
+        if (nextText) {
+            list->AddText(ImVec2(a.x + 11.0f, a.y + 4.0f), col, nextText);
+        } else {  // an arrow to an empty ring: no label yet
+            const float r = nextSize.y * 0.2f, y = (a.y + b.y) * 0.5f, x = b.x - nextSize.y * 0.5f, tip = x - r * 1.9f;
+            list->AddCircle(ImVec2(x, y), r, col, 0, 1.4f);
+            list->AddTriangleFilled(ImVec2(tip - r * 1.3f, y - r), ImVec2(tip, y), ImVec2(tip - r * 1.3f, y + r), col);
+        }
+    }
+    if (overNext) {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        ImGui::SetTooltip("Go to the next variant without a label (N)");
+    }
+    ImGui::End();
     ImGui::PopStyleVar(2);
+    if (goNext) pressNextUnlabelled(plot, redraw);  // last: it may open another variant
 }
 
 }  // namespace Menu

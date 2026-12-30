@@ -29,6 +29,8 @@ struct CommandBarState {
     std::string lastText;             // text after the previous frame, to spot user edits
     std::vector<std::string> matches; // commands, then feature names, offered for the current text
     size_t commandMatches = 0;        // matches before this index are commands
+    size_t trackMatches = 0;          // then before this one features of the tracks, then genes GW knows itself
+    std::vector<std::string> choices; // what each match does, when they are the ways to sort, else empty
     std::string matchedFor;           // the text 'matches' was made for
     int selected = -1;                // row in matches, -1 for none
     int historyPos = -1;              // index into commandHistory, -1 when not browsing
@@ -64,7 +66,8 @@ void setBarText(CommandBarState& s, const std::string& text) {
 void updateMatches(CommandBarState& s) {
     s.plot->updateFeatureNames();
     // the index finishing in the background also changes the list
-    const std::string key = std::string(s.buf) + (s.plot->featureNames ? "#" + std::to_string(s.plot->featureNames->size()) : "");
+    const std::string key = std::string(s.buf) + (s.plot->featureNames ? "#" + std::to_string(s.plot->featureNames->size()) : "") +
+                            "#" + s.plot->reference;
     if (key == s.matchedFor) return;
     s.matchedFor = key;
     s.matches.clear();
@@ -72,10 +75,23 @@ void updateMatches(CommandBarState& s) {
     for (const char* cmd : Help::listedCommands()) {
         if (std::strncmp(cmd, s.buf, len) == 0 && cmd[len] != '\0') s.matches.emplace_back(cmd);
     }
-    s.commandMatches = s.matches.size();
+    s.choices.clear();
+    if (std::strncmp(s.buf, "sort ", 5) == 0) {  // the ways to sort, with the tags of the reads in view
+        auto offer = [&](Utils::SortType sort, const std::string& label) {
+            const std::string text = sortCommand(sort);
+            if (text.compare(0, len, s.buf) != 0 || text.size() == len) return;
+            s.matches.push_back(text);
+            s.choices.push_back(label);
+        };
+        for (const auto& g : Utils::sortGroups()) offer(g.type, g.label);
+        for (const auto& t : sortTagChoices(s.plot)) offer(t.sort, t.label);
+    }
+    s.commandMatches = s.trackMatches = s.matches.size();
     // Feature names (genes...) once two characters of a single word are typed
     if (len >= 2 && std::strchr(s.buf, ' ') == nullptr && std::strchr(s.buf, ':') == nullptr) {
         for (const auto* f : s.plot->featureNamesStartingWith(s.buf, 40)) s.matches.push_back(f->name);
+        s.trackMatches = s.matches.size();
+        for (auto& name : s.plot->builtInGenesStartingWith(s.buf, 20)) s.matches.push_back(std::move(name));
     }
     if (s.selected >= (int)s.matches.size()) s.selected = -1;
 }
@@ -109,7 +125,7 @@ int commandBarCallback(ImGuiInputTextCallbackData* data) {
         if (s.plot->tabCompleteCommand(text)) {
             replaceText(text);
             s.selected = -1;
-        } else if (s.matches.size() == 1) {
+        } else if (s.matches.size() == 1 || (s.commandMatches == 1 && s.trackMatches == 1)) {
             replaceText(s.matches.front());
             s.selected = -1;
         } else if (!s.matches.empty()) {
@@ -185,7 +201,7 @@ void chooseCommand(Manager::GwPlot* plot, CommandBarState& s, int row, bool& red
         return;
     }
     const char* cmd = picked.c_str();
-    if (runsWithoutArguments(plot, cmd)) {
+    if (!s.choices.empty() || runsWithoutArguments(plot, cmd)) {
         runCommand(plot, s, cmd, redraw);
         return;
     }
@@ -210,6 +226,7 @@ int drawCommandList(Manager::GwPlot* plot, CommandBarState& s, float barTop) {
 
     float longest = 0;
     for (const char* cmd : Help::listedCommands()) longest = std::max(longest, ImGui::CalcTextSize(cmd).x);
+    for (const auto& text : s.matches) if (!s.choices.empty()) longest = std::max(longest, ImGui::CalcTextSize(text.c_str()).x);
     const float tagW = ImGui::CalcTextSize("  feature").x;
     for (int i = (int)s.commandMatches; i < n; ++i) longest = std::max(longest, ImGui::CalcTextSize(s.matches[i].c_str()).x + tagW);
     const float roomAbove = barTop - plot->topMenuSpace / ms - padT * 2;
@@ -266,7 +283,7 @@ int drawCommandList(Manager::GwPlot* plot, CommandBarState& s, float barTop) {
         if (isFeatureRow(s, i)) {
             dl->AddText(ImVec2(textX, p.y + padT * 0.5f), textCol, cmd);
             const float w = ImGui::CalcTextSize(cmd).x;
-            dl->AddText(ImVec2(textX + w + charW, p.y + padT * 0.5f), dimCol, "feature");
+            dl->AddText(ImVec2(textX + w + charW, p.y + padT * 0.5f), dimCol, i < (int)s.trackMatches ? "feature" : "gene");
             continue;
         }
         if (getCommandSwitchValue(plot->opts, name, plot->drawLine) == 1) {
@@ -281,7 +298,7 @@ int drawCommandList(Manager::GwPlot* plot, CommandBarState& s, float barTop) {
             const ImVec2 at(summaryX, p.y + padT * 0.5f);
             const float right = p.x + rowW - charW;
             ImGui::PushStyleColor(ImGuiCol_Text, dimCol);
-            ImGui::RenderTextEllipsis(dl, at, ImVec2(right, p.y + step), right, Help::findCommand(name)->summary, nullptr, nullptr);
+            ImGui::RenderTextEllipsis(dl, at, ImVec2(right, p.y + step), right, s.choices.empty() ? Help::findCommand(name)->summary : s.choices[i].c_str(), nullptr, nullptr);
             ImGui::PopStyleColor();
         }
     }

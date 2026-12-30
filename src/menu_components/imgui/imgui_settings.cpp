@@ -542,10 +542,13 @@ static void renderNamePathTable(
                 if (ImGui::SmallButton(name.c_str())) {
                     if (plot) {
                         std::ostringstream capture;
+                        Notices::Held held;  // errors have a window of their own
                         plot->loadGenome(name, capture);
                         std::string output = capture.str();
                         if (output.find("Error:") != std::string::npos) {
                             genomeLoadError = output;
+                        } else {
+                            held.show(plot->notices);
                         }
                         redraw = true;
                         plot->processed = false;

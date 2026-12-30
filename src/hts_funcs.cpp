@@ -38,6 +38,8 @@ extern "C" {
 #include "segments.h"
 #include "themes.h"
 #include "hts_funcs.h"
+#include "index_build.h"
+#include "notices.h"
 
 
 namespace {
@@ -925,6 +927,7 @@ namespace HGW {
         int tid = bamContigId(hdr_ptr, region->chrom);
         if (tid < 0) {
             std::cerr << "\nError: unknown sequence " << region->chrom << " in collectReadsAndCoverage" << std::endl;
+            Notices::report((col.name.empty() ? std::string("An alignment file") : col.name) + " has no " + region->chrom);
             return;
         }
         std::vector<Segs::Align>& readQueue = col.readQueue;
@@ -932,6 +935,7 @@ namespace HGW {
         iter_q = sam_itr_queryi(index, tid, region->start, region->end);
         if (iter_q == nullptr) {
             std::cerr << "\nError: Null iterator when trying to fetch from HTS file in collectReadsAndCoverage " << region->chrom << " " << region->start << " " << region->end << std::endl;
+            Notices::report("Could not read " + region->chrom + " of " + (col.name.empty() ? "an alignment file" : col.name));
             return;
 //            throw std::runtime_error("");
         }
@@ -978,11 +982,13 @@ namespace HGW {
         const int tid = bamContigId(hdr_ptr, region->chrom);
         if (tid < 0) {
             std::cerr << "\nError: unknown sequence " << region->chrom << " in " << (col.name.empty() ? "alignment file" : col.name) << std::endl;
+            Notices::report((col.name.empty() ? std::string("An alignment file") : col.name) + " has no " + region->chrom);
             return;
         }
         hts_itr_t *iter_q = sam_itr_queryi(index, tid, region->start, region->end);
         if (iter_q == nullptr) {
             std::cerr << "\nError: Null iterator when trying to fetch from HTS file " << region->chrom << " " << region->start << " " << region->end << std::endl;
+            Notices::report("Could not read " + region->chrom + " of " + (col.name.empty() ? "an alignment file" : col.name));
             return;
         }
         if (col.levelsStart.empty()) {
@@ -1229,17 +1235,17 @@ namespace HGW {
             std::move(newReads.begin(), newReads.end(), std::back_inserter(readQueue));
         }
         if (!known || opts.tlen_yscale) {
-            int sortState = Segs::getSortCodes(readQueue, opts.threads, pool, region);
+            int sortState = Segs::getSortCodes(col, hdr_ptr, opts, pool, region);
             refreshLinkedCollection(col, opts, samMaxY, sortState);
         } else if (opts.link_op != 0) {
             // Linked pairs keep their rows too; only groups that are new or grew are placed
             if (pruned || added) {
-                int sortState = Segs::getSortCodes(readQueue, opts.threads, pool, region);
+                int sortState = Segs::getSortCodes(col, hdr_ptr, opts, pool, region);
                 const int64_t leftBefore = region->start < oldStart ? oldStart : -1;
                 *samMaxY = std::max(*samMaxY, Segs::placeUnassignedLinked(col, opts, sortState, opts.link_op, leftBefore));
             }
         } else if (pruned || added) {
-            int sortState = Segs::getSortCodes(readQueue, opts.threads, pool, region);
+            int sortState = Segs::getSortCodes(col, hdr_ptr, opts, pool, region);
             const int64_t leftBefore = known && region->start < oldStart ? oldStart : -1;
             *samMaxY = std::max(*samMaxY, Segs::placeUnassignedReads(col, opts, sortState, leftBefore));
         }
@@ -1308,13 +1314,13 @@ namespace HGW {
             kind = BCF_IDX;
             idx_v_ = bcf_index_load2(path.c_str(), Online::indexPath(path));
             if (!idx_v_) {
-                throw std::runtime_error("Error: could not open index of " + path);
+                throw std::runtime_error("Error: " + Index::whyNone(path));
             }
         } else {
             kind = VCF_IDX;
             idx_t_ = tbx_index_load2(path.c_str(), Online::indexPath(path));
             if (!idx_t_) {
-                throw std::runtime_error("Error: could not open index of " + path);
+                throw std::runtime_error("Error: " + Index::whyNone(path));
             }
         }
 
@@ -2516,6 +2522,56 @@ namespace HGW {
         handles->signal = bigWig_intervals = o;
     }
 
+    bwOverlappingIntervals_t *GwTrack::releaseSignal() {
+        auto *values = handles ? handles->signal : nullptr;
+        if (handles) handles->signal = nullptr;
+        bigWig_intervals = nullptr;
+        return values;
+    }
+
+    void GwTrack::holdSignal(bwOverlappingIntervals_t *values) {
+        if (!handles) return;
+        if (handles->signal) bwDestroyOverlappingIntervals(handles->signal);
+        handles->signal = bigWig_intervals = values;
+        done = true;
+    }
+
+    std::string GwTrack::scaleText() const {
+        if (scale == Scale::Auto) return "auto";
+        if (scale == Scale::Regions) return "regions";
+        if (scale == Scale::Shared) return "shared";
+        char text[64];
+        std::snprintf(text, sizeof(text), "%.7g %.7g", scaleMin, scaleMax);
+        return text;
+    }
+
+    bool GwTrack::setScale(const std::string &text) {
+        std::vector<std::string> words = Utils::split(text, ' ');
+        if (words.size() == 1) {
+            const std::string &w = words[0];
+            if (w == "auto" || w == "automatic") { scale = Scale::Auto; return true; }
+            if (w == "regions" || w == "region") { scale = Scale::Regions; return true; }
+            if (w == "shared") { scale = Scale::Shared; return true; }
+            words.insert(words.begin(), "0");  // one number is the top
+        }
+        auto number = [](const std::string &word, float &v) {
+            try {
+                size_t used = 0;
+                v = std::stof(word, &used);
+                return used == word.size();
+            } catch (...) {
+                return false;
+            }
+        };
+        float lo, hi;
+        if (words.size() != 2 || !number(words[0], lo) || !number(words[1], hi)) return false;
+        if (!std::isfinite(lo) || !std::isfinite(hi) || lo >= hi || !std::isfinite(hi - lo)) return false;
+        scale = Scale::Fixed;
+        scaleMin = lo;
+        scaleMax = hi;
+        return true;
+    }
+
     // The lowest and highest value in each of n equal bins of s-e; lo > hi where there is no data.
     // Read from the coarsest summary in the file that is still finer than the bins, or from the values
     // themselves if there is none. False if the file could not be read.
@@ -2772,7 +2828,7 @@ namespace HGW {
             }
             idx_t = tbx_index_load2(p.c_str(), Online::indexPath(p));
             if (!idx_t) {
-                std::cerr << "Error: could not open index of " << path << std::endl;
+                std::cerr << "Error: " << Index::whyNone(path) << std::endl;
                 throw std::exception();
             }
         } else if (kind == GFF3_NOI || kind == GTF_NOI) {
@@ -2913,7 +2969,7 @@ namespace HGW {
             }
             idx_v = bcf_index_load2(p.c_str(), Online::indexPath(p));
             if (!idx_v) {
-                std::cerr << "Error: could not open index of " << path << std::endl;
+                std::cerr << "Error: " << Index::whyNone(path) << std::endl;
                 throw std::exception();
             }
             v = bcf_init1();
@@ -2931,7 +2987,7 @@ namespace HGW {
             }
             idx_t = tbx_index_load2(path.c_str(), Online::indexPath(path));
             if (!idx_t) {
-                std::cerr << "Error: could not open index of " << path << std::endl;
+                std::cerr << "Error: " << Index::whyNone(path) << std::endl;
                 throw std::exception();
             }
             v = bcf_init1();
@@ -3174,6 +3230,7 @@ namespace HGW {
                 if (res < 0) {
                     if (res < -1) {
                         std::cerr << "Error: iterating bcf file returned " << res << std::endl;
+                        Notices::report("Part of " + path + " could not be read", path);
                     }
                     done = true;
                     return;
@@ -3196,6 +3253,7 @@ namespace HGW {
                 if (res < 0) {
                     if (res < -1) {
                         std::cerr << "Error: iterating returned code: " << res << " from file: " << path  << std::endl;
+                        Notices::report("Part of " + path + " could not be read", path);
                     }
                     done = true;
                     return;
@@ -3204,6 +3262,7 @@ namespace HGW {
                 if (res < 0) {
                     if (res < -1) {
                         std::cerr << "Error: iterating returned code: " << res << " from file: " << path  << std::endl;
+                        Notices::report("Part of " + path + " could not be read", path);
                     }
                     done = true;
                     return;
@@ -3224,6 +3283,7 @@ namespace HGW {
                     if (res < 0) {
                         if (res < -1) {
                             std::cerr << "Error: iterating returned code: " << res << " from file: " << path  << std::endl;
+                            Notices::report("Part of " + path + " could not be read", path);
                         }
                         done = true;
                         return;
@@ -3233,6 +3293,7 @@ namespace HGW {
                     if (res < 0) {
                         if (res < -1) {
                             std::cerr << "Error: iterating returned code: " << res << " from file: " << path  << std::endl;
+                            Notices::report("Part of " + path + " could not be read", path);
                         }
                         done = true;
                         return;
@@ -3627,6 +3688,11 @@ namespace HGW {
         }
         this->path = path;
         init = true;
+    }
+
+    unsigned long GwVariantTrack::nextSerial() {
+        static unsigned long last = 0;
+        return ++last;
     }
 
     GwVariantTrack::~GwVariantTrack() {

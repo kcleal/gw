@@ -37,7 +37,9 @@
 #include "plot_commands.h"
 #include "plot_manager.h"
 #include "share.h"
+#include "web_link.h"
 #include "menu_components/imgui/imgui_circos.h"
+#include "menu_components/imgui/imgui_variant_queue.h"
 #include "help.h"
 #include "term_out.h"
 #include "themes.h"
@@ -628,6 +630,9 @@ namespace Commands {
             } else if (!t.path.empty() && t.kind != HGW::FType::ROI) {
                 args.push_back("--track");
                 args.push_back(t.path);
+                if (t.isSignal() && t.scale != HGW::GwTrack::Scale::Auto) {
+                    commands.push_back("track-scale " + std::to_string(std::count(args.begin(), args.end(), "--track") - 1) + " " + t.scaleText());
+                }
             }
         }
         if (!p->opts.theme_str.empty() && p->opts.theme_str != "dark") { args.push_back("--theme"); args.push_back(p->opts.theme_str); }
@@ -654,6 +659,33 @@ namespace Commands {
             glfwSetClipboardString(p->window, cmd.c_str());
             out << termcolor::italic << "Copied to the clipboard" << termcolor::reset << "\n";
         }
+        return Err::NONE;
+    }
+
+    // 'web-link' prints (and copies) a link that opens the current view in the online GW
+    Err web_link(Plot* p, std::ostream& out) {
+        const WebLink::Link link = WebLink::make(*p);
+        if (!link.url.empty()) {
+            out << link.url << "\n";
+            if (p->window && p->showUIOverlay) {  // not from a script
+                glfwSetClipboardString(p->window, link.url.c_str());
+                out << termcolor::italic << "Copied to the clipboard" << termcolor::reset << "\n";
+            }
+            for (const auto& note : link.notes) out << note << "\n";
+        }
+        std::vector<std::pair<std::string, std::string>> why;  // the names for each reason
+        for (const auto& f : link.leftOut) {
+            auto it = std::find_if(why.begin(), why.end(), [&](const auto& w) { return w.first == f.second; });
+            if (it == why.end()) why.emplace_back(f.second, f.first);
+            else it->second += ", " + f.first;
+        }
+        for (const auto& w : why) out << "Left out: " << w.second << " (" << w.first << ")\n";
+#ifdef __EMSCRIPTEN__
+        if (link.localFiles) out << "To let others see files on this computer, use Share in the desktop GW\n";
+#else
+        if (link.localFiles) out << "To let others see files on this computer, use Share in the main menu\n";
+#endif
+        if (link.url.empty()) return problem(out, "a link needs files that are on the web, or an online genome and a region");
         return Err::NONE;
     }
 
@@ -1136,16 +1168,20 @@ namespace Commands {
             if (p->filters.empty()) out << "No filters\n";
             return Err::SILENT;
         }
-        bool added = false;
+        bool added = false, refused = false;
         for (auto &s: Utils::split(str, ';')) {
             Parse::Parser ps = Parse::Parser(out);
             int rr = ps.set_filter(s, (int)p->bams.size(), (int)p->regions.size());
             if (rr > 0) {
                 p->filters.push_back(std::move(ps));
                 added = true;
+            } else if (rr < 0) {
+                refused = true;
             }
         }
-        if (!added) return Err::SILENT;  // the parser has said why
+        // The parser has said why, but not that it is an error
+        if (refused) problem(out, added ? "not every filter was applied" : "the filter was not applied");
+        if (!added) return Err::SILENT;
         if (p->frameId >= 0) {
             p->imageCache.clear();
             p->imageCacheQueue.clear();
@@ -1256,8 +1292,28 @@ namespace Commands {
         return Err::NONE;
     }
 
+    Err goto_command(Plot* p, std::vector<std::string>& parts, std::ostream& out);
+
+    static bool readInView(Plot* p, const std::string& qname) {
+        for (const auto &cl : p->collections) {
+            for (const auto &a : cl.readQueue) {
+                if (a.delegate && qname == bam_get_qname(a.delegate)) return true;
+            }
+        }
+        return false;
+    }
+
     Err findRead(Plot* p, const std::vector<std::string>& parts, std::ostream& out) {
         p->redraw = true;
+        // Without the ':' or '/' of most read names, it may be a gene or feature instead
+        if (parts.size() == 2 && parts[1].find_first_of(":/") == std::string::npos && !readInView(p, parts[1])) {
+            Utils::Region place;
+            std::ostringstream discard;
+            if (p->findNamedPlace(parts[1], place, discard, true)) {
+                std::vector<std::string> go = {"goto", parts[1]};
+                return goto_command(p, go, out);
+            }
+        }
         if (!p->target_qname.empty() && parts.size() == 1) {
             return Err::NONE;
         } else if (parts.size() == 2) {
@@ -1477,8 +1533,8 @@ namespace Commands {
                     }
                 }
             } else {  // search all tracks for matching name, slow but ok for small tracks
-                if (!p->tracks.empty()) {
-                    bool res = HGW::searchTracks(p->tracks, where, rgn);
+                {
+                    bool res = p->findNamedPlace(where, rgn, out);
                     toGenomeName(p, rgn.chrom);
                     if (res) {
                         reason = Err::NONE;
@@ -1497,7 +1553,7 @@ namespace Commands {
                                 p->fetchRefSeq(p->regions[index]);
                             }
                         }
-                    } else {
+                    } else if (p->fai || !p->tracks.empty()) {
                         reason = notFound(p, where, out, false);
                     }
                 }
@@ -2235,26 +2291,35 @@ namespace Commands {
         return Err::NONE;
     }
 
-    Err search_for_feature(Plot* p, std::string& command, Utils::Region& rgn) {
+    Err build_index(Plot* p, std::vector<std::string> parts, std::ostream& out) {
+#ifdef __EMSCRIPTEN__
+        return problem(out, "the web version of GW cannot make an index");
+#else
+        if (parts.size() != 2) return problem(out, "say which file to index: build-index reads.bam");
+        const std::string path = Parse::tilde_to_home(parts[1]);
+        std::error_code ec;
+        if (Utils::isRemote(path)) return problem(out, Index::whyNone(path));
+        if (!std::filesystem::is_regular_file(path, ec)) return problem(out, path + " was not found");
+        if (!Index::missing(path)) {
+            return problem(out, path + (Index::outOfDate(path).empty() ? " already has an index, or needs none"
+                                                                       : " already has an index. Delete the old one first to make a new one"));
+        }
+        const std::string why = Index::obstacle(path);
+        if (!why.empty()) return problem(out, why);
+        if (!p->indexing.canAsk) {  // no window to show the progress in
+            const std::string error = Index::build(path, p->opts.threads, [](float) { return true; });
+            return error.empty() ? Err::SILENT : problem(out, error);
+        }
+        auto& files = p->indexing.files;
+        if (std::none_of(files.begin(), files.end(), [&](const auto& f) { return f.path == path; })) files.push_back({path, true, true});
+        p->indexing.agreed = true;
+        return Err::SILENT;
+#endif
+    }
+
+    Err search_for_feature(Plot* p, std::string& command, Utils::Region& rgn, std::ostream& out) {
         p->redraw = true;
-        if (p->tracks.empty()) {
-            return Err::FEATURE_NOT_IN_TRACKS;
-        }
-        std::string name = command;
-        Utils::trim(name);
-        p->waitForFeatureNames();
-        bool res = false;
-        if (const Manager::FeatureName *f = p->findFeatureName(name)) {  // exact name, any track
-            rgn = Utils::Region();
-            rgn.chrom = f->chrom;
-            rgn.start = std::max(0, f->start - 100);
-            rgn.end = f->end + 100;
-            rgn.markers = {{f->start, f->end}};
-            res = true;
-        } else {
-            res = HGW::searchTracks(p->tracks, command, rgn);
-        }
-        if (!res) {
+        if (!p->findNamedPlace(command, rgn, out)) {
             return Err::FEATURE_NOT_IN_TRACKS;
         }
         toGenomeName(p, rgn.chrom);
@@ -2304,8 +2369,11 @@ namespace Commands {
         const std::string similar = place || !command ? "" : similarCommand(text);
         if (!similar.empty()) return problem(out, "'" + text.substr(0, text.find(' ')) + "' is not a command or feature. Did you mean '" + similar + "'?");
         if (!p->fai && place) return unknownChrom(p);
-        if (!place && !command) return problem(out, "'" + text + "' is not a place or feature here");
-        if (!place) return problem(out, "'" + text + "' is not a command, place or feature; 'help' lists the commands");
+        if (!place) {
+            problem(out, "'" + text + (command ? "' is not a command, place or feature; 'help' lists the commands" : "' is not a place or feature here"));
+            if (p->fai && text.find(' ') == std::string::npos && p->geneAssembly().empty()) out << Manager::noGeneNames << "\n";
+            return Err::SILENT;
+        }
         problem(out, "'" + text + "' is not a place in this genome, or a feature");
         const int n = faidx_nseq(p->fai);
         out << "Chromosomes: ";
@@ -2328,7 +2396,7 @@ namespace Commands {
         }
         if (reason == Err::NONE) {
             if (!chromKnown(p, rgn.chrom)) {
-                reason = search_for_feature(p, command, rgn);
+                reason = search_for_feature(p, command, rgn, out);
                 if (reason == Err::FEATURE_NOT_IN_TRACKS) {
                     p->redraw = true;
                     return notFound(p, command, out, true);
@@ -2360,7 +2428,7 @@ namespace Commands {
                 }
             }
         } else {  // search all tracks for matching name, slow but ok for small tracks
-            reason = search_for_feature(p, command, rgn);
+            reason = search_for_feature(p, command, rgn, out);
             if (reason == Err::FEATURE_NOT_IN_TRACKS) reason = notFound(p, command, out, true);
         }
         if (reason == Err::NONE && p->frameId >= 0) {
@@ -3061,6 +3129,37 @@ namespace Commands {
         return Err::NONE;
     }
 
+    // track-scale                              list the scale of each signal track
+    // track-scale <index|name|all>             show one
+    // track-scale <index|name|all> auto|regions|shared|MAX|MIN MAX
+    Err set_track_scale(Plot* p, const std::vector<std::string>& parts, std::ostream& out) {
+        std::vector<int> wanted;
+        const bool all = parts.size() < 2 || parts[1] == "all";
+        if (all) {
+            for (int i = 0; i < (int)p->tracks.size(); ++i) if (p->tracks[i].isSignal()) wanted.push_back(i);
+            if (wanted.empty()) return problem(out, "no signal tracks (bigWig or bedGraph) are open");
+        } else {
+            const int idx = findTrackArg(p, parts[1], out);
+            if (idx < 0) return Err::SILENT;
+            if (!p->tracks[idx].isSignal()) return problem(out, "only bigWig and bedGraph tracks have a scale");
+            wanted.push_back(idx);
+        }
+        if (parts.size() < 3) {
+            for (const int i : wanted) out << "track" << i << "  " << trackLabel(p->tracks[i]) << "  " << p->tracks[i].scaleText() << "\n";
+            return Err::SILENT;
+        }
+        std::string text;
+        for (size_t i = 2; i < parts.size(); ++i) text += (i > 2 ? " " : "") + parts[i];
+        for (const int i : wanted) {
+            if (!p->tracks[i].setScale(text)) {
+                return problem(out, "expected 'auto', 'regions', 'shared', the top of the scale, or the bottom then the top, such as '-5 5'");
+            }
+        }
+        p->imageCache.clear();  // tiles are drawn with the tracks
+        p->redraw = true;
+        return Err::NONE;
+    }
+
     Err set_track_labels(Plot* p, const std::vector<std::string>& parts, std::ostream& out) {
         if (parts.size() < 2) {
             if (p->tracks.empty()) out << "No tracks loaded\n";
@@ -3699,6 +3798,15 @@ namespace Commands {
             refreshView(p);
             return Err::NONE;
         }
+        // By a tag: 'tag RG', or 'RG' alone, as no other word here has two characters
+        std::string tag;
+        if (parts[1] == "tag") {
+            if (parts.size() < 3 || !Utils::isTagName(parts[2])) {
+                return problem(out, "usage 'sort tag XX', where XX is the two characters of a SAM tag, such as RG");
+            }
+            parts.erase(parts.begin() + 1);
+        }
+        if (Utils::isTagName(parts[1])) tag = parts[1];
         if (parts.size() > 3) {
             return Err::TOO_MANY_OPTIONS;
         }
@@ -3706,7 +3814,7 @@ namespace Commands {
             const Utils::Region* view = p->mode == Manager::Show::SINGLE ? activeRegion(p) : nullptr;
             if (!view) return Err::EMPTY_REGIONS;
             parts.back() = std::to_string(centreOf(*view) + 1);
-            command = "sort " + argumentText(parts);
+            command = "sort " + std::string(tag.empty() ? "" : "tag ") + argumentText(parts);
         }
         int pos;
         try {
@@ -3723,6 +3831,21 @@ namespace Commands {
                 group = g.type;
                 break;
             }
+        }
+        if (!tag.empty()) {
+            if (parts.size() == 3 && pos == -1) return Err::OPTION_NOT_UNDERSTOOD;
+            group = tag == "HP" ? Utils::SortType::HP : Utils::sortByTag(tag);
+            // Worth saying: a tag in the wrong case, say, gives a single group of reads without it
+            bool reads = false, any = false;
+            for (const auto& cl : p->collections) {
+                for (const auto& a : cl.readQueue) {
+                    reads = true;
+                    any = any || (a.delegate && bam_aux_get(a.delegate, tag.c_str()));
+                    if (any) break;
+                }
+                if (any) break;
+            }
+            if (reads && !any) out << "No reads in view have the tag " << tag << "\n";
         }
         if (group == Utils::SortType::NONE && (pos == -1 || parts.size() == 3)) {
             return Err::OPTION_NOT_SUPPORTED;
@@ -3896,6 +4019,23 @@ namespace Commands {
         return refreshGw(p);
     }
 
+    // 'next-variant' and 'prev-variant', and 'next-unlabelled', in the order of the Variants table
+    Err step_variant(Plot* p, int step, std::ostream& out) {
+        if (p->variantTracks.empty()) return Err::EMPTY_VARIANTS;
+        const bool ordered = p->mode != Manager::Show::TILED && Menu::variantOrderSet(p);
+        if (p->stepVariant(step)) return Err::NONE;
+        if (ordered) out << Menu::variantQueueMessage() << "\n";
+        else out << (step > 0 ? "No more variants\n" : "No variants before this one\n");
+        return Err::SILENT;
+    }
+
+    Err next_unlabelled(Plot* p, std::ostream& out) {
+        if (p->variantTracks.empty()) return Err::EMPTY_VARIANTS;
+        const bool moved = Menu::goToNextUnlabelled(p);
+        if (!Menu::variantQueueMessage().empty()) out << Menu::variantQueueMessage() << "\n";
+        return moved ? Err::NONE : Err::SILENT;
+    }
+
     // motif SEQ: marks matches of a sequence in the reference as a track, and goes to the nearest one
     // when none is in view; motif [next|prev]: moves to another match; motif off: removes the tracks
     Err motif_command(Plot* p, const std::vector<std::string>& parts, std::ostream& out) {
@@ -3965,7 +4105,7 @@ namespace Commands {
         std::vector<std::string> parts = Utils::split(command, ' ');
         if (parts.empty()) return parts;
         const std::string& name = parts[0];
-        if (name != "load" && name != "save" && name != "snapshot" && name != "s" && name != "ideogram") return parts;
+        if (name != "load" && name != "build-index" && name != "save" && name != "snapshot" && name != "s" && name != "ideogram") return parts;
         if (command.find_first_of("\"'") != std::string::npos) {
             std::vector<std::string> quoted;
             std::string word;
@@ -4093,6 +4233,7 @@ namespace Commands {
                 {"colour-by", PARAMS { return colour_by(p, parts, out); }},
                 {"share", PARAMS { return share(p, parts, out); }},
                 {"view-command", PARAMS { return view_command(p, out); }},
+                {"web-link", PARAMS { return web_link(p, out); }},
                 {"sync-regions", PARAMS { return sync_regions(p, parts, out); }},
                 {"color-by",  PARAMS { return colour_by(p, parts, out); }},
                 {"tlen-y",   PARAMS { return tlen_y(p); }},
@@ -4130,6 +4271,7 @@ namespace Commands {
                 {"dock",     PARAMS { return dock_command(p, parts, out); }},
                 {"track-labels", PARAMS { return set_track_labels(p, parts, out); }},
                 {"track-scroll", PARAMS { return set_track_scroll(p, parts, out); }},
+                {"track-scale", PARAMS { return set_track_scale(p, parts, out); }},
                 {"sort",     PARAMS { return sort_command(p, command, parts, out); }},
                 {"header",   PARAMS { return header_command(p, command, parts, out); }},
 
@@ -4160,11 +4302,16 @@ namespace Commands {
                 {"forward",  PARAMS { return visit_place(p, 1, out); }},
                 {"next-feature", PARAMS { return step_feature(p, 1, parts, out); }},
                 {"prev-feature", PARAMS { return step_feature(p, -1, parts, out); }},
+                {"next-variant", PARAMS { return step_variant(p, 1, out); }},
+                {"prev-variant", PARAMS { return step_variant(p, -1, out); }},
+                {"next-unlabelled", PARAMS { return next_unlabelled(p, out); }},
+                {"next-unlabeled", PARAMS { return next_unlabelled(p, out); }},
                 {"motif",    PARAMS { return motif_command(p, parts, out); }},
                 {"s",        PARAMS { return snapshot(p, parts, out); }},
                 {"snapshot", PARAMS { return snapshot(p, parts, out); }},
                 {"online",   PARAMS { return online(p, parts, out); }},
                 {"load",     PARAMS { return load_file(p, parts, out); }},
+                {"build-index", PARAMS { return build_index(p, parts, out); }},
                 {"grid",     PARAMS { return grid(p, parts); }},
                 {"name",     PARAMS { return name_data(p, command, parts, out); }},
                 {"hide",     PARAMS { return hide_data(p, parts, out, true); }},
@@ -4192,6 +4339,10 @@ namespace Commands {
         if (word.size() == command.size() && !p->tracks.empty()) {
             p->waitForFeatureNames();
             if (p->findFeatureName(word)) return;
+        }
+        if (word.size() == command.size()) {  // SET is a gene
+            const auto genes = p->builtInGenes(word);
+            if (!genes.empty() && genes[0].name == word) return;
         }
         command.replace(0, word.size(), lower);
     }
@@ -4234,6 +4385,19 @@ namespace Commands {
         if (command == "set" || Utils::startsWith(command, "set ")) {  // saved, so not a step, nor part of a session
             set_command(p, command, out);
             p->redraw = true;
+            p->inputText = "";
+            return;
+        }
+        // Going from variant to variant, as with the step arrows, is not a step or part of a session either
+        static const std::unordered_set<std::string> browsing = {"next-variant", "prev-variant", "next-unlabelled", "next-unlabeled"};
+        std::vector<std::string> words = splitCommand(command);
+        if (!words.empty() && browsing.count(words[0])) {
+            const Navigate::Place before = Navigate::currentPlace(*p);
+            std::vector<std::string> notKept;
+            const Err res = commandMap().at(words[0])(p, command, words, out);
+            cache_command_or_handle_err(p, res, out, &notKept, command);
+            p->relinkCollections();
+            p->visited.jumped(before, *p);
             p->inputText = "";
             return;
         }

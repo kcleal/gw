@@ -153,9 +153,11 @@ namespace Undo {
             std::vector<std::string> genotypeLabels;
             const sam_hdr_t* bam;  // splice-junction track: its alignment file
             bool scrollRows;
+            std::string scale;  // of a signal track, see GwTrack::scaleText()
             bool operator==(const TrackRec& o) const {
                 return bam == o.bam && id == o.id && hidden == o.hidden && height == o.height && name == o.name &&
-                       labelFields == o.labelFields && genotypeLabels == o.genotypeLabels && scrollRows == o.scrollRows;
+                       labelFields == o.labelFields && genotypeLabels == o.genotypeLabels && scrollRows == o.scrollRows &&
+                       scale == o.scale;
             }
         };
 
@@ -235,7 +237,7 @@ namespace Undo {
                 s.tracks.push_back({trackId(t), t.hidden, t.height_fraction, t.name,
                                     labelSpec(t), t.genotypeLabels,
                                     t.kind == HGW::FType::INTRON && t.bamIndex >= 0 && t.bamIndex < (int)p.headers.size()
-                                        ? p.headers[t.bamIndex] : nullptr, t.scrollRows});
+                                        ? p.headers[t.bamIndex] : nullptr, t.scrollRows, t.scaleText()});
                 if (t.kind != HGW::FType::ROI) continue;
                 for (const auto& chrom : t.allBlocks)
                     for (const auto& b : chrom.second.data)
@@ -642,6 +644,7 @@ namespace Undo {
                     t.name = r.name;
                     t.genotypeLabels = r.genotypeLabels;
                     t.scrollRows = r.scrollRows;
+                    t.setScale(r.scale);
                     if (t.kind == HGW::FType::INTRON) {
                         auto it = std::find(p.headers.begin(), p.headers.end(), r.bam);
                         t.bamIndex = it == p.headers.end() ? -1 : (int)(it - p.headers.begin());

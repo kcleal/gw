@@ -1161,7 +1161,13 @@ namespace Segs {
         }
     }
 
-    static void orderSortLevels(ReadCollection& rc, bool haplotypes) {
+    static void orderSortLevels(ReadCollection& rc, int sortReadsBy) {
+        if (Utils::isTagSort(static_cast<Utils::SortType>(sortReadsBy))) {
+            std::sort(rc.sortLevels.begin(), rc.sortLevels.end(),
+                      [&rc](int a, int b) { return rc.tagGroups.rank(a) < rc.tagGroups.rank(b); });
+            return;
+        }
+        const bool haplotypes = (sortReadsBy & Utils::SortType::HP) != 0;
         std::sort(rc.sortLevels.begin(), rc.sortLevels.end(), [haplotypes](int a, int b) {
             if (haplotypes && (a == 0 || b == 0)) return a != 0 && b == 0;
             return a < b;
@@ -1192,7 +1198,7 @@ namespace Segs {
             return;
         }
         if (re_sort) {
-            orderSortLevels(rc, (rc.region->sortOption & Utils::SortType::HP) != 0);
+            orderSortLevels(rc, rc.region->sortOption);
         }
         if ((int)ls.size() != ylim + (vScroll * n_cats)) {
             ls.resize(ylim + (vScroll * n_cats), EMPTY_LEVEL_START);
@@ -1621,7 +1627,7 @@ namespace Segs {
                 if (std::find(rc.sortLevels.begin(), rc.sortLevels.end(), cat) == rc.sortLevels.end())
                     rc.sortLevels.push_back(cat);
             }
-            orderSortLevels(rc, (sortReadsBy & Utils::SortType::HP) != 0);
+            orderSortLevels(rc, sortReadsBy);
         }
         int categories = categorical ? std::max(1, (int)rc.sortLevels.size()) : 1;
         int hiddenRows = scroll * categories;
@@ -1722,7 +1728,7 @@ namespace Segs {
                 if (std::find(rc.sortLevels.begin(), rc.sortLevels.end(), cat) == rc.sortLevels.end())
                     rc.sortLevels.push_back(cat);
             }
-            orderSortLevels(rc, (sortReadsBy & Utils::SortType::HP) != 0);
+            orderSortLevels(rc, sortReadsBy);
         }
         const int categories = categorical ? std::max(1, (int)rc.sortLevels.size()) : 1;
         const int hiddenRows = scroll * categories;

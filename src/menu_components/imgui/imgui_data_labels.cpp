@@ -137,6 +137,38 @@ static LabelButtons drawLabelButtons(Manager::GwPlot* plot, const char* kind, in
     return hit;
 }
 
+static void trackScalePopup(Manager::GwPlot* plot, int trackIdx, int regionIdx, std::string& pending);  // imgui_track_manager.cpp
+
+// The number at the top of a signal track's scale, in each region: click it to choose the scale.
+// Where drawTrackSignal() writes it
+static void drawTrackScaleLabels(Manager::GwPlot* plot, int trackIdx, float trackTop, float gap, ImGuiWindowFlags flags,
+                                 std::string& pending) {
+    const HGW::GwTrack& trk = plot->tracks[trackIdx];
+    const float ms = plot->monitorScale, height = plot->fonts.overlayHeight, top = trackTop + gap * 0.5f;
+    if ((float)trk.px_height - 2 * gap <= 2 * height) return;  // too short for the numbers
+    if (plot->pageScrollEnabled() && (top < plot->pageViewTop() - 1 || top + height > plot->pageViewBottom() + 1)) return;
+    for (int r = 0; r < (int)trk.scaleShown.size() && r < (int)plot->regionLefts.size(); ++r) {
+        if (trk.scaleShown[r].second < trk.scaleShown[r].first) continue;  // no values here, so no number
+        const std::string shown = Drawing::signalScaleText(trk, trk.scaleShown[r].second);
+        const float padX = plot->regionLefts[r] + gap, right = padX + plot->regionWidths[r] - 2 * gap;
+        const float w = plot->fonts.measureTextWidth(shown);
+        const float x = Drawing::signalScaleLeft(trk, plot->fonts, padX, right, w, r == 0, ms);
+        const ImVec2 size((w + 8 * ms) / ms, (height + 6 * ms) / ms);
+        char id[64];
+        std::snprintf(id, sizeof(id), "##datalabel_scale%d_%d", trackIdx, r);
+        ImGui::SetNextWindowPos(ImVec2((x - 4 * ms) / ms, (top - 2 * ms) / ms), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(size, ImGuiCond_Always);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+        ImGui::Begin(id, nullptr, flags);
+        ImGui::PopStyleVar();
+        ImGui::SetCursorPos(ImVec2(0, 0));
+        if (ImGui::InvisibleButton("##click", size)) ImGui::OpenPopup("##track_scale");
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("Click to set the scale of this track");
+        trackScalePopup(plot, trackIdx, r, pending);
+        ImGui::End();
+    }
+}
+
 void drawImGuiDataLabels(Manager::GwPlot* plot,
                          float gap,
                          float overlayHeight,
@@ -535,7 +567,7 @@ void drawImGuiDataLabels(Manager::GwPlot* plot,
         std::snprintf(winLabel, sizeof(winLabel),
                       "##datalabel_trk%zu", ti);
 
-        if (!place.name) {
+        if (!place.name || trk.kind == HGW::BIGWIG) {  // the name of a bigWig is not drawn
             if (editingIndex == thisIdx) editingIndex = -1;  // its box has scrolled away
             if (place.shown) trackButtons();
         } else if (editingIndex == thisIdx) {
@@ -612,6 +644,8 @@ void drawImGuiDataLabels(Manager::GwPlot* plot,
 
             trackButtons();
         }
+
+        if (trk.isSignal()) drawTrackScaleLabels(plot, (int)ti, trackY, gap, flags, pending);
 
         // "GT: sample" labels of a VCF/BCF track's genotype rows: same box as drawTrackGenotypes()
         const int nSamples = (int)trk.sampleNames.size();

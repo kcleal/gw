@@ -17,6 +17,7 @@
 #include "htslib/sam.h"
 
 #include "export_definitions.h"
+#include "tag_groups.h"
 #include "themes.h"
 #include "utils.h"
 
@@ -218,6 +219,7 @@ namespace Segs {
         std::vector<Align> readQueue;
         map_t linked;
         std::vector<int> sortLevels;
+        TagGroups tagGroups;  // of a 'sort tag'
         float xScaling, xOffset, yOffset, yPixels, xPixels;
         float regionPixels;
         // Geometry of this collection's alignment pane, copied from GwPlot::panes by setScaling().
@@ -272,6 +274,9 @@ namespace Segs {
 
     // Used to get sorting codes before using findY functions
     int getSortCodes(std::vector<Align> &aligns, int n, BS::thread_pool &pool, Utils::Region *region);
+    // As above, and makes the groups of a tag sort. When those change, reads already in rows are taken
+    // out of them, to be placed again
+    int getSortCodes(ReadCollection &cl, sam_hdr_t *hdr, Themes::IniOptions &opts, BS::thread_pool &pool, Utils::Region *region);
 
     // Finds the first row a read fits on in O(log rows). Read stacking is
     // first-fit, and a plain scan over the rows costs rows x reads, which stalls

@@ -143,9 +143,16 @@ await viewer.loadTrack('https://hgdownload.soe.ucsc.edu/gbdb/hg38/mane/mane.bb',
 await viewer.navigate('chr11:5226990-5227035');
 ```
 
-Commands reject with GW's error text (for example a URL that cannot be opened).
+`command` resolves to the text GW prints, when its result has been drawn, and rejects with GW's
+error text (for example a URL that cannot be opened). Calls wait for the files in `params` to open.
 Embedded, GW does not take the keyboard until it is clicked, so a host such as a
 slide deck keeps its keys; pass `focus: true` (or `?focus=1`) to focus on start.
+
+### Scripts on the page itself
+
+A page that is GW, not a host of it, has `window.gw`: `await gw.ready`, `await gw.run('filter mapq >= 20')`
+(resolves to `{ok, output, error, state}`), `gw.state()` and `gw.commands()`. The user guide's AI agents page
+(`docs/guide/agents.md`) describes it, and `test/test_wasm_page_script.mjs` checks it without a build.
 
 ### Startup from the URL
 

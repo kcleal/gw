@@ -388,15 +388,41 @@
         progressEl.style.display = 'none';
         statusEl.textContent = (wasRunning?'GW runtime error: ':'GW could not start: ') + reason;
         notifyHost('error',{error:String(reason)});
+        failCommands('GW has stopped: '+reason);
       }
     };
 
+    // textOnly: for scripts, 'help' gives its text instead of opening the Help window over the view
     Module.gwCommandQueue=[];
-    function runLocalCommand(text){
+    function runLocalCommand(text,textOnly){
+      if(stopped)return Promise.reject(new Error(stopped));
       if(typeof text!=='string' || !text.trim() || text.length>4096 || /[\r\n]/.test(text) || /^(q|quit|exit)( |$)/.test(text))
-        return Promise.reject(new Error('Invalid browser command'));
-      return new Promise(function(resolve,reject){Module.gwCommandQueue.push({text:text,resolve:resolve,reject:reject});});
+        return Promise.reject(new Error("Invalid browser command: give one GW command, without line breaks. 'quit' is not available"));
+      return new Promise(function(resolve,reject){Module.gwCommandQueue.push({text:text,textOnly:!!textOnly,resolve:resolve,reject:reject});});
     }
+    // Nothing waits for ever once GW has stopped
+    var stopped='';
+    function failCommands(reason){
+      stopped=reason;
+      var waiting=[Module.gwActiveCommand,Module.gwDrawing&&Module.gwDrawing.action].concat(Module.gwCommandQueue);
+      Module.gwActiveCommand=Module.gwDrawing=null;Module.gwCommandQueue=[];
+      waiting.forEach(function(action){if(action)action.reject(new Error(reason));});
+      pageReady({ok:false,output:'',error:reason,state:Module.gwLastState?Module.gwLastState.shared:null});
+    }
+    // Browsers give no animation frames to a page in the background, or a frame scrolled out of view, so
+    // GW would not run a script's commands until someone looked at it. While there is work to do, a timer
+    // draws the frames instead.
+    var browserFrame=window.requestAnimationFrame.bind(window),framesWanted=new Map();
+    window.requestAnimationFrame=function(callback){
+      function once(){if(framesWanted.delete(once))callback(performance.now());}
+      framesWanted.set(once,performance.now());
+      return browserFrame(once);
+    };
+    setInterval(function(){
+      if(stopped || (pageIsReady && !Module.gwCommandQueue.length && !Module.gwActiveCommand && !Module.gwDrawing))return;
+      var now=performance.now();
+      Array.from(framesWanted).forEach(function(wanted){if(document.hidden || now-wanted[1]>250)wanted[0]();});
+    },100);
     var onlineModule=import('./online-files.mjs');
     var onlineController;
     Module.gwOnlineCancel=function(){if(!onlineController || Module.gwOnlineCommitting)return;Module.gwOnlineCancelled=true;onlineController.abort();};
@@ -453,14 +479,21 @@
     };
     document.addEventListener('keydown',function(event){if(event.key==='Escape')Module.gwOnlineCancel();});
     Module.gwCompleteCommand=function(output){
-      var action=Module.gwActiveCommand;Module.gwActiveCommand=null;
-      if(!action)return;
-      if(/error|not understood|invalid path/i.test(output))action.reject(new Error(output));
-      else action.resolve(output);
+      if(Module.gwActiveCommand)Module.gwDrawing={action:Module.gwActiveCommand,output:output,frames:0};
+      Module.gwActiveCommand=null;
     };
     var lastState='';
-    Module.gwPublishState=function(state){
+    // Called at the end of every frame. drawAgain: GW will change the picture again in the next one.
+    // A command is answered when the picture shows its result, so a screenshot taken then is right.
+    Module.gwPublishState=function(state,drawAgain){
       Module.gwLastState=state;
+      var drawn=Module.gwDrawing;
+      if(drawn && (!drawAgain || ++drawn.frames>=30)){
+        Module.gwDrawing=null;
+        // Every error GW prints has a line that starts like this
+        if(/^\s*Error:/m.test(drawn.output))drawn.action.reject(new Error(drawn.output));
+        else drawn.action.resolve(drawn.output);
+      }
       var encoded=JSON.stringify(state);
       if(encoded!==lastState){lastState=encoded;notifyHost('state',{value:state});}
     };
@@ -472,14 +505,43 @@
       if(event.source!==parent || event.origin!==hostOrigin || message?.channel!==embedChannel)return;
       if(message.type==='dispose'){notifyHost('disposed');return;}
       if(message.type!=='call')return;
+      await window.gw.ready;  // the files in the link open first
       try{
         var value;
         if(message.method==='snapshot')value=Module.gwLastState;
-        else if(message.method==='action' && message.value.type==='navigate')value=await runLocalCommand(message.value.region);
-        else if(message.method==='action' && message.value.type==='command')value=await runLocalCommand(message.value.text);
+        else if(message.method==='action' && message.value.type==='navigate')value=await runLocalCommand(message.value.region,true);
+        else if(message.method==='action' && message.value.type==='command')value=await runLocalCommand(message.value.text,true);
         else throw new Error('Unsupported local viewer action');
         notifyHost('reply',{id:message.id,value:value});
       }catch(error){notifyHost('reply',{id:message.id,error:error.message});}
+    });
+
+    // ── For scripts and AI agents ─────────────────────────────────────────────
+    // What a script on this page can use to drive GW: see docs/guide/agents.md. It runs the commands
+    // that can be typed in the command box and nothing more. Other sites cannot reach it.
+    var pageIsReady=false, pageReady;
+    function gwResult(output,error){
+      return {ok:!error,output:output,error:error||null,state:window.gw.state()};
+    }
+    window.gw=Object.freeze({
+      // Settles when GW has started and opened what the link asks for. Like run(), it never rejects
+      ready:new Promise(function(resolve){pageReady=function(result){pageIsReady=true;resolve(result);};}),
+      // One command -> {ok, output, error, state}, once its result is drawn. Calls run in turn
+      run:function(text){
+        return window.gw.ready.then(function(){return runLocalCommand(text,true);}).then(
+          function(output){return gwResult(output.trim());},
+          function(error){return gwResult('',error.message.trim().replace(/^Error:\s*/,''));});
+      },
+      // {theme, regions, alignments, alignment_names, tracks, tiled, mode}, or null before GW has started
+      state:function(){return Module.gwLastState?JSON.parse(JSON.stringify(Module.gwLastState.shared)):null;},
+      // [{name, aliases, args, summary, category}]. run('help NAME') gives the manual of one
+      commands:function(){
+        if(!gwRunning)return [];
+        return UTF8ToString(Module._gw_command_list()).split('\n').filter(Boolean).map(function(line){
+          var f=line.split('\t');
+          return {name:f[0],aliases:f[1].split(' ').filter(Boolean),args:f[2],summary:f[3],category:f[4]};
+        });
+      }
     });
 
     function startGW() {
@@ -500,7 +562,7 @@
       // (arrow keys still turn slides); ?focus=1 restores the standalone behaviour.
       if (parent === window || gwParams.get('focus') === '1') gwCanvas.focus();
       notifyHost('ready');
-      runStartupParams();
+      runStartupParams().then(function(errors){pageReady(gwResult('',errors.join('\n')));});
     }
 
     // ── Startup from the page URL ─────────────────────────────────────────────
@@ -532,7 +594,7 @@
     }
     // Served by 'gw --serve-network' or the Share window: open the files being shared, at the view the
     // sharer has now. "@/" stands for this page's own address, whatever name or tunnel it came by.
-    async function openShared() {
+    async function openShared(errors) {
       var here = new URL('./', location.href).href, id = Math.random().toString(36).slice(2), missed = 0;
       var hello = function(gone) { return fetch(here + 'here?id=' + id + (gone ? '&gone=1' : ''), {cache: 'no-store', keepalive: !!gone}); };
       setInterval(function() {
@@ -546,25 +608,36 @@
       for (var i = 0; i < commands.length; ++i) {
         var command = commands[i].replace(' @/', ' ' + here);
         try { await runLocalCommand(command); }
-        catch (error) { showToast(commands[i].split(' ').slice(0, 2).join(' ') + ': ' + error.message, 8000); }
+        catch (error) { errors.push(startupError(commands[i], error)); }
       }
     }
+    function startupError(command, error) {
+      var text = command.split(' ').slice(0, 2).join(' ') + ': ' + error.message.trim();
+      showToast(text, 8000);
+      return text;
+    }
+    // Resolves to the errors, once everything has been opened
     async function runStartupParams() {
-      if (window.GW_SHARED) {
-        await new Promise(function(resolve) { requestAnimationFrame(function() { requestAnimationFrame(resolve); }); });
-        openShared().catch(function(error) { showToast('Could not open the shared files: ' + error.message, 15000); });
-        return;
-      }
-      if (!startupCommands(gwParams, 0).length) return;
+      var errors = [];
       // GW publishes its first state on its first frame
       await new Promise(function(resolve) { requestAnimationFrame(function() { requestAnimationFrame(resolve); }); });
+      if (window.GW_SHARED) {
+        try { await openShared(errors); if (!errors.length) toast.style.display = 'none'; }
+        catch (error) {
+          errors.push('Could not open the shared files: ' + error.message);
+          showToast(errors[errors.length - 1], 15000);
+        }
+        return errors;
+      }
+      if (!startupCommands(gwParams, 0).length) return errors;
       // Names count from BAMs already opened by GW_ARGS (e.g. demo.html's)
       var state = Module.gwLastState && Module.gwLastState.shared;
       var commands = startupCommands(gwParams, state && state.alignments ? state.alignments.length : 0);
       for (var i = 0; i < commands.length; ++i) {
         try { await runLocalCommand(commands[i]); }
-        catch (error) { showToast(commands[i].split(' ').slice(0, 2).join(' ') + ': ' + error.message, 8000); }
+        catch (error) { errors.push(startupError(commands[i], error)); }
       }
+      return errors;
     }
 
     window.onerror = function(msg, source, line, column, error) { console.error(error && error.stack || msg); Module.onAbort(msg); };

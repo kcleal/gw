@@ -155,12 +155,17 @@ void open(Manager::GwPlot* p,const Entry& entry,bool asTrack,bool check,bool val
     auto e=validated?entry:validate(entry,contigsFor(p,entry.category=="reference"),check);
     rememberIndexes(e);
     if(e.category=="reference"){
-        std::ostringstream output;p->loadGenome(e.url,output);
+        std::ostringstream output;Notices::Held held;p->loadGenome(e.url,output);
         if(p->reference!=e.url)throw std::runtime_error(output.str().empty()?"Could not load reference":output.str());
+        held.show(p->notices);
         reconcileReferenceView(p);
         if(!e.assembly.empty())p->opts.genome_tag=e.assembly;
         p->loadIdeogramForAssembly(e.assembly);
-    }else{auto path=e.url;if(!p->addTrack(path,true,asTrack,asTrack))throw std::runtime_error("GW could not open this file");}
+    }else{
+        Notices::Held held;auto path=e.url;  // the caller shows what is thrown
+        if(!p->addTrack(path,true,asTrack,asTrack))throw std::runtime_error(held.text().empty()?"GW could not open this file":held.text());
+        held.show(p->notices);
+    }
     std::string refresh="refresh"; std::ostringstream output; Commands::run_command_map(p,refresh,output);
 }
 bool referenceMatches(const Manager::GwPlot* p,const Entry& e){
@@ -178,8 +183,10 @@ std::string openReference(Manager::GwPlot* p,const Entry& e,bool iniTag){
     rememberIndexes(e);
     std::ostringstream output;
     const auto before=p->reference;
+    Notices::Held held;
     p->loadGenome(iniTag?e.assembly:e.url,output);
     if(p->reference==before||!p->fai)return output.str().empty()?"Could not load reference":output.str();
+    held.show(p->notices);
     reconcileReferenceView(p);
     if(!iniTag){p->opts.genome_tag=e.assembly;p->loadIdeogramForAssembly(e.assembly);}
     std::string refresh="refresh";std::ostringstream out;Commands::run_command_map(p,refresh,out);

@@ -88,8 +88,9 @@ namespace Manager {
     };
     static std::deque<WasmInputEvent> wasmInputEvents;
 
-    // Sends GW's view (regions, files, names, mode) to the page and any embedding host
-    static void publishBrowserState(GwPlot* p) {
+    // Sends GW's view (regions, files, names, mode) to the page and any embedding host. drawAgain: the
+    // picture is not finished, as the next frame changes it
+    static void publishBrowserState(GwPlot* p, bool drawAgain=false) {
         std::string browserRegions, browserFiles, browserNames, browserTracks;
         for(const auto& region:p->regions) browserRegions+=region.chrom+":"+std::to_string(region.start+1)+"-"+std::to_string(region.end)+"\n";
         for(const auto& path:p->bam_paths) browserFiles+=path+"\n";
@@ -99,8 +100,8 @@ namespace Manager {
         for(const auto& vt:p->variantTracks) browserTiles+=vt.fileName+"\n";
         EM_ASM({
             var lines=function(ptr){return UTF8ToString(ptr).split(String.fromCharCode(10)).filter(Boolean);};
-            if(Module.gwPublishState)Module.gwPublishState({shared:{theme:UTF8ToString($0),regions:lines($1),alignments:lines($2),alignment_names:lines($3),tracks:lines($4),tiled:lines($5),mode:$6?'tiled':'single'}});
-        },p->opts.theme_str.c_str(),browserRegions.c_str(),browserFiles.c_str(),browserNames.c_str(),browserTracks.c_str(),browserTiles.c_str(),p->mode==Manager::Show::TILED);
+            if(Module.gwPublishState)Module.gwPublishState({shared:{theme:UTF8ToString($0),regions:lines($1),alignments:lines($2),alignment_names:lines($3),tracks:lines($4),tiled:lines($5),mode:$6?'tiled':'single'}},!!$7);
+        },p->opts.theme_str.c_str(),browserRegions.c_str(),browserFiles.c_str(),browserNames.c_str(),browserTracks.c_str(),browserTiles.c_str(),p->mode==Manager::Show::TILED,drawAgain);
     }
 
     static void queueWasmInput(WasmInputEvent event) {
@@ -316,10 +317,12 @@ namespace Manager {
         }
         triggerClose = false;
         window = nullptr;
+        if (goToNamedRegions(this->regions)) regions = this->regions;  // the caller names files after them
 
     }
 
     GwPlot::~GwPlot() {
+        if (indexing.canAsk) Notices::setWindow(nullptr);
         if (window != nullptr) {
             glfwDestroyWindow(window);
         }
@@ -1501,6 +1504,7 @@ namespace Manager {
             std::string resolved = resolve_genome_path(bam_path);
             if (resolved.empty()) {
                 outerr << "Error: could not stream " << bam_path << "\n";
+                notify("Could not stream " + bam_path, bam_path, "Try again", "load \"" + bam_path + "\"");
                 return false;
             }
             bam_path = resolved;
@@ -1509,18 +1513,25 @@ namespace Manager {
         htsFile *f = sam_open(bam_path.c_str(), "r");
         if (!f) {
             outerr << "Error: could not open " << bam_path << "\n";
+            const bool retry = Utils::isRemote(bam_path);
+            notify("Could not open " + bam_path, bam_path, retry ? "Try again" : "", retry ? "load \"" + bam_path + "\"" : "");
             return false;
         }
         hts_set_fai_filename(f, reference.c_str());
         // A file that was cut short: HTSlib's reading threads can wait for ever on one, so it is read without them
         const bool truncated = !Utils::isRemote(bam_path) && hts_check_EOF(f) == 0;
-        if (truncated) outerr << "Warning: " << bam_path << " has no end-of-file marker, it may be incomplete\n";
-        else hts_set_threads(f, opts.threads);
+        if (truncated) {
+            outerr << "Warning: " << bam_path << " has no end-of-file marker, it may be incomplete\n";
+            notify(bam_path + " has no end-of-file marker, so part of it may be missing", bam_path);
+        } else {
+            hts_set_threads(f, opts.threads);
+        }
         sam_hdr_t *hdr = sam_hdr_read(f);
         hts_idx_t *idx = hdr ? sam_index_load2(f, bam_path.c_str(), Online::indexPath(bam_path)) : nullptr;
         if (!hdr || !idx) {
-            outerr << "Error: " << bam_path << (!hdr ? " has no readable SAM header" :
-                " has no readable index; create a BAM/CRAM index before opening it") << "\n";
+            const std::string why = !hdr ? bam_path + " has no readable SAM header" : Index::whyNone(bam_path);
+            outerr << "Error: " << why << "\n";
+            notify(why, bam_path);
             if (idx) hts_idx_destroy(idx);
             if (hdr) sam_hdr_destroy(hdr);
             sam_close(f);
@@ -1530,7 +1541,16 @@ namespace Manager {
         headers.push_back(hdr);
         indexes.push_back(idx);
         bam_paths.push_back(bam_path);
+        noteIndexState(bam_path);
         return true;
+    }
+
+    void GwPlot::noteIndexState(const std::string &path) {
+        const std::string index = Index::outOfDate(path);
+        if (!index.empty()) {  // HTSlib says so in the terminal
+            notify("The index of " + path + " is older than the file, so some of it may not show. If the file has changed since, delete " +
+                   std::filesystem::path(index).filename().string() + " and open the file again to make a new one", path);
+        }
     }
 
     void GwPlot::addVariantTrack(std::string &path, int startIndex, bool cacheStdin, bool useFullPath) {
@@ -1685,6 +1705,7 @@ namespace Manager {
                         l.alleles = alleles;
                         l.genotypes = genotypes;
                     }
+                    v.serial = HGW::GwVariantTrack::nextSerial();
                 }
                 variantTracks.push_back(v);
                 continue;
@@ -1786,6 +1807,7 @@ namespace Manager {
         if (!Utils::writeFileAtomic(path, content)) {
             std::ostream& outerr = terminalOutput ? std::cerr : outStr;
             outerr << termcolor::red << "Error:" << termcolor::reset << " could not write the label file " << path << std::endl;
+            notices.push({"Your labels are not saved: could not write " + path, path}, 300);  // tried again every minute
             return false;
         }
         labelsSaved = path + "\n" + content;
@@ -2030,6 +2052,7 @@ namespace Manager {
             fai = resolveTwoBitReference(reference, opts.ini_path) ? fai_load_quiet(reference.c_str()) : nullptr;
             if (fai == nullptr) {
                 std::cerr << "Error: reference genome could not be opened " << reference << std::endl;
+                notify("The reference genome of this session could not be opened: " + reference, reference, "Open reference", "load");
                 reference.clear();
             } else {
                 std::cout << "Genome:  " << reference << std::endl;
@@ -2061,6 +2084,7 @@ namespace Manager {
         collections.clear();
         std::vector<std::string> bamKeys;
         std::vector<std::string> trackKeys;  // the [data] key each opened track came from
+        std::vector<std::string> notFound;
         for (const auto &item: opts.seshIni["data"]) {
             if (Utils::startsWith(item.first, "ideogram") || Utils::startsWith(item.first, "genome")) {
                 continue;
@@ -2068,8 +2092,11 @@ namespace Manager {
             bool maybe_online = Utils::isRemote(item.second);
             if (!maybe_online && !std::filesystem::exists(item.second)) {
                 std::cerr << item.first << " data file does not exists: " << item.second << std::endl;
+                notFound.push_back(std::filesystem::path(item.second).filename().string());
                 continue;
             }
+            if (Utils::startsWith(item.first, "track") && askForIndex(item.second, true, true)) continue;
+            if (Utils::startsWith(item.first, "var") && askForIndex(item.second, false, false)) continue;
             try {
             if (Utils::startsWith(item.first, "bam")) {
                 bam_paths.push_back(item.second);
@@ -2091,7 +2118,14 @@ namespace Manager {
             } catch (...) {  // the rest of the session is still worth opening
                 if (Utils::startsWith(item.first, "track") && tracks.size() > trackKeys.size()) tracks.pop_back();
                 std::cerr << "Warning: could not open " << item.first << " of the session: " << item.second << std::endl;
+                notify("Could not open " + item.second + ", from the session", item.second);
             }
+        }
+        if (!notFound.empty()) {
+            std::string names;
+            for (size_t i = 0; i < notFound.size() && i < 4; ++i) names += (i ? ", " : "") + notFound[i];
+            if (notFound.size() > 4) names += " and " + std::to_string(notFound.size() - 4) + " more";
+            notify("The session has files that were not found: " + names);
         }
 
         if (mode == Show::TILED && variantTracks.empty()) {
@@ -2137,7 +2171,7 @@ namespace Manager {
         auto sessionBams = bam_paths;
         bam_paths.clear();
         for (size_t i = 0; i < sessionBams.size(); ++i) {
-            if (!addBam(sessionBams[i])) continue;
+            if (askForIndex(sessionBams[i], true, true) || !addBam(sessionBams[i])) continue;
             if (opts.seshIni["show"].has("bam_hidden" + bamKeys[i].substr(3)))
                 hiddenBams.insert(headers.back());
             const std::string heightKey = "bam_height" + bamKeys[i].substr(3);
@@ -2175,6 +2209,8 @@ namespace Manager {
         for (size_t i = 0; i < tracks.size() && i < trackKeys.size(); ++i) {
             tracks[i].hidden = show.has("track_hidden" + trackKeys[i].substr(5));
             tracks[i].scrollRows = show.has("track_scroll" + trackKeys[i].substr(5));
+            const std::string scaleKey = "track_scale" + trackKeys[i].substr(5);
+            if (show.has(scaleKey)) tracks[i].setScale(show[scaleKey]);
             const std::string key = "track_height" + trackKeys[i].substr(5);
             if (!show.has(key)) continue;
             try {
@@ -2189,6 +2225,9 @@ namespace Manager {
             int option = 0, pos = 0;
             if (std::sscanf(show[key].c_str(), "%d:%d", &option, &pos) == 2) {
                 regions[i].sortOption = static_cast<Utils::SortType>(option);
+                // Not one of ours: a tag sort holds the name of its tag
+                if (Utils::isTagSort(regions[i].sortOption) && !Utils::isTagName(Utils::sortTag(regions[i].sortOption)))
+                    regions[i].sortOption = Utils::SortType::NONE;
                 regions[i].sortPos = pos;
             }
         }
@@ -2274,6 +2313,9 @@ namespace Manager {
                 }
                 if (item.hidden) extraShow.emplace_back("track_hidden" + std::to_string(track_paths.size()), "1");
                 if (item.scrollRows) extraShow.emplace_back("track_scroll" + std::to_string(track_paths.size()), "1");
+                if (item.scale != HGW::GwTrack::Scale::Auto) {
+                    extraShow.emplace_back("track_scale" + std::to_string(track_paths.size()), item.scaleText());
+                }
                 track_paths.push_back(item.path);
             }
         }
@@ -2313,7 +2355,8 @@ namespace Manager {
     }
 
     int GwPlot::startUI(GrDirectContext *sContext, SkSurface *sSurface, int delay, std::vector<std::string> &extra_commands) {
-
+        Notices::setWindow(&notices);
+        indexing.canAsk = true;
         if (!opts.session_file.empty() && reference.empty()) {
             std::cout << "Loading session: " << opts.session_file << std::endl;
             loadSession();
@@ -2338,7 +2381,9 @@ namespace Manager {
         opts.theme.setAlphas();
         GLFWwindow *wind = this->window;
 
-        if (!extra_commands.empty()) {
+        if (!indexing.files.empty()) {
+            indexing.commands = extra_commands;
+        } else if (!extra_commands.empty()) {
             for (const auto& command: extra_commands) {
                 inputText = command;
                 commandProcessed();
@@ -2585,6 +2630,7 @@ namespace Manager {
             }
 
         }
+        indexing.stop();
         saveLabels();
         saveSession();
         if (wasResized) {
@@ -2602,6 +2648,7 @@ namespace Manager {
     int GwPlot::startUIwasm(GrDirectContext* sContext, SkSurface* sSurface, GLFWwindow* wind,
                             int delay,
                             std::chrono::high_resolution_clock::time_point autoSaveTimer) {
+        Notices::setWindow(&notices);
         // Local struct keeps all per-frame state alive beyond the stack frame.
         // Being inside a GwPlot member function, the non-capturing lambda below
         // inherits full private-member access per C++ [expr.prim.lambda].
@@ -2646,7 +2693,7 @@ namespace Manager {
             // Browser-host commands execute inside GW's normal frame callback,
             // so lazy File reads can suspend through the same Asyncify stack.
             char* browserCommand = reinterpret_cast<char*>(EM_ASM_PTR({
-                if(!Module.gwCommandQueue || !Module.gwCommandQueue.length) return 0;
+                if(!Module.gwCommandQueue || !Module.gwCommandQueue.length || Module.gwDrawing) return 0;
                 Module.gwActiveCommand=Module.gwCommandQueue.shift();
                 var text=Module.gwActiveCommand.text;
                 var bytes=lengthBytesUTF8(text)+1;var ptr=_malloc(bytes);
@@ -2661,7 +2708,15 @@ namespace Manager {
                         auto entries=Online::parseCatalogue(command.substr(12),true);
                         if(entries.empty()||entries.size()>16)throw std::runtime_error("Expected 1..16 online resources");
                         Online::openGroup(p,entries,EM_ASM_INT({return Module.gwOnlineAsTrack?1:0;}),EM_ASM_INT({return Module.gwOnlineCheckAssembly?1:0;}),false,EM_ASM_INT({return Module.gwOnlineAsTable?1:0;}));
-                    }else Commands::run_command_map(p,command,output);
+                    }else{
+                        // 'help', and 'load' alone, open a window if they can. A script wants the text instead
+                        const Help::Command* asked=Help::findCommand(command);
+                        const bool textOnly=asked && (std::string(asked->name)=="help" || command=="load") && EM_ASM_INT({return Module.gwActiveCommand.textOnly?1:0;});
+                        const bool overlay=p->showUIOverlay;
+                        if(textOnly)p->showUIOverlay=false;
+                        Commands::run_command_map(p,command,output);
+                        if(textOnly)p->showUIOverlay=overlay;
+                    }
                 }
                 catch(const std::runtime_error& error) {output << "Error: " << error.what();}
                 catch(...) {output << "Error: could not complete browser command";}
@@ -2762,7 +2817,7 @@ namespace Manager {
             sCtx->resetContext();  // ImGui changed GL state behind Skia's back
             p->redraw = uiRedraw;
             glfwSwapBuffers(s.wind);
-            publishBrowserState(p);
+            publishBrowserState(p, p->redraw || p->resizeTriggered);
 
 
             while (p->imageCacheQueue.size() > 100) { p->imageCacheQueue.pop_front(); }
@@ -2904,7 +2959,7 @@ namespace Manager {
                                                  (bool) opts.max_coverage, filters, pool, parse_mods_threshold,
                                                  opts.soft_clip_threshold > 0);
 
-                    int sort_state = Segs::getSortCodes(collections[idx].readQueue, opts.threads, pool, reg);
+                    int sort_state = Segs::getSortCodes(collections[idx], hdr_ptr, opts, pool, reg);
                     int maxY = Segs::findY(collections[idx], collections[idx].readQueue, opts.link_op, opts,
                                            false, sort_state);
                     samMaxY = maxY;
@@ -3563,6 +3618,9 @@ namespace Manager {
                 } else if (cl.rows != pane.rows) {
                     cl.rows = pane.rows;
                     if (!cl.readQueue.empty()) {
+                        // Fewer rows hold fewer groups of a tag sort
+                        if (Utils::isTagSort(cl.region->sortOption) && cl.bamIdx >= 0 && cl.bamIdx < (int)headers.size())
+                            Segs::getSortCodes(cl, headers[cl.bamIdx], opts, pool, cl.region);
                         cl.levelsStart.clear();
                         cl.levelsEnd.clear();
                         cl.linked.clear();
@@ -4118,6 +4176,7 @@ namespace Manager {
         ctx.gap = gap;
         ctx.bamGap = bamGap;
         ctx.monitorScale = monitorScale;
+        ctx.hintSpace = showUIOverlay && mode == Show::SINGLE ? 24 * monitorScale + fonts.overlayHeight * 1.2f : 0;
         ctx.trackY = trackY;
         ctx.covY = covY;
         ctx.yScaling = yScaling;
@@ -4431,6 +4490,7 @@ namespace Manager {
 #ifndef __EMSCRIPTEN__
         Menu::drawImGuiShareDialog(this, &shareDialogOpen);
         Share::update(*this);
+        Menu::drawImGuiIndexDialog(this, redraw);
 #endif
         if (redraw && !redraw_before) {
             processed = false;
@@ -4472,6 +4532,7 @@ namespace Manager {
             redraw = true;
         }
         Menu::drawImGuiCommandStatus(this);
+        Menu::drawImGuiNotices(this, redraw);
         redraw_before = redraw;
         Menu::drawImGuiCommandBar(this, redraw);  // last, so Escape in the bar is seen before other windows act on it
         if (redraw && !redraw_before) {

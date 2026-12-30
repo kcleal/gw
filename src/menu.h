@@ -41,6 +41,7 @@
 #include "include/core/SkSurface.h"
 
 #include "menu_components/imgui/imgui_circos.h"  // drawImGuiCircos, visitVariantRow
+#include "menu_components/imgui/imgui_variant_queue.h"
 
 
 namespace Manager { class GwPlot; }  // forward declaration
@@ -105,6 +106,10 @@ namespace Menu {
     // Close-file dialog: lists open BAM/CRAM, track, and variant files for removal.
     void drawImGuiCloseDialog(Manager::GwPlot* plot, bool* p_open, bool& redraw);
     void drawImGuiShareDialog(Manager::GwPlot* plot, bool* p_open);
+    // Asks whether to make the index of files that have none, and shows how far it is
+    void drawImGuiIndexDialog(Manager::GwPlot* plot, bool& redraw);
+    // Errors and other short messages at the foot of the plot, see notices.h
+    void drawImGuiNotices(Manager::GwPlot* plot, bool& redraw);
     void drawImGuiQuitDialog(Manager::GwPlot* plot, bool& redraw);
 
     // Ask-before-close confirmation for destructive track/file close actions.

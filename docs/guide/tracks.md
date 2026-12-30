@@ -25,10 +25,13 @@ For a VCF/BCF, GW asks whether to load it as an annotation track, as
 both.
 
 Files may be plain or compressed (`.gz`, `.bgz`). A compressed BED file with a tabix index is read a
-region at a time; without one it is read whole. narrowPeak and broadPeak files open as BED. A file that
+region at a time; without one it is read whole, and for a large file GW offers to build the index. narrowPeak and broadPeak files open as BED. A file that
 names chromosomes `1` where the genome has `chr1`, or the other way round, still lines up.
 
 BED features with an `itemRgb` colour are drawn in it.
+
+Type the name of a feature to go to it. In a bigBed this works if the file has a name index, as many from
+UCSC do (made with `bedToBigBed -extraIndex=name`): give the whole name.
 
 ## Working with tracks
 
@@ -83,6 +86,28 @@ The same switch is the `track-scroll` command:
 
     track-scroll 0 scroll
     track-scroll genes fit
+
+## Signal scales
+
+A bigWig or bedGraph track shows the top of its scale as a number (and the bottom, when that is not
+0). Each region follows its own values unless you choose another scale: click the number, or
+**Scale** on the track's row in **Main menu → Tracks**.
+
+| Scale | |
+|-------|---|
+| Automatic | Each region follows the values in it |
+| Same in every region | One scale for this track, from the values in view |
+| Shared between tracks | One scale for all the tracks with this choice, in every region |
+| Fixed | From the bottom to the top you type. Values that run off it are capped with a line |
+
+**Use for every signal track** gives the same choice to all of them. In a grid of variant images, each
+image has its own shared scale; use a fixed one to compare images. The same is the `track-scale`
+command:
+
+    track-scale 0 10          # 0 to 10
+    track-scale 0 -5 5
+    track-scale all shared
+    track-scale 0 auto
 
 ## Feature labels
 

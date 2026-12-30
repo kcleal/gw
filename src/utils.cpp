@@ -273,6 +273,22 @@ namespace Utils {
         return groups;
     }
 
+    bool isTagName(const std::string& s) {
+        auto letter = [](char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); };
+        return s.size() == 2 && letter(s[0]) && (letter(s[1]) || (s[1] >= '0' && s[1] <= '9'));
+    }
+
+    std::string sortTag(SortType s) {
+        if (!isTagSort(s)) return "";
+        return {(char)(s >> 8 & 127), (char)(s >> 15 & 127)};
+    }
+
+    std::string sortWords(SortType s) {
+        if (isTagSort(s)) return "tag " + sortTag(s);
+        for (const auto& g : sortGroups()) if (g.type == sortGroup(s)) return g.command;
+        return "";
+    }
+
     std::string sortGroupLabel(SortType group, int category) {
         switch (sortGroup(group)) {
             case STRAND: return category == 0 ? "Forward" : "Reverse";
@@ -672,8 +688,9 @@ namespace Utils {
 
     void saveLabels(Utils::Label &l, std::ostream &fileOut, std::string &dateStr, std::string &variantFileName) {
         const bool unchanged = (l.contains_parsed_label && l.i == l.ori_i) || (!l.contains_parsed_label && l.i > 0);
-        // The date of labelling, not of each later save
-        if (!unchanged && l.savedDate.empty()) l.savedDate = dateStr;
+        // The date of labelling, not of each later save. A label set by hand to what it was already has one
+        // too: it is how the next session knows that the variant was looked at
+        if ((!unchanged || l.clicked) && l.savedDate.empty()) l.savedDate = dateStr;
         fileOut << l.chrom << "\t" << l.pos + 1 << "\t" << l.variantId << "\t" << l.current() << "\t" << l.vartype << "\t" <<
         l.savedDate << "\t" << variantFileName << "\t" << l.comment << "\t" << (l.alleles.empty() ? "." : l.alleles) <<
         "\t" << ONE_BASED << '\n';  // no per-line flush; the stream is flushed when closed

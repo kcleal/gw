@@ -32,6 +32,7 @@ description: Keyboard shortcuts in GW
 | redo | `COMMAND` / `CTRL` + `SHIFT` + `Z`, or `CTRL` + `Y` |
 | repeat last command | `CTRL` + `R` |
 | next / previous variant, or page of tiles | `COMMAND` / `CTRL` + `LEFT` / `RIGHT` |
+| next variant without a label | `N` |
 | back / forward through the places visited | `ALT` + `LEFT` / `RIGHT` |
 | next / previous feature of a track | `COMMAND` / `CTRL` + `F` / `B` |
 | label the variant in the alignment view | `1` - `9` |

@@ -116,7 +116,7 @@ The second button (2) holds switches for what is drawn.
   modifications, the cursor line, template-length y-axis, expanded tracks, log2 coverage and
   amino-acid translation
 - **Sort** — group reads by strand, haplotype, pair orientation, first-in-pair strand, read order,
-  or the supplementary, duplicate or split-read status
+  the supplementary, duplicate or split-read status, or the read group (`RG`) and other tags of the reads
 - **Hide** — duplicates, secondary or supplementary reads, MAPQ 0 reads; **Clear filters** removes
   them. Alignment files and tracks are listed below: ticked ones are hidden
 - **Link** — draw lines between reads of a structural variant, or all read pairs
@@ -137,7 +137,7 @@ right of the window, where it shares the dock with the popups and the Variants t
 | **Introns** | Toggle the splice-junction track |
 | **Markers & ROI** | Add, visit and clear markers and regions of interest. Type a position, or press **Select on plot** and click the plot to place a marker, or **Drag on plot** and drag across it to mark a region of interest (`ESC` cancels). Pick a region of interest's **Colour** before adding it; **Theme colour** goes back to the theme's |
 | **Save** | Save a PNG, SVG or PDF image, the visible alignments (BAM/SAM), or the session |
-| **Sort** | Group reads (strand, haplotype, pair orientation and more) and sort by the base at a position |
+| **Sort** | Group reads (strand, haplotype, pair orientation, read group or any tag) and sort by the base at a position |
 
 ## Tracks panel
 
@@ -160,6 +160,11 @@ alignments, or copy the record as SAM. Popups stay open while you browse.
 ![Read popup with the sequence around the clicked base]({{ site.baseurl }}/assets/images/v2/read_popup.png)
 
 Click the coverage for per-base counts, or a track feature for its fields.
+
+The coverage popup counts the reads in the coverage plot, so those hidden by a filter are left out. The depth is the
+reads with a base there, and each base is a percentage of it. Reads with a deletion there are not part of the
+depth: deletions, and insertions just before the base, are percentages of the depth and deletions together. In a
+view too large to load reads only the depth is shown, estimated from the index beyond `max-view`.
 
 ![Coverage popup]({{ site.baseurl }}/assets/images/v2/coverage_popup.png){: width="489" }
 
@@ -192,6 +197,12 @@ For a command that sets something, the bar also says what it is now, e.g. `mods`
 
 `↑` / `↓` step through command history. See
 [Commands]({{ site.baseurl }}/guide/commands.html) for the full list.
+
+## Messages
+
+When something goes wrong, such as a file that cannot be opened, a message appears above the command
+bar for a few seconds. Click it to close it sooner. Some have a button that helps, such as **Try again** or
+**Open reference**. The answer to a command you typed is in **Main menu → Output** instead.
 
 ## Choosing a reference genome
 

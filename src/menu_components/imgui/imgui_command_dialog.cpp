@@ -63,6 +63,7 @@ static std::string execCommand(Manager::GwPlot* plot,
 {
     if (plot->remoteCommand) { plot->remoteCommand(cmd_str); return ""; }
     std::string cmd = cmd_str;
+    Notices::Held held;
     std::ostringstream capture;
     Commands::run_command_map(plot, cmd, capture);
 
@@ -74,7 +75,7 @@ static std::string execCommand(Manager::GwPlot* plot,
     std::ostream& termOut = plot->terminalOutput ? std::cout : plot->outStr;
     termOut << captured;
 
-    appendCommandOutput(plot, captured);
+    plot->showCommandOutput(captured, held);
     redraw = true;
     return captured;
 }
@@ -351,8 +352,6 @@ void drawImGuiCommandDialog(Manager::GwPlot* plot,
     static bool pattern_include[nPatterns] = {};
     static bool pattern_exclude[nPatterns] = {};
 
-    static int sort_choice = 0;      // 0=none, otherwise 1 + index into Utils::sortGroups()
-    static int prev_sort_choice = 0;
     static char sort_pos[64] = {};
 
     static const char* flag_labels[] = {
@@ -974,21 +973,33 @@ void drawImGuiCommandDialog(Manager::GwPlot* plot,
 
     if (Themes::UI::collapsingHeader("Sort")) {
 
-        const auto& sortGroups = Utils::sortGroups();
+        // What was last picked here, for the browser viewer: the server may have been sorted otherwise since
+        static Utils::SortType remoteSort = Utils::SortType::NONE;
+        const bool remote = (bool)plot->remoteCommand;
+        const Utils::SortType sorted = remote ? remoteSort : Utils::sortGroup(currentSort(plot));
+        const auto tags = sortTagChoices(plot);
+        const char* sortLabel = "None";
+        for (const auto& g : Utils::sortGroups()) if (g.type == sorted) sortLabel = g.label;
+        for (const auto& t : tags) if (t.sort == sorted) sortLabel = t.label.c_str();
+        auto sortBy = [&](Utils::SortType sort) {
+            remoteSort = sort;
+            execCommand(plot, sort == Utils::SortType::NONE ? "refresh" : sortCommand(sort), redraw);
+        };
         ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
-        if (ImGui::BeginCombo("##sort_group", sort_choice == 0 ? "None" : sortGroups[sort_choice - 1].label)) {
-            if (ImGui::Selectable("None", sort_choice == 0)) sort_choice = 0;
-            for (int i = 0; i < (int)sortGroups.size(); ++i) {
-                if (ImGui::Selectable(sortGroups[i].label, sort_choice == i + 1)) sort_choice = i + 1;
+        if (ImGui::BeginCombo("##sort_group", sortLabel, ImGuiComboFlags_HeightLarge)) {
+            const bool none = sorted == Utils::SortType::NONE;
+            if (ImGui::Selectable("None", none) && (remote || currentSort(plot) != Utils::SortType::NONE)) sortBy(Utils::SortType::NONE);
+            for (const auto& g : Utils::sortGroups()) {
+                if (ImGui::Selectable(g.label, sorted == g.type) && (remote || sorted != g.type)) sortBy(g.type);
+            }
+            if (!tags.empty()) ImGui::Separator();
+            for (const auto& t : tags) {
+                if (ImGui::Selectable(t.label.c_str(), sorted == t.sort) && (remote || sorted != t.sort)) sortBy(t.sort);
             }
             ImGui::EndCombo();
         }
-
-        if (sort_choice != prev_sort_choice) {
-            prev_sort_choice = sort_choice;
-            execCommand(plot, sort_choice == 0 ? std::string("refresh")
-                                               : std::string("sort ") + sortGroups[sort_choice - 1].command, redraw);
-        }
+        const std::string tag = sortTagField(ImGui::GetContentRegionAvail().x);
+        if (!tag.empty()) sortBy(sortForTag(tag));
 
         ImGui::SetNextItemWidth(
             ImGui::GetContentRegionAvail().x - 60.f - ImGui::GetFrameHeight());
@@ -1005,11 +1016,7 @@ void drawImGuiCommandDialog(Manager::GwPlot* plot,
         if ((ImGui::Button("Apply") || enter_pressed) &&
             sort_pos[0])
         {
-            std::string cmd = "sort ";
-            if (sort_choice > 0) cmd += std::string(sortGroups[sort_choice - 1].command) + " ";
-            cmd += sort_pos;
-
-            execCommand(plot, cmd, redraw);
+            execCommand(plot, sortCommand(sorted, sort_pos), redraw);
             sort_pos[0] = '\0';
         }
         ImGui::SameLine();

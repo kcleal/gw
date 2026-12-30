@@ -151,9 +151,6 @@ void drawImGuiOpenDialog(Manager::GwPlot* plot,
     static std::vector<std::string> pendingUnknownFiles;
     static int unknownKind = 0;
 
-    static std::string openFileError;
-    static float openFileErrorTimer = 0.f;
-
     // Genome-tag input shown after a FASTA is selected in the file browser.
     static bool showGenomeTagDialog = false;
     static std::string pendingGenomePath;
@@ -234,7 +231,6 @@ void drawImGuiOpenDialog(Manager::GwPlot* plot,
 
     // Send one chosen file to the right loader. FASTA and variant files are held for their
     // own follow-up dialogs, which finishRouting() opens
-    static std::vector<std::string> failedFiles;
     auto routeFile = [&](const std::string& path) {
         const std::filesystem::path sel(path);
         if (isFastaPath(sel)) {
@@ -243,9 +239,7 @@ void drawImGuiOpenDialog(Manager::GwPlot* plot,
             pendingVariantFiles.push_back(path);
         } else {
             std::string trackPath = path;  // addTrack takes a non-const reference
-            if (!plot->addTrack(trackPath, true, plot->opts.vcf_as_tracks, plot->opts.bed_as_tracks))
-                failedFiles.push_back(sel.filename().string());
-            else
+            if (plot->addTrack(trackPath, true, plot->opts.vcf_as_tracks, plot->opts.bed_as_tracks))
                 plot->rememberRecent("recent-files", path);
         }
     };
@@ -254,15 +248,6 @@ void drawImGuiOpenDialog(Manager::GwPlot* plot,
             showGenomeTagDialog = true;
         else if (!pendingVariantFiles.empty())
             showVariantDialog = true;
-        if (!failedFiles.empty()) {
-            openFileError = "Could not open: ";
-            for (size_t i = 0; i < failedFiles.size(); ++i) {
-                if (i > 0) openFileError += ", ";
-                openFileError += failedFiles[i];
-            }
-            openFileErrorTimer = 4.0f;
-            failedFiles.clear();
-        }
     };
 
     // Handle selection
@@ -425,16 +410,9 @@ void drawImGuiOpenDialog(Manager::GwPlot* plot,
         ImGui::Checkbox("Annotation track", &asTrack);
         ImGui::BeginDisabled(!asTiles && !asTrack);
         if (ImGui::Button("Open")) {
-            std::string failed;
             for (auto& f : pendingVariantFiles) {
-                bool ok = true;
-                if (asTiles) ok = plot->addTrack(f, true, false, false) && ok;
-                if (asTrack) ok = plot->addTrack(f, true, true, true) && ok;
-                if (!ok) failed += (failed.empty() ? "" : ", ") + std::filesystem::path(f).filename().string();
-            }
-            if (!failed.empty()) {
-                openFileError = "Could not open: " + failed;
-                openFileErrorTimer = 4.0f;
+                if (asTiles) plot->addTrack(f, true, false, false);
+                if (asTrack) plot->addTrack(f, true, true, true);
             }
             pendingVariantFiles.clear(); showVariantDialog=false;
             redraw=true;plot->processed=false;ImGui::CloseCurrentPopup();
@@ -449,45 +427,6 @@ void drawImGuiOpenDialog(Manager::GwPlot* plot,
         }
 
         ImGui::EndPopup();
-    }
-
-    // -------------------------------------------------------------------------
-    // Error toast
-    // -------------------------------------------------------------------------
-
-    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) openFileErrorTimer = 0.f;
-    if (openFileErrorTimer > 0.f) {
-
-        openFileErrorTimer -= ImGui::GetIO().DeltaTime;
-
-        ImGuiIO& io = ImGui::GetIO();
-
-        ImGui::SetNextWindowPos(
-            ImVec2(io.DisplaySize.x * 0.5f,
-                   io.DisplaySize.y - 40.f),
-            ImGuiCond_Always,
-            ImVec2(0.5f, 0.5f));
-
-        ImGui::PushStyleColor(
-            ImGuiCol_WindowBg,
-            ImVec4(0.6f, 0.1f, 0.1f, 0.9f));
-
-        ImGui::Begin(
-            "##OpenFileError",
-            nullptr,
-            ImGuiWindowFlags_NoDecoration |
-            ImGuiWindowFlags_AlwaysAutoResize |
-            ImGuiWindowFlags_NoMove |
-            ImGuiWindowFlags_NoFocusOnAppearing |
-            ImGuiWindowFlags_NoNav);
-
-        ImGui::TextUnformatted(openFileError.c_str());
-        ImGui::End();
-        ImGui::PopStyleColor();
-
-        if (openFileErrorTimer <= 0.f) {
-            openFileError.clear();
-        }
     }
 }
 

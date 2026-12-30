@@ -70,6 +70,7 @@ jobs:
        with:
          name: mingw-${{ matrix.sys }}
          path: ${{ github.workspace }}/*.exe
+         retention-days: 14
 
   # Only when the workflow is run by hand ("Run workflow"; untick 'release' to build without publishing).
   # GitHub is short of Apple silicon Macs and cancels a job that waits 15 minutes for one, which marked
@@ -186,6 +187,7 @@ jobs:
         with:
           name: gw_macos_${{ matrix.arch }}
           path: ./*.dmg
+          retention-days: 14
 
   deb-package:
     runs-on: ubuntu-22.04
@@ -280,6 +282,7 @@ jobs:
         with:
           name: debian-package
           path: /home/runner/work/gw/*.deb
+          retention-days: 14
 
   # Manual release: Actions tab -> gw -> "Run workflow" on master. Runs only after every build
   # above has passed, and publishes the release with all files attached in one step, so

@@ -13,6 +13,7 @@
 #include "BS_thread_pool.h"
 #include "cli_interface.h"
 #include "glob_cpp.hpp"
+#include "help.h"
 #include "hts_funcs.h"
 #include "plot_manager.h"
 #include "share.h"
@@ -86,6 +87,16 @@ extern "C" EMSCRIPTEN_KEEPALIVE void gw_text_key(int key) {
 extern "C" EMSCRIPTEN_KEEPALIVE void gw_cancel_press() {
     if (g_wasm_plot) g_wasm_plot->cancelPointerPress();
 }
+// GW's commands for scripts on the page: a line each, with name, aliases, arguments, summary and category
+extern "C" EMSCRIPTEN_KEEPALIVE const char* gw_command_list() {
+    static const std::string list = [] {
+        std::string text;
+        for (const auto& c : Help::commands())
+            text += std::string(c.name) + '\t' + c.aliases + '\t' + c.args + '\t' + c.summary + '\t' + Help::categoryName(c.category) + '\n';
+        return text;
+    }();
+    return list.c_str();
+}
 #endif
 
 
@@ -132,6 +143,14 @@ int main(int argc, char *argv[]) try {
         std::cerr << "Labels written to " << out_vcf << "\n";
         return EXIT_SUCCESS;
     }
+    if (program.is_used("--build-index")) {
+        std::vector<std::string> paths = options.bamPaths;
+        paths.insert(paths.end(), options.tracks.begin(), options.tracks.end());
+        if (program.is_used("--variants")) {
+            for (const auto &v : program.get<std::vector<std::string>>("--variants")) paths.push_back(v);
+        }
+        if (!Index::buildAll(paths, iopts.threads)) return EXIT_FAILURE;
+    }
     int failures = 0;  // without a window: images not written and commands that failed
 
 #ifndef __EMSCRIPTEN__
@@ -168,7 +187,11 @@ int main(int argc, char *argv[]) try {
             previousSession = iopts.session_file;
             iopts.session_file = "";
         }
+        // The window asks about files that lack an index, and opens them after
+        const std::vector<std::string> bamsToAsk = Index::takeMissing(options.bamPaths), tracksToAsk = Index::takeMissing(options.tracks);
         Manager::GwPlot plotter = Manager::GwPlot(options.genome, options.bamPaths, iopts, options.regions, options.tracks);
+        plotter.indexing.canAsk = true;
+        for (const auto &files : {bamsToAsk, tracksToAsk}) for (const auto &path : files) plotter.askForIndex(path, true, true);
         // --wait: an empty window that waits for a server or another program to drive it
         const bool waitForInput = program.get<bool>("--wait");
         plotter.startupHints = !waitForInput;
@@ -477,13 +500,17 @@ int main(int argc, char *argv[]) try {
             auto variant_paths = program.get<std::vector<std::string>>("--variants");
             for (auto &v : variant_paths) {
                 bool cacheStdin = (v == "-");
+                if (plotter.askForIndex(v, false, false)) {
+                    plotter.indexing.resumeLabels = program.is_used("--resume");
+                    continue;
+                }
                 plotter.addVariantTrack(v, iopts.start_index, cacheStdin, false);
             }
             // The Variants table, and the Circos plot under it, start docked whatever 'dock_windows' says
             plotter.labelTableDocked = plotter.circosDocked = true;
             if (program.is_used("--resume")) plotter.resumeLabelling();
             // Variant files open on their first variant in the alignment view; Tab shows the tiles
-            if (!plotter.showVariantFileInAlignmentView()) {
+            if (!plotter.showVariantFileInAlignmentView() && !plotter.variantTracks.empty()) {
                 plotter.mode = Manager::Show::TILED;
             }
 

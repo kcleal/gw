@@ -117,6 +117,7 @@ export async function prepareOnline(entry,{FS,Module,signal,status=()=>{}}){
         if(entry.category==='reference' && /\.(gz|bgz)$/.test(name)){
             const u=new URL(entry.url);u.pathname+='.gzi';const gzi=await prepareIndex(entry.compressedIndexURL||u.href,{signal,status});FS.createDataFile(directory,name+'.gzi',gzi,true,false,false);result.compressedIndexURL=directory+'/'+name+'.gzi';mounted.push(result.compressedIndexURL);
         }
+        (Module.gwOnlineSources??={})[result.url]=entry.url;  // for links to this view, see src/web_link.cpp
         return {entry:result,cleanup};
     }catch(error){cleanup();throw error;}
 }

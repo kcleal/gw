@@ -165,6 +165,7 @@ ifneq ($(wildcard $(VIEWER_PACK)),)
 ./src/share.o: $(VIEWER_PACK)
 endif
 endif
+$(filter %/gene_names.o,$(OBJECTS)): $(wildcard include/resources/genes/*.genes.gz)
 SERVER_OBJECTS := ./deps/protocol/viewer/native/viewer_interface.o
 -include $(OBJECTS:.o=.d) $(SERVER_OBJECTS:.o=.d)
 ./lib/libBigWig/%.o: ./lib/libBigWig/%.c

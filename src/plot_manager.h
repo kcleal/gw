@@ -36,7 +36,9 @@ struct ImFont;  // Forward declaration for Dear ImGui font handle
 #include "drawing.h"
 #include "glfw_keys.h"
 #include "hts_funcs.h"
+#include "index_build.h"
 #include "navigation.h"
+#include "notices.h"
 #include "menu.h"
 #include "parser.h"
 #include "utils.h"
@@ -74,6 +76,10 @@ namespace Manager {
         std::string name, chrom;
         int start{0}, end{0};
     };
+
+
+    // For a name that is not found, in a genome that GW has no gene names for
+    inline constexpr const char *noGeneNames = "Genes can be found by name in hg38, hg19 and T2T-CHM13. In this genome, open a gene track first";
 
 
     class CloseException : public std::exception {};
@@ -138,6 +144,20 @@ namespace Manager {
         void openHelp(const std::string& topic) { helpTopic = topic; helpDialogOpen = true; }
         bool closeDialogOpen{false};
         bool shareDialogOpen{false};
+        // Messages shown over the plot, see notices.h. Any thread may call notify(): what went wrong, the
+        // file it is about, and a button that runs a command. It does not write to the terminal
+        Notices::Queue notices;
+        void notify(const std::string& text, const std::string& path = "", const std::string& button = "", const std::string& command = "") {
+            notices.push({text, path, button, command});
+        }
+        // Shows what a command printed when it came from a menu, button or key: errors as a notice, anything
+        // else in the Output window. 'held' has the notices made while it ran
+        void showCommandOutput(const std::string& captured, Notices::Held& held);
+        // Files opened with no index beside them, see index_build.h
+        Index::Waiting indexing;
+        bool askForIndex(const std::string& path, bool vcf_as_track, bool bed_as_track);  // true: it opens later, if at all
+        void updateIndexing();  // once a frame
+        void noteIndexState(const std::string& path);  // of a file just opened: a notice if its index is out of date
         bool quitPending{false};    // asking what to do with unsaved labels before closing
         bool quitConfirmed{false};
         bool trackManagerOpen{false};
@@ -654,6 +674,7 @@ namespace Manager {
         // the alignment view was not opened from a variant
         int liveVariantIndex{-1};
         bool stepVariant(int delta);          // next / previous variant in the alignment view, or page of tiles
+        bool keyInKeymap(int key) const;
         // Show the current variant file's first variant (its blockStart) in the alignment view;
         // false for image sets and files with no usable variant, which stay as tiles
         bool showVariantFileInAlignmentView();
@@ -726,7 +747,7 @@ namespace Manager {
         void scrollGesture(double xoffset, double yoffset);
         void windowResize(int x, int y);
         void pathDrop(int count, const char** paths);
-        bool commandProcessed();
+        bool commandProcessed(bool typed = true);
         int commandErrors{0};  // commands that failed; a run without a window then ends with an error
 
         // Adds a command's output to the Output window's history (kept to the last 64 KB) and
@@ -774,6 +795,16 @@ namespace Manager {
         std::shared_ptr<const std::vector<FeatureName>> featureNames;
         std::future<std::shared_ptr<std::vector<FeatureName>>> featureNamesJob;
         std::string featureNamesKey;
+        // The names of genes built into GW for hg38, hg19 and T2T-CHM13 (gene_names.cpp), for when no open
+        // track has the name. geneAssembly: which of them the open reference is (hg38, hg19, hs1), or ""
+        std::string geneAssembly();
+        std::vector<FeatureName> builtInGenes(const std::string &name);  // the place to go to first
+        std::vector<std::string> builtInGenesStartingWith(const std::string &prefix, size_t max);  // not in a track
+        std::string geneAssemblyKey, geneAssemblyName;
+        // Where a feature or gene is: in the open tracks, then the built-in names. 'out' is told of any other
+        // places. wholeName leaves out variant ids and parts of names
+        bool findNamedPlace(std::string name, Utils::Region &rgn, std::ostream &out, bool wholeName=false);
+        bool goToNamedRegions(std::vector<Utils::Region> &asked);  // '-r TP53' at startup: true if any was a name
         std::vector<Utils::Region> syncSnapshot;
         Navigate::History visited;  // for the back and forward commands
         void drawSelectedBase(SkCanvas *canvas);

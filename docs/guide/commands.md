@@ -55,9 +55,18 @@ or feature into the command box to navigate to that feature. Names are read from
 BED, GFF3 and GTF track, indexed ones included (gene names, gene and transcript ids), and the
 command bar suggests matching names once two letters are typed. Case is ignored.
 
+In hg38, hg19 and T2T-CHM13 (hs1), genes are found by name with no track open: GW has a built-in table of
+protein-coding genes, miRNAs and other non-coding genes with an approved symbol. It is used when no open
+track has the name. GW recognises the genome by its chromosome lengths; in any other, open a gene track.
+A gene that is in more than one place, such as those shared by chrX and chrY, opens at one of them (chrX
+here), and the others are printed. `gw hg38 -r TP53` works too.
+
 ```shell
-hTERT
+TP53
 ```
+
+The built-in genes are from GENCODE v47 (hg38), and NCBI RefSeq release 2024_08 (T2T-CHM13) and 2021-05-17
+from UCSC (hg19).
 <br>
 
 - ## add
@@ -115,6 +124,15 @@ bam-height 1 0.6      # pane 1 takes 60%, the others share the rest
 bam-height 2,1        # pane 0 is twice as tall as pane 1
 bam-height equal
 ```
+<br>
+
+- ## build-index
+
+Make the index of a file that has none, then open it. Works for sorted BAM, CRAM and BCF, and for VCF,
+GFF, GTF and BED compressed with bgzip. An index that is already there is not replaced. GW also offers
+this when you open such a file, and `--build-index` does it from the command line.
+
+    build-index reads.bam
 <br>
 
 - ## centre-line, center-line
@@ -457,6 +475,7 @@ Here are some example filtering commands:
 Find a read with target name.
 
 All alignments with the same name will be highlighted with a bright edge border.
+If the name is that of a gene or feature instead, GW goes there, as `goto` does.
 
 ```shell
 find D00360:18:H8VC6ADXX:1:1107:5538:24033
@@ -478,12 +497,11 @@ The current size is shown beside the command as you type it.
 Navigate to a locus or track feature.
 
 This moves the current region to a new view point, or adds a new view point if one is not already open.
-You can also specify a feature name from one of the loaded tracks.
-Searching for track features works mainly for non-indexed files that are loaded into memory during startup.
+You can also give the name of a gene, or of a feature in one of the loaded tracks (see [locus / feature](#locus--feature)).
 Chromosome names work with or without `chr`, whichever the genome uses.
 
     goto chr1
-    goto hTERT
+    goto TERT
 
 <br>
 
@@ -731,6 +749,21 @@ same (`COMMAND` on a Mac).
 
 <br>
 
+- ## next-unlabelled, next-unlabeled
+
+Go to the next variant you have not labelled, down the Variants table from the variant in view and then
+once more from the top. The table's filter and sort are followed. `N` does the same.
+See [Working through the list]({{ site.baseurl }}/guide/labelling.html#working-through-the-list).
+
+<br>
+
+- ## next-variant, prev-variant
+
+Go to the next or previous variant, in the order of the Variants table with its filter and sort. In the
+tile view, turn the page. `CTRL` + `RIGHT` and `CTRL` + `LEFT` do the same (`COMMAND` on a Mac).
+
+<br>
+
 - ## online
 
 Show links to online browsers for the current region.
@@ -959,8 +992,13 @@ Sort reads into groups, by the base at a position, or both. Sorting by position 
 | `supplementary` | Supplementary flag |
 | `duplicate` | Duplicate flag |
 | `split` | Reads that have a supplementary alignment |
+| `tag XX` | The value of any SAM tag, such as `RG`, `BX` or `NM`. `sort RG` is short for `sort tag RG` |
 
 Each group is labelled at the right-hand edge of the plot. `sort none` resets the view.
+
+`sort tag RG` names the groups by sample, from the header. Numbers are ordered by size, and reads without the
+tag come last. A tag can have more values than there are rows, as a UMI does: the commonest values then have a
+group each (at most 22) and the others share one. Decimal values are rounded to two significant figures.
 
     sort hap
     sort strand
@@ -969,6 +1007,8 @@ Each group is labelled at the right-hand edge of the plot. `sort none` resets th
     sort pos           # The base at the middle of the active region, as marked by centre-line
     sort strand 120000 # By strand and then position
     sort hap 120000    # Haplotype then position
+    sort tag RG        # Read group
+    sort tag RX 120000 # UMI then position
 
 <br>
 
@@ -1083,6 +1123,21 @@ index or name, then a comma-separated list of fields; `auto` restores the defaul
 
 <br>
 
+- ## track-scale
+
+Set the scale of a bigWig or bedGraph track. `auto` follows the values in each region (the default);
+`regions` uses one scale for the track in every region; `shared` uses one scale for all the tracks
+set to shared, in every region; numbers fix it, as the top or as the bottom and the top. Use `all`
+for every signal track. See [Signal scales]({{ site.baseurl }}/guide/tracks.html#signal-scales).
+
+    track-scale
+    track-scale 0 10
+    track-scale 0 -5 5
+    track-scale all shared
+    track-scale 0 auto
+
+<br>
+
 - ## track-scroll
 
 Choose how a track shows more feature rows than fit its height: `fit` shrinks the rows so every
@@ -1168,6 +1223,16 @@ Print the `gw` command that reopens the current view: reference, BAMs, regions, 
 filters and display commands. It is also copied to the clipboard.
 
     view-command
+
+<br>
+
+- ## web-link
+
+Copy a link that opens the current view in the online GW, for files that are already on the web. Files
+on your computer, and addresses holding a password or key, are left out and listed. See
+[A link to data on the web]({{ site.baseurl }}/guide/sharing.html#a-link-to-data-on-the-web).
+
+    web-link
 
 <br>
 

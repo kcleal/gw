@@ -134,6 +134,71 @@ static void trackLabelFieldsPopup(Manager::GwPlot* plot, int trackIdx, std::stri
     ImGui::EndPopup();
 }
 
+// The choices for the scale of a signal track, in a popup opened from the track's row or its number
+// on the plot. Typing a top and Enter fixes the scale; an empty top follows the values again
+static void trackScalePopup(Manager::GwPlot* plot, int trackIdx, int regionIdx, std::string& pending) {
+    if (!ImGui::BeginPopup("##track_scale")) return;
+    using Scale = HGW::GwTrack::Scale;
+    HGW::GwTrack& trk = plot->tracks[trackIdx];
+    static char low[24], high[24];
+    static bool bad = false;
+    const std::string target = "track-scale " + std::to_string(trackIdx) + " ";
+    const bool opened = ImGui::IsWindowAppearing();
+    if (opened) {
+        std::pair<float, float> shown{trk.scaleMin, trk.scaleMax};
+        if (trk.scale != Scale::Fixed) shown = regionIdx < (int)trk.scaleShown.size() ? trk.scaleShown[regionIdx] : std::pair<float, float>{0, 1};
+        if (shown.second <= shown.first) shown = {0.0f, 1.0f};
+        std::snprintf(low, sizeof(low), "%s", Drawing::signalScaleText(trk, shown.first).c_str());
+        std::snprintf(high, sizeof(high), "%s", Drawing::signalScaleText(trk, shown.second).c_str());
+        bad = false;
+    }
+    Themes::UI::sectionHeading("Scale", false);
+    auto choice = [&](const char* name, Scale scale, const char* command) {
+        if (ImGui::RadioButton(name, trk.scale == scale) && trk.scale != scale) pending = target + command;
+    };
+    choice("Automatic", Scale::Auto, "auto");
+    choice("Same in every region", Scale::Regions, "regions");
+    choice("Shared between tracks", Scale::Shared, "shared");
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("One scale for all the tracks with this choice");
+    auto fix = [&]() {
+        std::string lo = low, hi = high;
+        Utils::trim(lo);
+        Utils::trim(hi);
+        if (hi.empty()) { pending = target + "auto"; ImGui::CloseCurrentPopup(); return true; }
+        if (lo.empty()) lo = "0";
+        HGW::GwTrack trial;
+        bad = !trial.setScale(lo + " " + hi) || trial.scale != Scale::Fixed;
+        if (!bad) pending = target + lo + " " + hi;
+        return !bad;
+    };
+    if (ImGui::RadioButton("Fixed, from", trk.scale == Scale::Fixed) && trk.scale != Scale::Fixed) fix();
+    const float w = ImGui::GetFontSize() * 4.5f;
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(w);
+    bool enter = ImGui::InputText("##low", low, sizeof(low), ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CharsScientific);
+    bool left = ImGui::IsItemDeactivatedAfterEdit();
+    ImGui::SameLine();
+    ImGui::TextUnformatted("to");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(w);
+    if (opened) ImGui::SetKeyboardFocusHere();
+    enter |= ImGui::InputTextWithHint("##high", "auto", high, sizeof(high), ImGuiInputTextFlags_EnterReturnsTrue |
+                                      ImGuiInputTextFlags_CharsScientific | ImGuiInputTextFlags_AutoSelectAll);
+    left |= ImGui::IsItemDeactivatedAfterEdit();
+    if (enter) {
+        if (fix()) ImGui::CloseCurrentPopup();
+    } else if (left && trk.scale == Scale::Fixed) {
+        fix();  // tapping away from a number keeps what was typed
+    }
+    if (bad) ImGui::TextDisabled("The second number must be the higher one");
+    const auto signals = std::count_if(plot->tracks.begin(), plot->tracks.end(), [](const HGW::GwTrack& t) { return t.isSignal(); });
+    if (signals > 1 && ImGui::Button("Use for every signal track")) {
+        pending = "track-scale all " + trk.scaleText();
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+
 void drawImGuiTrackManager(Manager::GwPlot* plot, bool* p_open, bool& redraw) {
     if (!p_open || !*p_open) return;
 
@@ -301,6 +366,11 @@ void drawImGuiTrackManager(Manager::GwPlot* plot, bool* p_open, bool& redraw) {
                     if (trackManagerButton("Labels", "Choose the fields shown as feature labels"))
                         ImGui::OpenPopup("##label_fields");
                     trackLabelFieldsPopup(plot, i, pending);
+                } else if (trk.isSignal()) {  // as wide as the other rows' button
+                    if (ImGui::Button("Scale", ImVec2(ImGui::CalcTextSize("Labels").x + ImGui::GetStyle().FramePadding.x * 2, 0)))
+                        ImGui::OpenPopup("##track_scale");
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Choose the scale: automatic, shared or fixed");
+                    trackScalePopup(plot, i, 0, pending);
                 } else {
                     ImGui::Dummy(ImVec2(ImGui::CalcTextSize("Labels").x + ImGui::GetStyle().FramePadding.x * 2, 1));
                 }

@@ -21,11 +21,17 @@ GW needs a reference genome first — choose one at startup or under **Settings 
 FASTA is much faster than an online genome. If a configured genome matches the BAM header, a BAM
 can be opened on its own and GW picks the reference.
 
+A BAM or CRAM needs an index beside it. If there is none, GW offers to build one, and opens the file
+when it is ready; you can carry on, or cancel, meanwhile. The file must be sorted by position, and in
+a folder you can write to. GW never replaces an index, but says if one is older than its file. This also
+works for BCF, and VCF, GFF and GTF files compressed with bgzip.
+
 ## Working with reads
 
 - **Click** a read for its popup: SAM fields, tags and sequence. The title-bar buttons go to the
   mate, add the mate as a new region, find the read's other alignments, or copy it as SAM
-- **Click** the coverage for per-base counts
+- **Click** the coverage for the reads with each base, by strand and by haplotype (`HP` tag), and the
+  commonest insertions and deletions. Click a row to sort the reads by that position (`undo` puts them back)
 - **Scroll** through deep pileups with the scrollbar at the right of the panel. It opens from the
   small `‹` at the top right of the reads, with a box to set the most rows drawn
 
@@ -35,7 +41,7 @@ The display options button (second from the top-left) switches plot elements on 
 indels, mismatches, edges, soft-clips, coverage, log2 coverage and more. From the same menu:
 
 - **Sort** — group reads by strand, haplotype, pair orientation, first-in-pair strand, read
-  order, or the supplementary, duplicate or split-read status. To sort by the base at a position, use **Tools → Sort**, or
+  order, the supplementary, duplicate or split-read status, or a tag such as the read group. To sort by the base at a position, use **Tools → Sort**, or
   press `S` with the pointer over the position
 - **Hide** — duplicates, secondary, supplementary or MAPQ 0 reads, or whole files and tracks
 - **Link** — join the reads of a structural variant, or all pairs
@@ -89,7 +95,10 @@ gw hg38 -b your.bam -r chr1:1-20000     # genome tag, bam, region
 gw hg38 -b a.bam -b b.bam -r chr1       # stacked bams
 gw your.bam                             # reference inferred from the header
 gw hg38 -b your.bam --mods --introns
+gw hg38 -b your.bam --build-index       # make the index first, if there is none
 ```
+
+Without a window (`-n`, `--serve-local`), GW never asks: a missing index is an error unless `--build-index` is given.
 
 The equivalent commands are `load`, `sort`, `filter`, `link`, `mods` and `introns` — see
 [Commands]({{ site.baseurl }}/guide/commands.html).

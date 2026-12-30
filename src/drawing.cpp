@@ -8,6 +8,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <limits>
+#include <map>
 #include <vector>
 #include <utility>
 #include <cstdio>
@@ -1663,13 +1665,15 @@ namespace Drawing {
                     const float lineY = top - (gap ? yScaling * 0.5f : (yScaling - pH) * 0.5f);
                     canvas->drawLine(xOffset, lineY, xOffset + regionPixels, lineY, separator);
                 }
-                const std::string text = Utils::sortGroupLabel(sortGroup, cl.sortLevels[group]);
+                const std::string text = Utils::isTagSort(sortGroup) ? cl.tagGroups.label(cl.sortLevels[group])
+                                                                     : Utils::sortGroupLabel(sortGroup, cl.sortLevels[group]);
                 // Omit labels when the group is too short to fit the text.
                 const int endRow = (group + 1) * rowsShown / groups;
                 if ((endRow - row) * yScaling < fonts.overlayHeight + 4 * monitorScale) continue;
                 const float width = fonts.overlay.measureText(text.data(), text.size(), SkTextEncoding::kUTF8);
                 if (width + 8 * monitorScale > regionPixels) continue;
-                const float x = xOffset + regionPixels - width - 4 * monitorScale;
+                const float clear = width + 8 * monitorScale + ctx.hintSpace <= regionPixels ? ctx.hintSpace : 0;
+                const float x = xOffset + regionPixels - width - 4 * monitorScale - clear;
                 rect.setXYWH(x - 2 * monitorScale, top + monitorScale,
                              width + 4 * monitorScale, fonts.overlayHeight + 3 * monitorScale);
                 canvas->drawRect(rect, theme.bgPaint);
@@ -2196,95 +2200,185 @@ namespace Drawing {
         }
     }
 
-    void drawTrackBigWig(HGW::GwTrack &trk, const Utils::Region &rgn, SkRect &rect, const float padX, const float padY,
-                        const float y, const float stepX, const float stepY, const float xScaling, const float t,
-                        const Themes::IniOptions &opts, SkCanvas *const canvas, const Themes::Fonts &fonts, 
-                        const SkPaint &faceColour, const drawContext& ctx) {
-        // Extract values from ctx
-        const float gap = ctx.gap;
-        const float gap2 = 2 * gap;
-        
-        if (trk.bigWig_intervals == nullptr || trk.bigWig_intervals->l == 0) {
-            return;
+    // The lowest and highest value of the signal held for a region. All of it, or only what is in view
+    static void signalRange(const HGW::GwTrack &trk, const Utils::Region &rgn, bool inViewOnly, float &lo, float &hi) {
+        const bwOverlappingIntervals_t *iv = trk.bigWig_intervals;
+        for (uint32_t i = 0; iv && i < iv->l; ++i) {
+            if (inViewOnly) {
+                const int64_t s = iv->start[i], e = iv->end ? iv->end[i] : s + 1;
+                if (e <= rgn.start || s >= rgn.end) continue;
+            }
+            if (!std::isfinite(iv->value[i])) continue;
+            lo = std::fmin(lo, iv->value[i]);
+            hi = std::fmax(hi, iv->value[i]);
         }
-        // see chr19:5,930,464-5,931,225 in test/test_fixedStep.bigwig
-        float cMax = -std::numeric_limits<float>::max();
-        float cMin = std::numeric_limits<float>::max();
-        float v;
-        int length = (int) trk.bigWig_intervals->l;
-        for (int i = 0; i < length; ++i) {
-            v = trk.bigWig_intervals->value[i];
-            cMin = std::fmin(v, cMin);
-            cMax = std::fmax(v, cMax);
-        }
-        float range = std::fmax(cMax, 0) - std::fmin(cMin, 0);
-        float availableSPace = stepY - gap2;
-        float y_negativeValueOffset;
-        if (cMin < 0) {
-            y_negativeValueOffset = availableSPace * 0.5;
-            range = std::fmax(std::fabs(cMin), cMax) * 2;
-        } else {
-            y_negativeValueOffset = 0;
-        }
-        if (range == 0.0f) {
-            range = 1.0f;
-        }
-        // normalize to space available
-        for (int i = 0; i < length; ++i) {
-            float &vi = trk.bigWig_intervals->value[i];
-            vi = vi / range;
-        }
+    }
 
-        float startY = y + availableSPace + (gap * 0.5);
-        float x = padX;
-    //        if (y_negativeValueOffset != 0) {
+    // The automatic scale for data between lo and hi: from 0 up, or evenly about 0 when there are negative values
+    static std::pair<float, float> signalAxis(float lo, float hi) {
+        if (lo > hi) return {0.0f, 0.0f};  // no data
+        if (lo >= 0) return {0.0f, hi};
+        const float top = std::fmax(-lo, hi);
+        return {-top, top};
+    }
+
+    std::string signalScaleText(const HGW::GwTrack &trk, float value) {
+        char text[32];
+        const float size = std::fabs(value);
+        if (trk.scale == HGW::GwTrack::Scale::Fixed) std::snprintf(text, sizeof(text), "%.7g", value);  // as typed
+        else if (size == 0) return "0";
+        else if (size >= 1e7f || size < 1e-3f) std::snprintf(text, sizeof(text), "%.3g", value);
+        else std::snprintf(text, sizeof(text), "%.*f", std::clamp(3 - (int)std::floor(std::log10(size)), 0, 6), value);
+        std::string out = text;
+        if (out.find('.') != std::string::npos && out.find('e') == std::string::npos) {
+            out.erase(out.find_last_not_of('0') + 1);
+            if (out.back() == '.') out.pop_back();
+        }
+        return out;
+    }
+
+    float signalScaleLeft(const HGW::GwTrack &trk, const Themes::Fonts &fonts, float padX, float right, float textWidth,
+                          bool named, float monitorScale) {
+        const float left = padX + 25;
+        if (!named || trk.kind == HGW::BIGWIG) return left;  // the name of a bigWig is not drawn
+        const float height = trackNameHeight((float) trk.px_height, fonts.overlayHeight, monitorScale);
+        const float beside = padX + fonts.measureTextWidth(trk.name) + 2 * height + 27 * monitorScale;
+        return std::fmax(left, std::fmin(beside, right - textWidth - 4 * monitorScale));
+    }
+
+    // 'axis' is the bottom and top of the scale
+    static void drawTrackSignal(const HGW::GwTrack &trk, const Utils::Region &rgn, std::pair<float, float> axis, const float padX,
+                                const float y, const float stepX, const float stepY, const float xScaling, const bool named,
+                                const Themes::IniOptions &opts, SkCanvas *const canvas, const Themes::Fonts &fonts,
+                                const drawContext& ctx) {
+        // see chr19:5,930,464-5,931,225 in test/test_fixedStep.bigwig
+        const float gap = ctx.gap, monitorScale = ctx.monitorScale;
+        const float lo = axis.first, hi = axis.second;
+        const float range = hi > lo ? hi - lo : 1.0f;
+        const float available = stepY - 2 * gap;
+        const float bottom = y + available + (gap * 0.5f), top = bottom - available;
+        const float right = padX + stepX - 2 * gap;
+        auto yOf = [&](float v) { return bottom - (std::clamp(v, lo, hi) - lo) / range * available; };
+        const float zeroY = yOf(0);
         SkPathBuilder path;
-        path.moveTo(padX, startY - y_negativeValueOffset);
-        path.lineTo(padX + stepX - gap2, startY - y_negativeValueOffset);
-        canvas->drawPath(path.snapshot(), faceColour);
-    //        }
-        int step = length / 100000;
-        step = (step) ? step : 1;
+        path.moveTo(padX, zeroY);
+        path.lineTo(right, zeroY);
+        canvas->drawPath(path.snapshot(), trk.faceColour);
+
+        // Where values run off a fixed scale, as stretches of x: above, below
+        std::vector<std::pair<float, float>> beyond[2];
+        const bwOverlappingIntervals_t *iv = trk.bigWig_intervals;
+        const int length = iv ? (int) iv->l : 0;
+        const int step = std::max(1, length / 100000);
         // bigWig values come one per base (no ends); bedGraph values span intervals
-        const uint32_t *ends = trk.bigWig_intervals->end;
+        const uint32_t *ends = iv ? iv->end : nullptr;
         for (int i = 0; i < length; i += step) {
-            const int s0 = (int)trk.bigWig_intervals->start[i];
-            const int e0 = ends ? (int)ends[i] : s0 + 1;
-            if (e0 <= rgn.start || (!ends && s0 < rgn.start)) {
+            const int s0 = (int) iv->start[i];
+            const int e0 = ends ? (int) ends[i] : s0 + 1;
+            if (e0 <= rgn.start) {
                 continue;
             } else if (s0 >= rgn.end) {
                 break;
             }
-            v = trk.bigWig_intervals->value[i];
+            float v = iv->value[i];
             for (int k = i + 1; k < std::min(length, i + step); ++k) {  // the tallest of those skipped
-                if (std::fabs(trk.bigWig_intervals->value[k]) > std::fabs(v)) v = trk.bigWig_intervals->value[k];
+                if (std::isnan(v) || std::fabs(iv->value[k]) > std::fabs(v)) v = iv->value[k];
             }
-            x = padX + ((float)(std::max(s0, rgn.start) - rgn.start) * xScaling);
-            const float xEnd = padX + ((float)(std::min(e0, rgn.end) - rgn.start) * xScaling);
-            rect.setXYWH(x, startY - y_negativeValueOffset, std::fmax(1, xEnd - x), -v * availableSPace);
-            canvas->drawRect(rect, faceColour);
+            if (std::isnan(v)) continue;
+            const float x = padX + ((float) (std::max(s0, rgn.start) - rgn.start) * xScaling);
+            const float xEnd = std::fmax(x + 1, padX + ((float) (std::min(e0, rgn.end) - rgn.start) * xScaling));
+            const float valueY = yOf(v);
+            canvas->drawRect(SkRect::MakeLTRB(x, std::fmin(zeroY, valueY), xEnd, std::fmax(zeroY, valueY)), trk.faceColour);
+            if (hi > lo && (v > hi || v < lo)) {
+                auto &marks = beyond[v > hi ? 0 : 1];
+                if (!marks.empty() && x <= marks.back().second + 1) marks.back().second = std::fmax(marks.back().second, xEnd);
+                else marks.emplace_back(x, xEnd);
+            }
         }
-        if (availableSPace > 2 * fonts.overlayHeight) {
+        // Each is capped with a line, set off from the bar by a thin gap
+        const float cap = std::fmin(2.5f * monitorScale, available * 0.2f), space = cap * 0.5f;
+        for (int below = 0; below < 2; ++below) {
+            for (const auto &m : beyond[below]) {
+                const float widen = std::fmax(0.0f, 4 * monitorScale - (m.second - m.first)) * 0.5f;
+                const float l = std::fmax(padX, m.first - widen), r = std::fmin(right, m.second + widen);
+                const float edge = below ? bottom - cap : top;
+                canvas->drawRect(SkRect::MakeLTRB(l, below ? edge - space : edge, r, below ? bottom : edge + cap + space), opts.theme.bgPaint);
+                canvas->drawRect(SkRect::MakeLTRB(l, edge, r, edge + cap), opts.theme.tcDel);
+            }
+        }
+
+        if (available > 2 * fonts.overlayHeight) {
             path.reset();
-            path.moveTo(padX, startY - availableSPace);
-            path.lineTo(padX + 20, startY - availableSPace);
-            path.moveTo(padX, startY);
-            path.lineTo(padX + 20, startY);
+            path.moveTo(padX, top);
+            path.lineTo(padX + 20, top);
+            path.moveTo(padX, bottom);
+            path.lineTo(padX + 20, bottom);
             canvas->drawPath(path.snapshot(), opts.theme.lcJoins);
-
-            std::string str = std::to_string(cMax);
-            str.erase(str.find_last_not_of('0') + 1, std::string::npos);
-            str.erase(str.find_last_not_of('.') + 1, std::string::npos);
-            sk_sp<SkTextBlob> blob = SkTextBlob::MakeFromString(str.c_str(), fonts.overlay);
-            canvas->drawTextBlob(blob, padX + 25, startY - availableSPace + fonts.overlayHeight, opts.theme.tcDel);
-            str = std::to_string(cMin);
-            str.erase(str.find_last_not_of('0') + 1, std::string::npos);
-            str.erase(str.find_last_not_of('.') + 1, std::string::npos);
-            blob = SkTextBlob::MakeFromString(str.c_str(), fonts.overlay);
-            canvas->drawTextBlob(blob, padX + 25, startY, opts.theme.tcDel);
-
+            // On a patch of background, to be read over the bars
+            SkPaint patch = opts.theme.bgPaint;
+            patch.setAlphaf(0.8f);
+            auto number = [&](float value, float baseline) {
+                const std::string text = signalScaleText(trk, value);
+                const float w = fonts.measureTextWidth(text);
+                const float x = signalScaleLeft(trk, fonts, padX, right, w, named, monitorScale);
+                canvas->drawRect(SkRect::MakeLTRB(x - 2 * monitorScale, baseline - fonts.overlayHeight, x + w + 2 * monitorScale,
+                                                  baseline + monitorScale), patch);
+                canvas->drawTextBlob(SkTextBlob::MakeFromString(text.c_str(), fonts.overlay), x, baseline, opts.theme.tcDel);
+            };
+            number(hi, top + fonts.overlayHeight);
+            if (lo != 0) number(lo, bottom);
         }
     }
+
+    // The scales that cover more than one region have to be known before the first is drawn. The values
+    // read for that are kept for drawing, up to a limit, so that few files are read twice
+    struct SignalScales {
+        std::map<const HGW::GwTrack*, std::pair<float, float>> axes;
+        std::map<std::pair<const HGW::GwTrack*, int>, bwOverlappingIntervals_t*> held;
+
+        SignalScales(std::vector<HGW::GwTrack> &tracks, const std::vector<Utils::Region> &regions) {
+            const float inf = std::numeric_limits<float>::infinity();
+            size_t room = 8000000;
+            // No room is wasted below 0 when only some tracks have negative values
+            auto axisOf = [](const std::pair<float, float> &r) {
+                return r.first > r.second ? std::make_pair(0.0f, 0.0f) : std::make_pair(std::fmin(r.first, 0.0f), std::fmax(r.second, 0.0f));
+            };
+            std::pair<float, float> shared{inf, -inf};
+            std::vector<const HGW::GwTrack*> sharing;
+            for (auto &trk : tracks) {
+                if (!trk.isSignal() || trk.px_height <= 0) continue;
+                if (trk.scale == HGW::GwTrack::Scale::Fixed) axes[&trk] = {trk.scaleMin, trk.scaleMax};
+                if (trk.scale != HGW::GwTrack::Scale::Regions && trk.scale != HGW::GwTrack::Scale::Shared) continue;
+                std::pair<float, float> own{inf, -inf};
+                for (int i = 0; i < (int) regions.size(); ++i) {
+                    if (regions[i].end <= regions[i].start) continue;
+                    trk.fetch(&regions[i]);
+                    signalRange(trk, regions[i], true, own.first, own.second);
+                    const size_t n = trk.bigWig_intervals ? trk.bigWig_intervals->l : 0;
+                    if (n > room) continue;
+                    room -= n;
+                    held[{&trk, i}] = trk.releaseSignal();
+                }
+                if (trk.scale == HGW::GwTrack::Scale::Regions) {
+                    axes[&trk] = axisOf(own);
+                } else {
+                    shared = {std::fmin(shared.first, own.first), std::fmax(shared.second, own.second)};
+                    sharing.push_back(&trk);
+                }
+            }
+            for (const auto *trk : sharing) axes[trk] = axisOf(shared);
+        }
+        ~SignalScales() { for (auto &h : held) if (h.second) bwDestroyOverlappingIntervals(h.second); }
+        SignalScales(const SignalScales&) = delete;
+        SignalScales& operator=(const SignalScales&) = delete;
+
+        void fetch(HGW::GwTrack &trk, int regionIdx, const Utils::Region &rgn) {
+            auto it = held.find({&trk, regionIdx});
+            if (it == held.end()) { trk.fetch(&rgn); return; }
+            trk.holdSignal(it->second);
+            held.erase(it);
+        }
+    };
 
     // A selected feature is outlined by drawing its blocks' own shapes (arrows included)
     // three times: enlarged in the selection colour, then filled with the background to
@@ -3016,8 +3110,7 @@ namespace Drawing {
     }
 
     // The file name (or the name given with 'name') in a box at the top left of a track
-    static void drawTrackNameLabel(HGW::GwTrack &trk, const Themes::IniOptions &opts, SkCanvas *const canvas,
-                                   const Themes::Fonts &fonts, float padX, float trackTop, float gap, float monitorScale) {
+    static void nameTrack(HGW::GwTrack &trk) {
         if (trk.name.empty()) {
             std::filesystem::path fsp(trk.path);
 #if defined(_WIN32) || defined(_WIN64)
@@ -3027,6 +3120,11 @@ namespace Drawing {
             trk.name = fsp.filename();
 #endif
         }
+    }
+
+    static void drawTrackNameLabel(HGW::GwTrack &trk, const Themes::IniOptions &opts, SkCanvas *const canvas,
+                                   const Themes::Fonts &fonts, float padX, float trackTop, float gap, float monitorScale) {
+        nameTrack(trk);
         sk_sp<SkTextBlob> blob = SkTextBlob::MakeFromString(trk.name.c_str(), fonts.overlay);
         const float text_width = fonts.measureTextWidth(trk.name);
         const float rr = 2.5f * monitorScale;
@@ -3209,7 +3307,6 @@ namespace Drawing {
                     std::vector<Segs::ReadCollection>* collections) {
 
         // Extract values from ctx
-        const float fb_width = ctx.fb_width;
         const float fb_height = ctx.fb_height;
         const float gap = ctx.gap;
         const float monitorScale = ctx.monitorScale;
@@ -3226,14 +3323,17 @@ namespace Drawing {
         // paints the reference bases before this runs, so an oversized panel would
         // otherwise cover that row.
         const float y = ctx.tracksTop;
-        float t = (float) 0.005 * fb_width;
 
         SkRect rect{};
         SkPathBuilder path{};
         SkPathBuilder path2{};
 
         bool expanded = opts.expand_tracks;
-        for (auto &trk: tracks) trk.contentPx = 0;  // the tallest region's rows, measured below
+        for (auto &trk: tracks) {
+            trk.contentPx = 0;  // the tallest region's rows, measured below
+            trk.scaleShown.assign(trk.isSignal() ? regions.size() : 0, {0.0f, -1.0f});
+        }
+        SignalScales signalScales(tracks, regions);
 
         int regionIdx = 0;
         for (auto &rgn: regions) {
@@ -3268,14 +3368,26 @@ namespace Drawing {
                 // Clip to this track so features and labels cannot spill into its neighbours
                 canvas->clipRect({padX, trackTop, right, trackBottom}, false);
 
-                if (trk.kind != HGW::INTRON) {
+                if (trk.isSignal()) {
+                    signalScales.fetch(trk, regionIdx, rgn);
+                } else if (trk.kind != HGW::INTRON) {
                     trk.fetch(&rgn);
                 }
                 if (trk.isSignal() || trk.kind == HGW::SEG || trk.kind == HGW::BEDPE) {
                     rgn.featuresInView[trackIdx].clear();  // no stale features if tracks were reordered
                     if (trk.isSignal()) {
-                        drawTrackBigWig(trk, rgn, rect, padX, 0, trackTop, stepX, trk.px_height,
-                                        xScaling, t, opts, canvas, fonts, faceColour, ctx);
+                        const auto known = signalScales.axes.find(&trk);
+                        const bool empty = trk.bigWig_intervals == nullptr || trk.bigWig_intervals->l == 0;
+                        if (known != signalScales.axes.end() || !empty) {
+                            float lo = std::numeric_limits<float>::infinity(), hi = -lo;
+                            if (known == signalScales.axes.end()) signalRange(trk, rgn, false, lo, hi);
+                            const auto axis = known == signalScales.axes.end() ? signalAxis(lo, hi) : known->second;
+                            trk.scaleShown[regionIdx] = axis;
+                            const bool named = regionIdx == 0 && opts.data_labels && trk.kind != HGW::BIGWIG;
+                            if (named) nameTrack(trk);
+                            drawTrackSignal(trk, rgn, axis, padX, trackTop, stepX, (float) trk.px_height, xScaling, named,
+                                            opts, canvas, fonts, ctx);
+                        }
                     } else if (trk.kind == HGW::SEG) {
                         drawTrackSeg(trk, rgn, padX, trackTop, (float) trk.px_height, stepX - 2 * gap, xScaling, opts, canvas,
                                      fonts, gap, monitorScale, regionIdx == 0 && opts.data_labels);

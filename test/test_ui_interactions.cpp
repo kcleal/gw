@@ -1,5 +1,6 @@
 // Headless interaction regressions. Run with make test-ui.
 // Synthesizes mouse input through ImGui without opening a native window.
+#include <thread>
 #include <cassert>
 #include <cstring>
 #include "htslib/bgzf.h"
@@ -15,8 +16,14 @@
 #include "menu.h"
 #include "plot_commands.h"
 #include "term_out.h"
+#include "base_counts.h"
+#include "tag_groups.h"
+#include "undo.h"
 #include "introns.h"
 #include "share.h"
+#include "gene_names.h"
+#include "undo.h"
+#include "web_link.h"
 #include "find_mismatches.hpp"
 #include "online/online_catalogue.h"
 #include "online/online_files.h"
@@ -46,6 +53,7 @@ static void testBufferedScrolling(bool equalStarts, Utils::SortType sort = Utils
         if (sort == Utils::SortType::HP || sort == Utils::SortType::HP_AND_POS) {
             if (i % 3) text += "\tHP:i:" + std::to_string(i % 3 == 1 ? 1 : 2);
         }
+        if (Utils::isTagSort(sort) && i % 6) text += "\tRG:Z:lane" + std::to_string(i % 6 + 7);  // more than 8 rows have room for
         kstring_t line{0, 0, nullptr}; kputs(text.c_str(), &line);
         auto* record = bam_init1();
         assert(sam_parse1(&line, header, record) >= 0 && sam_write1(output, header, record) >= 0);
@@ -79,7 +87,7 @@ static void testBufferedScrolling(bool equalStarts, Utils::SortType sort = Utils
                 Segs::ReadCollection fresh; fresh.region = &region; fresh.vScroll = scroll;
                 fresh.covArr.resize(region.end - region.start + 1);
                 HGW::collectReadsAndCoverage(fresh, input, inputHeader, index, 2, &region, true, filters, pool, 0, clips);
-                int sortState = Segs::getSortCodes(fresh.readQueue, 2, pool, &region);
+                int sortState = Segs::getSortCodes(fresh, inputHeader, options, pool, &region);
                 Segs::findY(fresh, fresh.readQueue, 0, options, false, sortState);
                 assert(incremental.readQueue.size() == fresh.readQueue.size() + retainedClips.size());
                 auto remainingClips = retainedClips;
@@ -132,9 +140,29 @@ static void testBufferedScrolling(bool equalStarts, Utils::SortType sort = Utils
                     if (a.y >= 0 && a.cov_end > start && a.cov_start < end)
                         anchors.emplace(bam_get_qname(a.delegate), a.y);
                 bool left = start < region.start;
+                const auto levels = incremental.sortLevels;
                 region.start = start; region.end = end;
                 HGW::appendReadsAndCoverage(incremental, input, inputHeader, index, options, true, left, &maxY, filters, pool, region);
                 verify();
+
+                if (Utils::isTagSort(sort)) {
+                    // Rows always lie under the label of their group, and groups keep their order
+                    const auto& now = incremental.sortLevels;
+                    const int n = (int)now.size();
+                    assert(n <= 4);
+                    for (size_t g = 1; g < now.size(); ++g)
+                        assert(incremental.tagGroups.rank(now[g - 1]) < incremental.tagGroups.rank(now[g]));
+                    for (const auto& a : incremental.readQueue) {
+                        const int g = (int)(std::find(now.begin(), now.end(), a.sort_tag & 63) - now.begin());
+                        assert(g < n);
+                        if (a.y >= 0) assert(a.y >= g * options.ylim / n && a.y < (g + 1) * options.ylim / n);
+                        const auto* rg = bam_aux_get(a.delegate, "RG");
+                        const std::string label = incremental.tagGroups.label(a.sort_tag & 63);
+                        if (!rg) assert(label == "No RG");
+                        else if ((a.sort_tag & 63) != Segs::TagGroups::OTHER) assert(label == std::string("RG:") + bam_aux2Z(rg));
+                    }
+                    if (levels != now) return;  // a new group shares the rows out again
+                }
                 for (const auto& a : incremental.readQueue) {
                     auto old = anchors.find(bam_get_qname(a.delegate));
                     if (old != anchors.end()) {
@@ -275,6 +303,168 @@ static void testCoverageBaseCounts() {
     }
     collection.clear();
     sam_hdr_destroy(header);
+
+}
+
+// What the coverage popup shows beside the bases, and that its depth is the coverage drawn
+static void testCoverageDetails() {
+    std::string headerText = "@SQ\tSN:chr1\tLN:1000\n";
+    auto* header = sam_hdr_parse(headerText.size(), headerText.c_str());
+    Utils::Region region; region.chrom = "chr1"; region.start = 90; region.end = 200;
+    Segs::ReadCollection cl; cl.region = &region;
+    auto add = [&](int flag, const std::string& cigar, const std::string& sequence, const std::string& tags = "") {
+        std::string text = "r\t" + std::to_string(flag) + "\tchr1\t101\t60\t" + cigar + "\t*\t0\t0\t" +
+            sequence + "\t*" + tags;
+        kstring_t line{0, 0, nullptr}; kputs(text.c_str(), &line);
+        auto* record = bam_init1(); assert(sam_parse1(&line, header, record) >= 0); free(line.s);
+        cl.readQueue.emplace_back(record);
+        Segs::align_init(&cl.readQueue.back(), 0, true);
+    };
+    typedef Segs::BaseCounts C;
+    add(0, "10M", "AAAAAAAAAA", "\tHP:i:1");
+    add(16, "10M", "AAAAACAAAA", "\tHP:i:2");
+    add(16, "3S5M2I5M", "GGGAAAAAGTTAAAA", "\tHP:i:2");   // GT before 105, then T
+    add(0, "5M2D3M", "AAAAAAAA");                        // 105 and 106 deleted
+    add(0, "4M20D3M", "AAAAAAA");
+    add(0, "3M10N3M", "AAAAAA");                          // spliced
+    add(256, "10M", "*");                                 // a secondary alignment without its sequence
+    add(0, "5M40I5M", std::string(50, 'A'));
+    add(16, "2M5S", "AATTTTT");                           // clipped before 105
+    cl.covArr.assign(region.end - region.start + 1, 0);
+    for (const auto& a : cl.readQueue) Segs::addToCovArray(cl.covArr, a, region.start, region.end);
+    for (int pos = region.start, depth = 0; pos < region.end; ++pos) {
+        depth += cl.covArr[pos - region.start];
+        const C at = Segs::countBases(pos, cl, true);
+        assert(at.depth == depth && at.source == C::Reads);
+        assert(at.reads[C::A] + at.reads[C::C] + at.reads[C::G] + at.reads[C::T] + at.reads[C::N] == depth);
+    }
+    C c;
+    assert(c.fromText("Coverage 5  A:2\n" + Segs::countBases(105, cl, true).toText()));
+    assert(c.pos == 105 && c.depth == 5 && c.spliced == 1);
+    assert((c.reads == std::array<int, C::Kinds>{2, 1, 0, 1, 1, 2, 2}));
+    assert((c.forward == std::array<int, C::Kinds>{2, 0, 0, 0, 1, 2, 1}));
+    assert(c.haplotypes.size() == 3 && c.haplotypes[0].hp == 1 && c.haplotypes[1].hp == 2 && c.haplotypes[2].hp == 0);
+    assert(c.haplotypes[1].reads[C::C] == 1 && c.haplotypes[1].reads[C::Inserted] == 1 && c.haplotypes[2].reads[C::Deleted] == 2);
+    assert((c.insertions == C::Common{{"40", 1}, {"GT", 1}}) && (c.deletions == C::Common{{"2", 1}, {"20", 1}}));
+    assert(!c.fromText("Coverage 5"));
+    // Without reads, the depth drawn; or an estimate, beyond max-view
+    auto covArr = cl.covArr;
+    cl.clear(); cl.covArr = covArr;
+    c = Segs::countBases(105, cl, true);
+    assert(c.source == C::DepthOnly && c.depth == 5);
+    cl.sampledCov.assign(10, 34.4f);
+    c = Segs::countBases(105, cl, true);
+    assert(c.source == C::Estimate && c.depth == 34);
+    sam_hdr_destroy(header);
+    std::cout << "CoverageDetails: ok\n";
+}
+
+static void testTagSort() {
+    const std::string path = (std::filesystem::temp_directory_path() /
+        ("gw-tags-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".bam")).string();
+    std::string headerText = "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:120000\n@RG\tID:a\tSM:tumour\n@RG\tID:b\tSM:normal\n"
+                             "@RG\tID:c\tSM:tumour\n@RG\tID:d\n";
+    auto* output = sam_open(path.c_str(), "wb");
+    auto* header = sam_hdr_parse(headerText.size(), headerText.c_str());
+    assert(output && header && sam_hdr_write(output, header) >= 0);
+    for (int i = 0; i < 600; ++i) {
+        std::string text = "r" + std::to_string(i) + "\t0\tchr1\t" + std::to_string(5001 + i) + "\t60\t50M\t*\t0\t0\t" +
+            std::string(50, 'A') + "\t*";
+        if (i % 5 < 4) text += std::string("\tRG:Z:") + "abcd"[i % 5];
+        text += "\tRX:Z:u" + std::to_string(i % 200) + "\tNM:i:" + std::to_string(i % 3 * 5) + "\tMD:Z:50";
+        kstring_t line{0, 0, nullptr}; kputs(text.c_str(), &line);
+        auto* record = bam_init1();
+        assert(sam_parse1(&line, header, record) >= 0 && sam_write1(output, header, record) >= 0);
+        bam_destroy1(record); free(line.s);
+    }
+    sam_hdr_destroy(header);
+    assert(sam_close(output) == 0 && sam_index_build(path.c_str(), 0) == 0);
+    {
+        Themes::IniOptions options; options.threads = 1; options.ylim = 60;
+        std::vector<std::string> paths{path, path}, tracks;
+        std::vector<Utils::Region> regions{Utils::Region("chr1", 5050, 5400), Utils::Region("chr1", 5200, 5500)};
+        Manager::GwPlot plot("test/test.fa", paths, options, regions, tracks);
+        plot.terminalOutput = false; plot.setImageSize(1200, 900); plot.makeRasterSurface(); plot.drawScreen();
+        auto run = [&](const std::string& c) { plot.inputText = c; plot.commandProcessed(); plot.drawScreen(); };
+        auto labels = [&](const Segs::ReadCollection& cl) {
+            std::string text;
+            for (int level : cl.sortLevels) text += (text.empty() ? "" : "|") + cl.tagGroups.label(level);
+            return text;
+        };
+        // Every read in a row is under the label of its own group
+        auto grouped = [&](bool moved = false) {
+            for (const auto& cl : plot.collections) {
+                const int n = (int)cl.sortLevels.size(), rows = cl.rowLimit(plot.opts.ylim);
+                std::vector<int> shown(n);
+                for (const auto& a : cl.readQueue) {
+                    const int g = (int)(std::find(cl.sortLevels.begin(), cl.sortLevels.end(), a.sort_tag & 63) - cl.sortLevels.begin());
+                    assert(g < n);
+                    if (a.y < 0) continue;
+                    assert(a.y >= g * rows / n && a.y < (g + 1) * rows / n);
+                    ++shown[g];
+                }
+                // Once the view has moved, a group may have lost its reads
+                for (int count : shown) assert(moved || count > 0);
+            }
+        };
+        run("sort tag RG");
+        assert(plot.collections.size() == 4);
+        for (const auto& r : plot.regions) assert(r.sortOption == Utils::sortByTag("RG") && Utils::sortWords(r.sortOption) == "tag RG");
+        for (const auto& cl : plot.collections) assert(labels(cl) == "RG:d|normal|tumour (a)|tumour (c)|No RG");
+        grouped();
+        for (int key : {plot.opts.scroll_right, plot.opts.scroll_left, plot.opts.zoom_out, plot.opts.zoom_in, plot.opts.scroll_down}) {
+            plot.keyPress(key, 0, GLFW_PRESS, 0); plot.drawScreen();
+            for (const auto& cl : plot.collections) assert(labels(cl) == "RG:d|normal|tumour (a)|tumour (c)|No RG");
+            grouped();
+        }
+        run("sort RG 5300");
+        for (const auto& r : plot.regions) assert(r.sortOption == Utils::sortWithPos(Utils::sortByTag("RG")) && r.sortPos == 5300);
+        grouped();
+        // Kept by a session
+        const std::string session = path + ".ini";
+        plot.saveSession(session);
+        std::ifstream in(session);
+        const std::string saved((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        assert(saved.find(std::to_string((int)plot.regions[0].sortOption) + ":5300") != std::string::npos);
+        run("sort strand");
+        plot.opts.session_file = session; plot.loadSession(); plot.drawScreen();
+        assert(plot.regions[0].sortOption == Utils::sortWithPos(Utils::sortByTag("RG")) && plot.regions[0].sortPos == 5300);
+        std::filesystem::remove(session);
+        run("sort hap"); run("sort tag HP");
+        assert(plot.regions[0].sortOption == Utils::SortType::HP);
+        // Numbers by size
+        run("sort tag NM");
+        assert(labels(plot.collections[0]) == "NM:0|NM:5|NM:10");
+        plot.undo = std::make_shared<Undo::History>(&plot);
+        run("sort RG"); run("undo");
+        assert(plot.regions[0].sortOption == Utils::sortByTag("NM"));
+        // A tag with many values: the commonest have groups, the rest share one, and nothing is lost
+        run("sort tag RX");
+        for (const auto& cl : plot.collections) {
+            assert(cl.sortLevels.size() > 5 && cl.sortLevels.size() <= (size_t)Segs::TagGroups::MOST);
+            assert(cl.tagGroups.label(cl.sortLevels.back()).find(" other RX values") != std::string::npos);
+        }
+        grouped();
+        for (int i = 0; i < 12; ++i) { plot.keyPress(plot.opts.scroll_right, 0, GLFW_PRESS, 0); plot.drawScreen(); }
+        plot.setYlimValue(12); plot.drawScreen(); grouped(true);
+        plot.setYlimValue(60); plot.drawScreen(); grouped(true);
+        // Wrong or missing tags change nothing
+        for (const char* bad : {"sort tag", "sort tag R", "sort tag RGB", "sort tag 1A", "sort tag RG x"}) {
+            run(bad);
+            assert(plot.regions[0].sortOption == Utils::sortByTag("RX"));
+        }
+        std::set<std::string> tags;
+        run("chr1:5050-5400");
+        for (const auto& cl : plot.collections) Segs::collectTags(cl, tags);
+        assert((tags == std::set<std::string>{"NM", "RG", "RX"}));
+        // Tiles take the sort when they are drawn
+        plot.mode = Manager::Show::TILED;
+        plot.inputText = "sort tag RG"; plot.commandProcessed();
+        assert(plot.tileSortOption == Utils::sortByTag("RG"));
+        plot.mode = Manager::Show::SINGLE;
+    }
+    std::filesystem::remove(path); std::filesystem::remove(path + ".bai");
+    std::cout << "TagSort: ok\n";
 }
 
 static void testHaplotypeRows() {
@@ -2345,7 +2535,700 @@ static void testShareWindow() {
     std::cout << "Share window: ok\n";
 }
 
+static void testMissingIndex() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / ("gw-index-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(dir);
+    const std::string bam = (dir / "a.bam").string(), other = (dir / "b.bam").string(), bad = (dir / "bad.bam").string();
+    fs::copy_file("test/test.bam", bam);
+    fs::copy_file("test/test.bam", other);
+    auto filesIn = [&]() { return (int)std::distance(fs::directory_iterator(dir), fs::directory_iterator()); };
+
+    // The index itself: progress, stopping, and never replacing one
+    float seen = -1;
+    assert(Index::missing(bam) && Index::canBuild(bam) && !Index::missing("test/test.bam") && !Index::missing("test/test.vcf"));
+    assert(Index::build(bam, 1, [&](float part) { seen = part; return false; }).empty() && seen >= 0 && filesIn() == 2);
+    assert(Index::build(bam, 1, [](float) { return true; }).empty() && fs::exists(bam + ".bai") && filesIn() == 3);
+    assert(!Index::missing(bam) && Index::outOfDate(bam).empty());
+    { std::ofstream(bam + ".bai") << "mine"; }
+    assert(Index::build(bam, 1, [](float) { return true; }).empty() && fs::file_size(bam + ".bai") == 4);
+    fs::remove(bam + ".bai");
+    { std::ofstream(bad) << "not a bam"; }
+    assert(!Index::canBuild(bad) && Index::whyNone(bad).find("not a BAM file") != std::string::npos);
+    std::vector<std::string> paths{bam, "test/test.bam", other};
+    assert(Index::takeMissing(paths).size() == 2 && paths == std::vector<std::string>{"test/test.bam"});
+
+    Themes::IniOptions opts;
+    opts.theme = Themes::IgvTheme(); opts.theme.setAlphas();
+    std::vector<std::string> bams, tracks;
+    std::vector<Utils::Region> regions{Utils::Region("chr1", 19000, 21000)};
+    Manager::GwPlot plot("test/test.fa", bams, opts, regions, tracks);
+    plot.terminalOutput = false;
+    plot.setImageSize(1000, 700); plot.showUIOverlay = true; plot.setScaling();
+    ImGui::CreateContext();
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr; io.DisplaySize = {1000, 700}; io.DeltaTime = 1.0f / 60;
+    unsigned char* pixels; int w, h;
+    io.Fonts->GetTexDataAsRGBA32(&pixels, &w, &h);
+    auto frame = [&](ImGuiID activate = 0) {
+        ImGui::NewFrame();
+        if (activate) {
+            auto& context = *ImGui::GetCurrentContext();
+            context.NavActivateId = context.NavActivateDownId = activate;
+            context.NavActivateFlags = ImGuiActivateFlags_PreferInput;
+            context.NavInputSource = ImGuiInputSource_Keyboard;
+        }
+        bool redraw = false;
+        Menu::drawImGuiIndexDialog(&plot, redraw);
+        Menu::drawImGuiNotices(&plot, redraw);
+        ImGui::Render();
+    };
+    auto press = [&](const std::string& in, const char* button) {
+        auto* window = ImGui::FindWindowByName(in.c_str());
+        assert(window && window->Active);
+        frame(window->GetID(button)); frame();
+    };
+    auto finish = [&]() { for (int i = 0; i < 500 && !plot.indexing.files.empty(); ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(10)); frame(); } };
+
+    // With no window to ask in, it is an error with a reason
+    std::string path = bam;
+    assert(!plot.addTrack(path, true, true, true) && plot.bam_paths.empty());
+    frame();
+    assert(plot.notices.showing.size() == 1 && plot.notices.showing[0].text.find("has no index") != std::string::npos);
+    plot.notices.showing.clear();
+
+    plot.indexing.canAsk = true;
+    for (std::string p : {bam, other, bam}) assert(plot.addTrack(p, true, true, true));
+    assert(plot.indexing.files.size() == 2 && plot.bam_paths.empty());
+    frame(); frame();
+    press("Missing index", "Cancel");
+    assert(plot.indexing.files.empty() && plot.bam_paths.empty() && filesIn() == 3);
+    for (std::string p : {bam, other}) plot.addTrack(p, true, true, true);
+    frame(); frame();
+    press("Missing index", "Build index");
+    finish();
+    assert(plot.bam_paths == (std::vector<std::string>{bam, other}) && !Index::missing(bam) && !Index::missing(other));
+    assert(filesIn() == 5 && plot.notices.showing.empty());
+
+    // The notice's button makes one too. An index older than its file is only mentioned
+    fs::last_write_time(bam + ".bai", fs::last_write_time(bam) - std::chrono::hours(1));
+    plot.noteIndexState(bam);
+    const std::string third = (dir / "c d.bam").string();
+    fs::copy_file("test/test.bam", third);
+    plot.notify(third + " has no index", third, "Build index", "build-index \"" + third + "\"");
+    frame(); frame();
+    assert(plot.notices.showing.size() == 2 && Notices::shortText(plot.notices.showing[1]) == "c d.bam has no index");
+    press("##notice" + std::to_string(plot.notices.showing[1].id), "Build index");
+    finish();
+    assert(plot.bam_paths.size() == 3 && plot.notices.showing.size() == 1);
+
+    // Errors of a button are shown, with the Output window left closed; a typed command has its answer there
+    plot.notices.showing.clear();
+    plot.showCommandStatus = false;
+    plot.notify("Try", "", "Again", "load \"" + bad + "\"");
+    frame(); frame();
+    press("##notice" + std::to_string(plot.notices.showing[0].id), "Again");
+    assert(plot.notices.showing.size() == 1 && plot.notices.showing[0].text.find("could not open") == std::string::npos && !plot.showCommandStatus);
+    plot.notices.showing.clear();
+    plot.inputText = "load nowhere.bam";
+    plot.commandProcessed();
+    frame();
+    assert(plot.notices.showing.empty() && plot.showCommandStatus);
+
+    // From another thread; the same text is not repeated, and there are never many
+    std::thread([&]() { for (int i = 0; i < 50; ++i) plot.notices.push({"same"}); }).join();
+    frame();
+    assert(plot.notices.showing.size() == 1);
+    for (const char* text : {"1", "2", "3", "4", "same"}) plot.notify(text);
+    frame();
+    assert(plot.notices.showing.size() == Notices::Queue::MOST);
+    frame();
+    // A click anywhere on one takes it away, and the others go with time
+    {
+        const auto* window = ImGui::FindWindowByName(("##notice" + std::to_string(plot.notices.showing.back().id)).c_str());
+        const int id = plot.notices.showing.back().id;
+        io.AddMousePosEvent(window->Pos.x + 20, window->Pos.y + window->Size.y * 0.5f); frame(); frame();
+        io.AddMouseButtonEvent(0, true); frame(); io.AddMouseButtonEvent(0, false); frame();
+        assert(plot.notices.showing.size() == 2 && plot.notices.showing.back().id != id);
+        io.AddMousePosEvent(-100, -100); frame();
+    }
+    io.DeltaTime = 30; frame(); frame(); frame();
+    assert(plot.notices.showing.empty());
+    {
+        Notices::Held held;
+        plot.notify("kept");
+        assert(held.text() == "kept" && held.text("it was Kept").empty());
+    }
+    frame();
+    assert(plot.notices.showing.empty() && Notices::errorsIn("\033[31mError:\033[0m no\nfine\n") == "No");
+    ImGui::DestroyContext();
+    fs::remove_all(dir);
+    std::cout << "Missing index: ok\n";
+}
+
+// Genes found by name with no track open, from the tables built into GW
+static void testGeneNames() {
+    const auto dir = std::filesystem::temp_directory_path() / "gw-gene-names";
+    std::filesystem::create_directories(dir);
+    // A reference with the chromosome lengths of an assembly. Only chrM has any bases
+    auto genome = [&](const std::string& assembly, bool prefix, const std::string& mito) {
+        const Genes::Table* t = Genes::table(assembly);
+        assert(t && t->genes.size() > 25000);
+        const std::string path = (dir / (assembly + (prefix ? "" : "-bare") + ".fa")).string();
+        std::ofstream fasta(path), fai(path + ".fai");
+        fasta << ">M\n" << mito << std::string(t->lengths[24] - mito.size(), 'N') << "\n";
+        for (int i = 24; i >= 0; --i) {
+            const std::string n = i == 22 ? "X" : i == 23 ? "Y" : i == 24 ? (prefix ? "M" : "MT") : std::to_string(i + 1);
+            fai << (prefix ? "chr" : "") << n << "\t" << t->lengths[i] << "\t3\t" << t->lengths[i] << "\t" << t->lengths[i] + 1 << "\n";
+        }
+        return path;
+    };
+    for (const char* a : {"hg38", "hg19", "hs1"}) {
+        const auto& genes = Genes::table(a)->genes;
+        for (size_t i = 0; i < genes.size(); ++i) {
+            const auto& g = genes[i];
+            assert(!g.name.empty() && g.start >= 0 && g.start < g.end && (g.strand == '+' || g.strand == '-'));
+            assert(g.chrom >= 0 && g.chrom <= 25 && g.end <= Genes::table(a)->lengths[std::min(g.chrom, 24)]);
+            assert(i == 0 || strcasecmp(std::string(genes[i - 1].name).c_str(), std::string(g.name).c_str()) <= 0);
+        }
+    }
+    assert(!Genes::table("mm39") && !Genes::table(""));
+    assert(Genes::assemblyOfTag("GRCh38") == "hg38" && Genes::assemblyOfTag("T2T") == "hs1" && Genes::assemblyOfTag("mm10").empty());
+
+    const std::string revised = "GATCACAGGTCTATCACCCT";
+    std::vector<std::string> none;
+    Themes::IniOptions o;
+    o.threads = 1;
+    auto at = [](Manager::GwPlot& p, const std::string& name, const std::string& chrom, int start, int end) {
+        const auto g = p.builtInGenes(name);  // start as in the annotation, from 1
+        return !g.empty() && g[0].chrom == chrom && g[0].start == start - 1 && g[0].end == end;
+    };
+    {
+        std::vector<Utils::Region> asked{Utils::Region("tp53", 1, 20000), Utils::Region("chr2", 1, 20000)};
+        Manager::GwPlot p(genome("hg38", true, revised), none, o, asked, none);
+        assert(p.geneAssembly() == "hg38");
+        // '-r tp53' at startup
+        assert(p.regions[0].chrom == "chr17" && p.regions[0].start == 7661778 - 100 && p.regions[0].end == 7687546 + 100);
+        assert(asked[0].chrom == "chr17" && p.regions[1].chrom == "chr2" && p.regions[1].end == 20000);
+        assert(at(p, "BRCA1", "chr17", 43044295, 43170245) && at(p, "kras", "chr12", 25205246, 25250936));
+        assert(at(p, "MT-CO1", "chrM", 5904, 7445) && p.builtInGenes("TP5").empty() && p.builtInGenes("").empty());
+        const auto shared = p.builtInGenes("CRLF2");  // chrX before chrY
+        assert(shared.size() == 2 && shared[0].chrom == "chrX" && shared[1].chrom == "chrY");
+        const auto offered = p.builtInGenesStartingWith("brca", 20);
+        assert(offered.size() >= 2 && offered[0] == "BRCA1" && offered[1].rfind("BRCA", 0) == 0);
+        assert(p.builtInGenesStartingWith("MIR", 20).size() == 20 && p.builtInGenesStartingWith("qqq", 20).empty());
+
+        p.terminalOutput = false;
+        auto run = [&](std::string command) {
+            std::ostringstream out;
+            Commands::run_command_map(&p, command, out);
+            return out.str();
+        };
+        assert(run("kras").empty() && p.regions[0].chrom == "chr12" && p.regions[0].markers[0].first == 25205245);
+        assert(run("goto SRY").empty() && p.regions[0].chrom == "chrY");
+        assert(run("find H19").empty() && p.regions[0].chrom == "chr11" && p.target_qname.empty());
+        run("find some:read:1");
+        assert(p.target_qname == "some:read:1" && p.regions[0].chrom == "chr11");
+        assert(run("SET").empty() && p.regions[0].chrom == "chr9");  // a command only in small letters
+        assert(run("CRLF2").find("also at chrY:") != std::string::npos && p.regions[0].chrom == "chrX");
+        assert(run("NOTAGENE").find("not a command, place or feature") != std::string::npos);
+
+        // A name in an open track comes first, and is not offered twice
+        std::string bed = (dir / "names.bed").string();
+        std::ofstream(bed) << "chr1\t1000\t2000\tTP53\nchr1\t3000\t4000\tKRASX\n";
+        p.addTrack(bed, false, false, true);
+        assert(run("tp53").empty() && p.regions[0].chrom == "chr1" && p.regions[0].start == 900);
+        const auto rest = p.builtInGenesStartingWith("TP53", 20);
+        assert(!rest.empty() && std::find(rest.begin(), rest.end(), "TP53") == rest.end());
+        assert(run("KRAS").empty() && p.regions[0].chrom == "chr12");  // the gene, not a part of KRASX
+    }
+    {
+        std::vector<Utils::Region> asked;
+        Manager::GwPlot p(genome("hg38", false, revised), none, o, asked, none);  // 17, not chr17
+        assert(at(p, "TP53", "17", 7661779, 7687546) && at(p, "MT-CO1", "MT", 5904, 7445));
+        Manager::GwPlot q(genome("hg19", true, "GATCACAGGTCTATCACCCT"), none, o, asked, none);
+        assert(q.geneAssembly() == "hg19" && at(q, "TP53", "chr17", 7571739, 7590808) && at(q, "MT-CO1", "chrM", 5905, 7446));
+        Manager::GwPlot r(genome("hs1", true, "GTTTATGTAGCTTACCTCCT"), none, o, asked, none);
+        assert(r.geneAssembly() == "hs1" && at(r, "MT-CO1", "chrM", 5327, 6868));
+        Manager::GwPlot s(genome("hs1", true, revised), none, o, asked, none);  // CHM13 with the usual chrM
+        assert(at(s, "MT-CO1", "chrM", 5904, 7445));
+        // Not one of the three: nothing is guessed, whatever it is called
+        Themes::IniOptions tagged = o;
+        tagged.genome_tag = "hg38";
+        Manager::GwPlot u("test/test.fa", none, tagged, asked, none), v("test/test.fa", none, o, asked, none);
+        assert(u.builtInGenes("TP53").empty() && v.geneAssembly().empty());
+        std::string command = "TP53";
+        std::ostringstream out;
+        v.terminalOutput = false;
+        Commands::run_command_map(&v, command, out);
+        assert(out.str().find("open a gene track") != std::string::npos);
+    }
+    std::filesystem::remove_all(dir);
+    std::cout << "Gene names: ok\n";
+}
+
+// Scripts and '-c' tell a refused filter by its 'Error:' line. The filters that were understood still apply
+static void testFilterErrors() {
+    Themes::IniOptions options;options.threads=1;
+    std::vector<std::string> bams{"test/test.bam"},trk;
+    std::vector<Utils::Region> regions{Utils::Region("chr1",21000,23000)};
+    Manager::GwPlot plot("test/test.fa",bams,options,regions,trk);
+    auto run=[&](std::string command){std::ostringstream out;Commands::run_command_map(&plot,command,out);return out.str();};
+    assert(run("filter mapq >= 20").empty() && plot.filters.size()==1);
+    assert(run("filter wibble >> 3").find("\nError: the filter was not applied\n")!=std::string::npos && plot.filters.size()==1);
+    assert(run("filter mapq >= 10; wibble").find("\nError: not every filter was applied\n")!=std::string::npos && plot.filters.size()==2);
+    std::cout << "Filter errors: ok\n";
+}
+
+// Reviewing variants in the order of the Variants table: stepping with a filter and a sort, a variant the
+// filter leaves out, the next variant without a label, and the count of those labelled
+static void testVariantQueue() {
+    namespace fs = std::filesystem;
+    const auto stamp = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    const fs::path dir = fs::temp_directory_path() / ("gw-queue-" + stamp);
+    fs::create_directories(dir);
+    const std::string head = "##fileformat=VCFv4.2\n##contig=<ID=chr1,length=100000000>\n"
+        "##FILTER=<ID=LowQual,Description=\"low\">\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n";
+    // Twelve variants: every third is an indel, and QUAL is the number of the variant
+    std::string few = (dir / "few.vcf").string(), many = (dir / "many.vcf").string();
+    {
+        std::ofstream out(few);
+        out << head;
+        for (int n = 0; n < 12; ++n)
+            out << "chr1\t" << (n + 1) * 1000 << "\tv" << n << "\tA\t" << (n % 3 ? "G" : "AGG") << "\t" << n << "\tPASS\t.\n";
+        std::ofstream big(many);
+        big << head;
+        for (int n = 0; n < 60000; ++n)
+            big << "chr1\t" << (n + 1) * 100 << "\tm" << n << "\tA\tG\t60\t" << (n == 50000 ? "LowQual" : "PASS") << "\t.\n";
+    }
+    Themes::IniOptions opts;
+    opts.theme = Themes::IgvTheme(); opts.theme.setAlphas();
+    opts.labels = "PASS,FAIL"; opts.parse_label = "filter"; opts.number = {1, 1};
+    std::vector<std::string> bams, tracks;
+    std::string locus = "chr1:900-1100";
+    std::vector<Utils::Region> regions{Utils::parseRegion(locus)};
+    Manager::GwPlot plot("", bams, opts, regions, tracks);
+    plot.terminalOutput = false;
+    plot.setImageSize(1000, 700);
+    plot.showUIOverlay = true;
+    std::vector<std::string> choices{"PASS", "FAIL"};
+    plot.setLabelChoices(choices);
+    auto command = [&](std::string text) {
+        std::ostringstream said;
+        Commands::run_command_map(&plot, text, said);
+        return said.str();
+    };
+    assert(command("next-variant").find("No variant file") != std::string::npos);
+    assert(command("next-unlabelled").find("No variant file") != std::string::npos);
+    plot.addVariantTrack(few, 0, false, true);
+    plot.addVariantTrack(many, 0, false, true);
+
+    ImGui::CreateContext();
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr; io.DisplaySize = {1000, 700}; io.DeltaTime = 1.0f / 60;
+    unsigned char* pixels; int w, h;
+    io.Fonts->GetTexDataAsRGBA32(&pixels, &w, &h);
+    plot.setScaling();
+    bool redraw = false;
+    auto frame = [&](ImGuiID activate = 0) {
+        ImGui::NewFrame();
+        if (activate) {
+            auto& context = *ImGui::GetCurrentContext();
+            context.NavActivateId = context.NavActivateDownId = activate;
+            context.NavActivateFlags = ImGuiActivateFlags_PreferInput;
+            context.NavInputSource = ImGuiInputSource_Keyboard;
+        }
+        Menu::drawImGuiLabelTableDialog(&plot, redraw);
+        Menu::drawImGuiVariantNav(&plot, redraw);
+        ImGui::Render();
+    };
+    auto apply = [&](const char* box, const std::string& text) {  // types a filter and presses Enter
+        auto* window = ImGui::FindWindowByName("Variants");
+        assert(window);
+        frame(window->GetID(box));
+        io.AddKeyEvent(ImGuiMod_Ctrl, true); io.AddKeyEvent(ImGuiKey_A, true); frame();
+        io.AddKeyEvent(ImGuiKey_A, false); io.AddKeyEvent(ImGuiMod_Ctrl, false);
+        io.AddKeyEvent(ImGuiKey_Backspace, true); frame();
+        io.AddKeyEvent(ImGuiKey_Backspace, false);
+        io.AddInputCharactersUTF8(text.c_str()); frame();
+        io.AddKeyEvent(ImGuiKey_Enter, true); frame();
+        io.AddKeyEvent(ImGuiKey_Enter, false); frame(); frame();
+    };
+    auto sortByPosition = [&](ImGuiSortDirection direction) {
+        ImGuiTable* list = nullptr;
+        for (int i = 0; i < GImGui->Tables.GetMapSize(); ++i)
+            if (auto* t = GImGui->Tables.TryGetMapData(i))
+                if (t->LastFrameActive >= GImGui->FrameCount - 1 && t->Flags & ImGuiTableFlags_Sortable) list = t;
+        assert(list);
+        for (int c = 0; c < list->ColumnsCount; ++c) {
+            const bool position = std::string(ImGui::TableGetColumnName(list, c)) == "Position" && direction != ImGuiSortDirection_None;
+            list->Columns[c].SortOrder = position ? 0 : -1;
+            list->Columns[c].SortDirection = position ? direction : ImGuiSortDirection_None;
+        }
+        list->IsSortSpecsDirty = true;
+        frame(); frame();
+    };
+    auto next = [&]() { command("next-variant"); frame(); return plot.liveVariantIndex; };
+    auto prev = [&]() { command("prev-variant"); frame(); return plot.liveVariantIndex; };
+    auto unlabelled = [&]() { command("next-unlabelled"); frame(); return plot.liveVariantIndex; };
+    auto progress = [&]() { const auto p = Menu::variantProgress(&plot); assert(p.complete); return std::make_pair(p.labelled, p.listed); };
+    using Count = std::pair<size_t, size_t>;
+
+    plot.selectVariantFile(0);
+    auto& vt = plot.variantTracks[0];
+    frame(); frame();
+    assert(plot.openVariantInAlignmentView(0));
+    frame();
+    assert(progress() == Count(0, 12));
+    // The order of the file, with nothing set. Going from one to the next is nothing to undo, and N is not
+    // a command to repeat
+    plot.undo = std::make_shared<Undo::History>(&plot);
+    assert(!Menu::variantOrderSet(&plot) && next() == 1 && next() == 2 && prev() == 1 && prev() == 0);
+    assert(command("prev-variant") == "No variants before this one\n" && plot.liveVariantIndex == 0);
+
+    plot.keyPress(GLFW_KEY_N, 0, GLFW_PRESS, 0);
+    assert(plot.liveVariantIndex == 1);
+    assert(plot.undo->undoLabel() == "");
+    assert(plot.commandHistory.empty() && plot.commandsApplied.empty());
+    prev();
+    plot.undo.reset();
+
+    // Indels: 0, 3, 6 and 9. The view stays where it is when the filter is set, and steps go to its neighbours
+    next();
+    apply("##label_filter", "indel");
+    assert(plot.liveVariantIndex == 1 && Menu::variantOrderSet(&plot) && progress() == Count(0, 4));
+    assert(next() == 3 && next() == 6 && prev() == 3 && prev() == 0);
+    plot.openVariantInAlignmentView(4);
+    assert(prev() == 3);
+    plot.openVariantInAlignmentView(11);
+    assert(!Menu::variantNeighbours(&plot).next && Menu::variantNeighbours(&plot).previous);
+    assert(command("next-variant") == "No more variants in the filtered list\n" && plot.liveVariantIndex == 11);
+    // Last position first as well: 9, 6, 3, 0
+    sortByPosition(ImGuiSortDirection_Descending);
+    assert(plot.liveVariantIndex == 11 && next() == 9 && next() == 6 && prev() == 9);
+    plot.openVariantInAlignmentView(4);
+    assert(next() == 3);
+    plot.openVariantInAlignmentView(4);
+    assert(prev() == 6);
+    // The same with the panel closed, and with the arrow keys
+    plot.labelTableDialogOpen = false;
+    frame();
+    plot.keyPress(GLFW_KEY_LEFT_CONTROL, 0, GLFW_PRESS, GLFW_MOD_CONTROL);
+    plot.keyPress(GLFW_KEY_RIGHT, 0, GLFW_PRESS, GLFW_MOD_CONTROL);
+    plot.keyPress(GLFW_KEY_LEFT_CONTROL, 0, GLFW_RELEASE, 0);
+    assert(plot.liveVariantIndex == 3);
+    plot.labelTableDialogOpen = true;
+    frame(); frame();
+
+    // N goes to variants without a label, past the end of the list once, and says when there are none
+    plot.openVariantInAlignmentView(6);
+    assert(plot.setLiveVariantLabel(1));
+    frame();
+    assert(progress() == Count(1, 4));
+    plot.keyPress(GLFW_KEY_N, 0, GLFW_PRESS, 0);
+    frame();
+    assert(plot.liveVariantIndex == 3 && plot.setLiveVariantLabel(0));  // the label it had: labelled all the same
+    assert(unlabelled() == 0 && plot.setLiveVariantLabel(1));
+    assert(command("next-unlabelled") == "Back at the top of the list\n" && plot.liveVariantIndex == 9);
+    assert(command("next-unlabelled").rfind("Only this variant is left to label", 0) == 0 && plot.liveVariantIndex == 9);
+    assert(plot.setLiveVariantLabel(1));
+    frame();
+    assert(progress() == Count(4, 4));
+    assert(command("next-unlabelled") == "All done: 4 of 4 labelled in the filtered list\n" && plot.liveVariantIndex == 9);
+
+    // The filter and the sort off: four of twelve. A label taken back is counted as well
+    apply("##label_filter", "");
+    sortByPosition(ImGuiSortDirection_None);
+    assert(!Menu::variantOrderSet(&plot) && plot.liveVariantIndex == 9 && progress() == Count(4, 12));
+    vt.multiLabels[9].clicked = false; vt.multiLabels[9].i = vt.multiLabels[9].ori_i; ++Utils::labelEdits;
+    assert(progress() == Count(3, 12));
+    // An expression on the label: labelling the variant takes it out of the list, and the next one follows
+    apply("##vcf_expr", "Label == PASS and QUAL >= 4");
+    plot.openVariantInAlignmentView(4);
+    assert(plot.setLiveVariantLabel(1));
+    frame();
+    assert(next() == 5);
+    apply("##vcf_expr", "nothing == here");
+    assert(progress() == Count(0, 0) && command("next-unlabelled") == "No variants pass the filter\n" && plot.liveVariantIndex == 5);
+    apply("##vcf_expr", "");
+
+    // Saved and loaded again, labels made by hand still count, the unchanged one included
+    const std::string saved = (dir / "saved.tsv").string();
+    plot.setOutLabelFile(saved);
+    assert(plot.saveLabels());
+    plot.loadLabels(saved);
+    plot.selectVariantFile(0);
+    plot.variantTracks[0].iterateToIndex(12);
+    frame(); frame();
+    assert(plot.variantTracks[0].multiLabels.size() == 12 && progress() == Count(4, 12));
+
+    // Tiles, four to a page: the page with the next one, and its tile
+    plot.opts.number = {2, 2};
+    plot.mode = Manager::Show::TILED;
+    plot.variantTracks[0].blockStart = 0;
+    plot.mouseOverTileIndex = 0;
+    frame();
+    command("next-unlabelled"); frame();
+    assert(plot.mode == Manager::Show::TILED && plot.variantTracks[0].blockStart == 0 && plot.mouseOverTileIndex == 1);
+    command("next-unlabelled"); frame();
+    assert(plot.variantTracks[0].blockStart == 0 && plot.mouseOverTileIndex == 2);
+    command("next-unlabelled"); frame();
+    assert(plot.variantTracks[0].blockStart == 4 && plot.mouseOverTileIndex == 1);
+    plot.mode = Manager::Show::SINGLE;
+    plot.opts.number = {1, 1};
+
+    // A folder of images: their labels are made as they are needed
+    for (int n = 0; n < 6; ++n) std::ofstream(dir / ("img" + std::to_string(n) + ".png")) << "x";
+    std::string images = (dir / "*.png").string();
+    plot.addVariantTrack(images, 0, false, true);
+    plot.selectVariantFile(2);
+    plot.opts.number = {2, 2};
+    plot.mode = Manager::Show::TILED;
+    auto& pictures = plot.variantTracks[2];
+    pictures.appendImageLabels(0, 4);
+    for (auto& l : pictures.multiLabels) l.clicked = true;
+    ++Utils::labelEdits;
+    frame();
+    command("next-unlabelled"); frame();
+    assert(pictures.multiLabels.size() == 6 && pictures.blockStart == 4 && plot.mouseOverTileIndex == 0 && progress() == Count(4, 6));
+    plot.mode = Manager::Show::SINGLE;
+    plot.opts.number = {1, 1};
+
+    // A long file, read a slice at a time: the count has no total until the end, and a step waits for
+    // the one variant that passes the filter
+    plot.selectVariantFile(1);
+    frame(); frame();
+    assert(plot.openVariantInAlignmentView(0));
+    frame();
+    auto& big = plot.variantTracks[1];
+    assert(!Menu::variantProgress(&plot).complete && big.multiLabels.size() < 1000);
+    apply("##vcf_expr", "FILTER == LowQual");
+    assert(plot.liveVariantIndex == 0);
+    command("next-variant");
+    for (int i = 0; i < 5000 && plot.liveVariantIndex != 50000; ++i) frame();
+    assert(plot.liveVariantIndex == 50000);
+    for (int i = 0; i < 5000 && !Menu::variantProgress(&plot).complete; ++i) frame();
+    assert(progress() == Count(0, 1));
+    apply("##vcf_expr", "");
+    assert(big.multiLabels.size() == 60000 && progress() == Count(0, 60000));
+    for (auto& l : big.multiLabels) l.clicked = true;
+    ++Utils::labelEdits;
+    frame();
+    assert(progress() == Count(60000, 60000));
+    assert(command("next-unlabelled") == "All done: 60,000 of 60,000 labelled\n");
+
+    ImGui::DestroyContext();
+    fs::remove_all(dir);
+    std::cout << "VariantQueue: ok\n";
+}
+
+// The scale of signal tracks: automatic, one for every region, shared between tracks, and fixed
+static void testSignalScales() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "gw_signal_scales";
+    fs::remove_all(dir); fs::create_directories(dir);
+    auto signal = [&](const char* name, std::vector<std::array<int, 3>> values) {
+        const std::string path = (dir / name).string();
+        std::ofstream out(path);
+        for (const auto& v : values) out << "chr1\t" << v[0] << "\t" << v[1] << "\t" << v[2] << "\n";
+        return path;
+    };
+    // Regions 1000-2000 and 5000-6000: a peaks at 10 then 40, b goes from -5 to 20, c is all 0
+    std::vector<std::string> none, tracks{
+        signal("a.bedgraph", {{1000, 2000, 10}, {5000, 5500, 40}, {5500, 6000, 8}, {9000, 9100, 900}}),
+        signal("b.bedgraph", {{1000, 1500, -5}, {1500, 2000, 20}, {5000, 6000, 3}}),
+        signal("c.bedgraph", {{1000, 2000, 0}})};
+    using Range = std::pair<float, float>;
+    using Scale = HGW::GwTrack::Scale;
+    for (const bool light : {true, false}) {
+        Themes::IniOptions opts;
+        opts.threads = 1;
+        if (light) opts.theme = Themes::IgvTheme(); else opts.theme = Themes::DarkTheme();
+        opts.theme.setAlphas();
+        std::vector<Utils::Region> regions{Utils::Region("chr1", 1000, 2000), Utils::Region("chr1", 5000, 6000)};
+        Manager::GwPlot plot("test/test.fa", none, opts, regions, tracks);
+        plot.terminalOutput = false; plot.showUIOverlay = true; plot.resizeCanvas(1000, 700);
+        auto& a = plot.tracks[0]; auto& b = plot.tracks[1]; auto& c = plot.tracks[2];
+        auto draw = [&] { plot.processed = false; plot.redraw = true; plot.drawScreen(); };
+        auto run = [&](std::string command) { std::ostringstream out; Commands::run_command_map(&plot, command, out); draw(); return out.str(); };
+        // How tall the bar of the first track is in a region, from its foot up to where the colour changes
+        auto filled = [&](int region) {
+            const int left = (int)plot.regionLeft(region) + 240;  // clear of the name and number
+            const float foot = plot.tracksTop() + (float)a.px_height - 1.5f * plot.gap;
+            auto at = [&](int y) { return &plot.pixelMemory[((size_t)y * plot.fb_width + left) * 4]; };
+            int y = (int)foot - 3;
+            while (y > (int)plot.tracksTop() && std::memcmp(at(y), at((int)foot - 3), 4) == 0) --y;
+            return (int)foot - y;
+        };
+        draw();
+        assert(a.scaleShown[0] == Range(0, 10) && a.scaleShown[1] == Range(0, 40) && b.scaleShown[0] == Range(-20, 20));
+        assert(c.scaleShown[0] == Range(0, 0) && c.scaleShown[1].second < c.scaleShown[1].first);  // no values there
+        const int full = filled(0);
+        assert(full > 50 && full < a.px_height && std::abs(filled(1) - full) < 3);
+        run("track-scale 0 regions");  // values out of view (900) do not count
+        assert(a.scaleShown[0] == Range(0, 40) && a.scaleShown[1] == Range(0, 40) && std::abs(filled(0) * 4 - full) < 8);
+        run("track-scale all shared");
+        for (const auto* t : {&a, &b, &c}) for (const auto& shown : t->scaleShown) assert(shown == Range(-5, 40));
+        run("hide track0");  // only the tracks on show share
+        assert(b.scaleShown[0] == Range(-5, 20) && b.scaleShown[1] == Range(-5, 20));
+        run("unhide track0");
+        run("track-scale 0 auto");
+        assert(a.scaleShown[0] == Range(0, 10) && b.scaleShown[1] == Range(-5, 20));
+        run("track-scale 0 20");
+        assert(a.scale == Scale::Fixed && a.scaleShown[0] == Range(0, 20) && std::abs(filled(0) * 2 - full) < 6);
+        assert(filled(1) > full * 0.85 && filled(1) < full);  // 40 fills it, less the mark at the top
+        run("track-scale 0 -2.5 5e1");
+        assert(a.scaleText() == "-2.5 50" && a.scaleShown[1] == Range(-2.5f, 50));
+        for (const char* bad : {"5 1", "5 5", "nan", "inf", "1 2 3", "10x", "tall"}) {
+            assert(run(std::string("track-scale 0 ") + bad).find("Error") != std::string::npos && a.scaleText() == "-2.5 50");
+        }
+        assert(run("track-scale").find("track0  a.bedgraph  -2.5 50") != std::string::npos);
+        if (!light) continue;
+
+        // Undone and redone
+        plot.undo = std::make_shared<Undo::History>(&plot);
+        run("track-scale 0 shared"); run("track-scale 0 1 2");
+        run("undo"); assert(a.scale == Scale::Shared);
+        run("undo"); assert(a.scaleText() == "-2.5 50");
+        run("redo"); run("redo"); assert(a.scaleText() == "1 2");
+        plot.undo.reset();
+
+        // Click the number, type a top, Enter; then nothing, which is automatic again
+        run("track-scale all auto");
+        ImGui::CreateContext();
+        auto& io = ImGui::GetIO();
+        const float ms = std::max(1.0f, plot.monitorScale);
+        io.IniFilename = nullptr; io.DisplaySize = {1000 / ms, 700 / ms}; io.DeltaTime = 1.0f / 60;
+        unsigned char* pixels; int w, h;
+        io.Fonts->GetTexDataAsRGBA32(&pixels, &w, &h);
+        auto frame = [&] { ImGui::NewFrame(); bool redraw = false; Menu::drawImGuiDataLabels(&plot, plot.gap, plot.fonts.overlayHeight, redraw); ImGui::Render(); };
+        auto click = [&](int region) {
+            const std::string text = Drawing::signalScaleText(a, a.scaleShown[region].second);
+            const float padX = plot.regionLeft(region) + plot.gap;
+            const float x = Drawing::signalScaleLeft(a, plot.fonts, padX, padX + plot.regionW(region) - 2 * plot.gap,
+                                                     plot.fonts.measureTextWidth(text), region == 0, plot.monitorScale) + 3;
+            io.AddMousePosEvent(x / ms, (plot.tracksTop() + plot.gap * 0.5f + plot.fonts.overlayHeight * 0.5f) / ms); frame(); frame();
+            io.AddMouseButtonEvent(0, true); frame(); io.AddMouseButtonEvent(0, false); frame(); frame(); frame();
+        };
+        auto key = [&](ImGuiKey k) { io.AddKeyEvent(k, true); frame(); io.AddKeyEvent(k, false); frame(); };
+        for (const int region : {0, 1}) {
+            click(region);
+            assert(ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel));
+            io.AddInputCharactersUTF8("25"); frame(); key(ImGuiKey_Enter); draw();
+            assert(a.scaleText() == "0 25" && b.scale == Scale::Auto);
+            assert(!ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel));
+            click(region);
+            key(ImGuiKey_Backspace); key(ImGuiKey_Enter); draw();
+            assert(a.scale == Scale::Auto);
+        }
+        ImGui::DestroyContext();
+
+        // Kept by a session
+        std::string genome = "test/test.fa", blank, session = (dir / "session.ini").string();
+        std::vector<std::string> commands;
+        std::vector<std::pair<std::string, int>> variants;
+        opts.saveCurrentSession(genome, blank, none, tracks, regions, variants, commands, session, 0, 0, 0, 1, 1000, 700, 0,
+                                {{"track_scale0", "-1.5 12"}, {"track_scale2", "shared"}});
+        plot.openSession(session);
+        assert(plot.tracks.size() == 3 && plot.tracks[0].scaleText() == "-1.5 12");
+        assert(plot.tracks[1].scale == Scale::Auto && plot.tracks[2].scale == Scale::Shared);
+    }
+    fs::remove_all(dir);
+    std::cout << "Signal scales: ok\n";
+}
+
+// A link to the view in the online GW. The commands the page makes of these links are checked by
+// test_web_link.mjs, from the file written here
+static void testWebLink() {
+    using WebLink::Problem;
+    const std::pair<const char*, Problem> addresses[] = {
+        {"https://example.org/a.bam", Problem::None}, {"HTTPS://example.org/a.bam?download=1", Problem::None},
+        {"https://example.org/geo/?acc=GSM1&format=file&file=a%2Ebw", Problem::None}, {"https://b.s3.amazonaws.com/a.bam?versionId=3HL4kqtJlcpXroDTDmJrmSpXd3dIbrHY", Problem::None},
+        {"/data/a.bam", Problem::Local}, {"C:\\data\\a.bam", Problem::Local}, {"file:///data/a.bam", Problem::Local}, {"a.bam", Problem::Local},
+        {"http://example.org/a.bam", Problem::NotHttps}, {"s3://bucket/a.bam", Problem::NotHttps}, {"gs://bucket/a.bam", Problem::NotHttps},
+        {"https://localhost:8080/a.bam", Problem::Private}, {"https://127.0.0.1/a.bam", Problem::Private}, {"https://[::1]:80/a.bam", Problem::Private},
+        {"https://me:pw@example.org/a.bam", Problem::Secret}, {"ftp://me@example.org/a.bam", Problem::Secret},
+        {"https://b.s3.amazonaws.com/a.bam?X-Amz-Algorithm=AWS4&X-Amz-Signature=abc", Problem::Secret},
+        {"https://b.s3.amazonaws.com/a.bam?x%2Damz%2dsignature=abc", Problem::Secret}, {"https://e.org/a.bam?%74oken=abc", Problem::Secret},
+        {"https://x.blob.core.windows.net/a.bam?sv=2022&sig=abc", Problem::Secret}, {"https://e.org/a.bam?a=1;access_token=x", Problem::Secret},
+        {"https://e.org/a.bam?q=Zm9vYmFyMTIzNDU2Nzg5MGFiY2Q", Problem::Secret}, {"https://e.org/a.bam?eyJhbGciOi.J9.x", Problem::Secret},
+        {"https://e.org/a.bam?u=https%3A%2F%2Fe.org%2Fb%3Ftoken%3Dx", Problem::Secret},
+        {"http://192.168.0.4:8080/s/ABCDEFGHJKLMNPQRSTUVWX23/f/0/a.bam", Problem::Secret}, {"https://tunnel.example/s/ABCDEFGHJKLMNPQRSTUVWX23/f/0/a.bam", Problem::Secret},
+        {"https://dl.dnanex.us/F/D/abc/a.bam", Problem::Secret}};
+    for (const auto& a : addresses) assert(WebLink::problemWith(a.first) == a.second);
+
+    Themes::IniOptions opts;
+    opts.threads = 1; opts.theme = Themes::IgvTheme(); opts.theme_str = "igv"; opts.theme.setAlphas();
+    std::vector<std::string> bams{"test/test.bam", "test/test.bam", "test/test.bam"}, tracks{"test/test.bed", "test/test_fixedStep.bigwig", "test/test.gff3"};
+    std::vector<Utils::Region> regions{Utils::Region("chr1", 1000, 2000), Utils::Region("chr1", 5000, 6000)};
+    Manager::GwPlot plot("test/test.fa", bams, opts, regions, tracks);
+    plot.terminalOutput = false; plot.showUIOverlay = true; plot.setImageSize(1000, 700); plot.setScaling();
+    auto run = [&](std::string command) { std::ostringstream out; Commands::run_command_map(&plot, command, out); return out.str(); };
+    // Nothing is on the web, so no link, and Share is suggested
+    WebLink::Link link = WebLink::make(plot);
+    assert(link.url.empty() && link.localFiles && link.leftOut.size() == 7);
+    std::string text = run("web-link");
+    assert(text.find("https://") == std::string::npos && text.find("Share") != std::string::npos && text.find("Error") != std::string::npos);
+
+    std::ofstream file(std::filesystem::temp_directory_path() / "gw_web_links.tsv");
+    auto save = [&] { file << link.url; for (const auto& p : link.params) file << "\t" << p; file << "\n"; };
+    auto has = [&](const std::string& p) { return std::find(link.params.begin(), link.params.end(), p) != link.params.end(); };
+    // A genome and a place are enough
+    plot.reference = "https://igv.org/genomes/data/hg38/hg38.fa";
+    link = WebLink::make(plot);
+    assert(link.url == std::string(WebLink::APP) + "?theme=igv&genome=hg38&region=chr1:1000-2000&cmd=add%20chr1:5000-6000");
+    save();
+    // Files are numbered as they are in the link, and what cannot be in it is named without its secrets
+    plot.bam_paths = {"https://me:hunter2@example.org/one.bam", "https://example.org/a b/two.bam?download=1#x", "https://example.org/three+4.cram"};
+    plot.bam_labels[plot.bam_paths[2]] = "Mother & \xc3\xa9 100% #1 \"x\"";
+    plot.tracks[0].path = "https://example.org/x.bw?X-Amz-Signature=hunter2";
+    plot.tracks[1].path = "https://example.org/signal.bigWig";
+    plot.tracks[1].name = "H3K27ac = active";
+    plot.tracks[1].setScale("-2 7.5");
+    plot.reference = "https://example.org/ref.fa.gz";
+    run("filter mapq >= 10 && flag & 1024");
+    run("link sv");
+    run("sort strand 1500");
+    run("roi chr1:1100-1200 my & site #2E86DE");
+    link = WebLink::make(plot);
+    save();
+    assert(link.leftOut.size() == 3 && link.leftOut[0].first == "one.bam" && link.leftOut[1].first == "x.bw" && link.leftOut[2].first == "test.gff3");
+    assert(has("genome=https://example.org/ref.fa.gz") && has("bam=https://example.org/a%20b/two.bam?download=1") && has("bam=https://example.org/three+4.cram"));
+    assert(has("name=") && has("name=Mother & \xc3\xa9 100% #1 \"x\"") && has("track=https://example.org/signal.bigWig"));
+    assert(has("cmd=name track0 H3K27ac = active") && has("cmd=track-scale 0 -2 7.5") && has("cmd=filter mapq >= 10 && flag & 1024"));
+    assert(has("cmd=sort strand 1500") && has("cmd=link sv"));
+    run("sort tag RG 1500");
+    link = WebLink::make(plot);
+    assert(has("cmd=sort tag RG 1500"));
+    text = run("web-link");
+    assert(text.find(link.url) == 0 + text.find("https://") && text.find("hunter2") == std::string::npos && text.find("Signature") == std::string::npos);
+    // A variant file moves the view when it opens, so the place follows it
+    std::string vcf = "test/test.vcf";
+    plot.addVariantTrack(vcf, 0, false, false);
+    plot.variantTracks[0].path = "https://example.org/calls.vcf.gz";
+    link = WebLink::make(plot);
+    save();
+    assert(has("tiled=https://example.org/calls.vcf.gz") && has("cmd=goto chr1:1000-2000") && !has("region=chr1:1000-2000"));
+    // Only http, only a private Share link
+    plot.variantTracks.clear(); plot.currentVarTrack = nullptr; plot.tracks.clear();
+    plot.reference = "http://192.168.0.4:8080/s/ABCDEFGHJKLMNPQRSTUVWX23/f/0/ref.fa";
+    plot.bam_paths = {"http://192.168.0.4:8080/s/ABCDEFGHJKLMNPQRSTUVWX23/f/1/a.bam", "http://example.org/a.bam", "https://github.com/a/b/raw/x.bam"};
+    link = WebLink::make(plot);
+    save();
+    assert(link.url.find("ABCDEF") == std::string::npos && link.url.find("http:") == std::string::npos && link.leftOut.size() == 3 && link.notes.size() == 1);
+    std::cout << "Web link: ok\n";
+}
+
 int main() {
+    testMissingIndex();
+    testGeneNames();
+    testFilterErrors();
+    testVariantQueue();
+    testSignalScales();
+    testWebLink();
+    testCoverageDetails();
+    testTagSort();
+    testBufferedScrolling(false, Utils::sortByTag("RG"));
     testShareWindow();
     testReadTags();
     testLabelFilesAndQuit();
@@ -2647,7 +3530,7 @@ int main() {
             for (float y=work.Min.y+2; y<work.Max.y; y+=ImGui::GetFrameHeight()*.25f) {
                 size_t before=sent.size();
                 click(work.Min.x+8,y);
-                assert(stack.Size==2);  // selections never close the menu
+                assert(stack.Size>=2);  // selections never close the menu; Sort has a submenu of tags
                 if (sent.size()>before) y+=ImGui::GetFrameHeight()*.5f;
             }
             click(600,650);  // clicking outside dismisses it
@@ -2675,6 +3558,7 @@ int main() {
         }
         runSubmenu("Sort");
         assert(has("sort strand") && has("sort hap") && !has("sort none"));  // None is current
+        assert(has("sort tag RG"));
         plot.regions[0].sortOption=Utils::SortType::STRAND;
         runSubmenu("Sort");
         assert(has("sort none") && has("sort hap") && !has("sort strand"));

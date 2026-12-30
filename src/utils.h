@@ -124,7 +124,7 @@ namespace Utils {
 
     // One grouping key, optionally combined with POS (sort by the base at a position).
     // Grouping keys never share a bit with POS, so `key | POS` is always valid.
-    enum EXPORT SortType {
+    enum EXPORT SortType : int {
         NONE = 0,
         STRAND = 2,
         HP = 4,
@@ -137,10 +137,18 @@ namespace Utils {
         SUPPLEMENTARY = 64,
         DUP_FLAG = 80,       // not DUPLICATE: that is a macro in the Windows headers (nb30.h)
         SPLIT = 96,          // has an SA tag or is supplementary
+        TAG = 112,           // the value of a SAM tag, whose two characters are in the bits above (sortByTag)
     };
 
     inline SortType sortGroup(SortType s) { return static_cast<SortType>(s & ~POS); }
     inline SortType sortWithPos(SortType s) { return static_cast<SortType>(s | POS); }
+    // The name of the tag travels in the option, so it is kept wherever a sort is: sessions, undo, tiles
+    EXPORT bool isTagName(const std::string& s);
+    inline SortType sortByTag(const std::string& tag) { return static_cast<SortType>(TAG | tag[0] << 8 | tag[1] << 15); }
+    inline bool isTagSort(SortType s) { return (s & TAG) == TAG; }
+    EXPORT std::string sortTag(SortType s);  // "RG", or "" for other sorts
+    // What follows 'sort' for a grouping: "strand", "tag RG", or "" for none
+    EXPORT std::string sortWords(SortType s);
 
     struct SortGroupInfo {
         SortType type;

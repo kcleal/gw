@@ -272,6 +272,17 @@ namespace HGW {
         float scrollPx{0};       // how far the feature rows are scrolled, in pixels
         float contentPx{0};      // height of the feature rows in the tallest region; set when drawn
         double height_fraction{0};  // 0 = use default share; >0 = this track's fraction of canvas height
+        // The scale of a signal track. Auto: each region follows its own data; Regions: one scale for all
+        // of this track's regions; Shared: one scale for every track set to Shared; Fixed: scaleMin-scaleMax
+        enum class Scale { Auto, Regions, Shared, Fixed };
+        Scale scale{Scale::Auto};
+        float scaleMin{0}, scaleMax{0};
+        std::vector<std::pair<float, float>> scaleShown;  // bottom and top in each region, 0 and -1 where there is none; set when drawn
+        std::string scaleText() const;  // as typed after 'track-scale TRACK': auto, regions, shared or '0 10'
+        bool setScale(const std::string &text);  // false, changing nothing, when it is not understood
+        // Takes the values fetched for a region out of the track, and gives them back to be drawn
+        bwOverlappingIntervals_t *releaseSignal();
+        void holdSignal(bwOverlappingIntervals_t *values);
 
         void setPaint(SkPaint &faceColour);
         void open(const std::string &p, bool add_to_dict);  // throws when the file can not be read
@@ -349,6 +360,9 @@ namespace HGW {
 //        bool image_name_valid;  // the region and variant id can be parsed from filename
         int mouseOverTileIndex;
         int blockStart;
+        // Different for every file opened, and again when its labels are replaced as a whole
+        unsigned long serial{nextSerial()};
+        static unsigned long nextSerial();
         std::string path, fileName;
         std::string labelName;  // names this file in label files: fileName, or path when another open file has that name
 
