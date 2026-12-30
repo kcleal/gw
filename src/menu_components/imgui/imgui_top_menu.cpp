@@ -317,6 +317,19 @@ void drawImGuiTopMenu(Manager::GwPlot* plot, float gap, float overlayHeight, boo
     drawSquareIcon(ImGui::GetWindowDrawList(), viewCursor,
                     ImVec2(viewCursor.x + btnSide, viewCursor.y + btnSide),
                     viewHovered ? iconHoverCol : iconCol, iconStroke);
+#ifndef __EMSCRIPTEN__
+    // Shown only while files are shared, in the accent colour
+    const bool sharing = Share::running();
+    if (sharing) {
+        ImGui::SameLine(0, gap * 0.25f);
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        if (ImGui::Button("##sharebtn", btnSize)) plot->shareDialogOpen = !plot->shareDialogOpen;
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("Sharing. %s", peopleViewing().c_str());
+        drawShareIcon(ImGui::GetWindowDrawList(), at, ImVec2(at.x + btnSide, at.y + btnSide), Themes::UI::u32(Themes::UI::palette().accent), iconStroke);
+    }
+#else
+    const bool sharing = false;
+#endif
     Themes::UI::popIconButtonStyle();
 
 
@@ -452,6 +465,11 @@ void drawImGuiTopMenu(Manager::GwPlot* plot, float gap, float overlayHeight, boo
             plot->showCommandStatus = !plot->showCommandStatus;
             redraw = true;
         }
+#ifndef __EMSCRIPTEN__
+        if (!plot->remoteCommand && ImGui::MenuItem("Share", nullptr, plot->shareDialogOpen)) {
+            plot->shareDialogOpen = !plot->shareDialogOpen;
+        }
+#endif
         if (ImGui::MenuItem("Settings")) {
             if (plot->mode != Manager::Show::SETTINGS) {
                 plot->last_mode = plot->mode;
@@ -715,7 +733,8 @@ void drawImGuiTopMenu(Manager::GwPlot* plot, float gap, float overlayHeight, boo
         size_t nRegions = plot->regions.size();
         size_t nBoxes = std::max(nRegions, (size_t)1);
 
-        float burgerEnd = scrGap * 0.5f + overlayHeight + gap * 0.25f + overlayHeight + scrGap * 0.5f;
+        float burgerEnd = scrGap * 0.5f + overlayHeight + gap * 0.25f + overlayHeight + scrGap * 0.5f
+                          + (sharing ? gap * 0.25f + overlayHeight : 0.f);
 
         bool hasTileTracks = !plot->variantTracks.empty();
         bool inTiled = (plot->mode == Manager::Show::TILED);

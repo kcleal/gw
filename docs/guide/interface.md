@@ -82,6 +82,7 @@ The button at the top-left (1).
 | **Tools** | The [Tools panel](#tools-panel): count, filter, find, markers, save and sort |
 | **Command bar** | Show or hide the command bar |
 | **Output** | Text output from tools and commands |
+| **Share** | Let people open your files in their web browser, [through a link]({{ site.baseurl }}/guide/sharing.html) |
 | **Settings** | The [settings dialog]({{ site.baseurl }}/guide/settings.html) |
 | **Help** | What every colour and symbol means, all the commands with examples, hot keys, settings, and a search over them all |
 

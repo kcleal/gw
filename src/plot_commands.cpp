@@ -36,6 +36,7 @@
 #include "parser.h"
 #include "plot_commands.h"
 #include "plot_manager.h"
+#include "share.h"
 #include "menu_components/imgui/imgui_circos.h"
 #include "help.h"
 #include "term_out.h"
@@ -654,6 +655,32 @@ namespace Commands {
             out << termcolor::italic << "Copied to the clipboard" << termcolor::reset << "\n";
         }
         return Err::NONE;
+    }
+
+    // 'share' opens the Share window; 'share network|local|stop' does it from the command line
+    Err share(Plot* p, const std::vector<std::string>& parts, std::ostream& out) {
+#ifdef __EMSCRIPTEN__
+        return problem(out, "sharing needs the desktop GW");
+#else
+        const std::string what = parts.size() > 1 ? parts[1] : "";
+        if (parts.size() > 2 || (!what.empty() && what != "local" && what != "network" && what != "stop")) {
+            return problem(out, "usage 'share', 'share network', 'share local' or 'share stop'");
+        }
+        if (!p->window) return problem(out, "use 'gw --serve-network' to share without a window");
+        if (what.empty()) {
+            p->shareDialogOpen = true;
+        } else if (what == "stop") {
+            out << (Share::running() ? "Sharing stopped\n" : "Nothing is being shared\n");
+            Share::stop();
+        } else {
+            std::string error;
+            if (!Share::start(*p, what == "network", 0, error)) return problem(out, error);
+            glfwSetClipboardString(p->window, Share::link().c_str());
+            out << "Sharing. The link was copied to the clipboard\n" << Share::link() << "\n";
+        }
+        p->redraw = true;
+        return Err::NONE;
+#endif
     }
 
     // 'sync-regions' toggles moving all regions together; 'sync-regions on|off' sets it
@@ -4064,6 +4091,7 @@ namespace Commands {
                 {"log2-cov",  PARAMS { return log2_cov(p); }},
                 {"expand-tracks", PARAMS { return expand_tracks(p); }},
                 {"colour-by", PARAMS { return colour_by(p, parts, out); }},
+                {"share", PARAMS { return share(p, parts, out); }},
                 {"view-command", PARAMS { return view_command(p, out); }},
                 {"sync-regions", PARAMS { return sync_regions(p, parts, out); }},
                 {"color-by",  PARAMS { return colour_by(p, parts, out); }},

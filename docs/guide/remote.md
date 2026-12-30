@@ -2,12 +2,14 @@
 title: Remote access
 layout: default
 parent: User guide
-nav_order: 7
+nav_order: 8
 description: Remote data access, online genomes and embedding GW
 ---
 
 # Remote access and online data
 {: .no_toc }
+
+To let other people view your data, see [Sharing]({{ site.baseurl }}/guide/sharing.html).
 
 ## Online genomes and files
 

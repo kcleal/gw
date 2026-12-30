@@ -557,6 +557,7 @@ void drawAbout(Manager::GwPlot* plot, bool& redraw) {
     const std::pair<const char*, std::string> links[] = {
         {"User guide", guide},
         {"Commands", guide + "commands.html"},
+        {"Sharing", guide + "sharing.html"},
         {"Remote files", guide + "remote.html"},
         {"Report a problem", "https://github.com/kcleal/gw/issues"},
     };

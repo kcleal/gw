@@ -5,11 +5,15 @@ All fixtures and renders live in a temporary directory. Run from any directory:
     python3 test/test_startup_validation.py
 """
 import gzip
+import json
 import pathlib
 import shutil
+import signal
 import subprocess
 import tempfile
 import unittest
+import urllib.error
+import urllib.request
 
 GW = pathlib.Path(__file__).resolve().parents[1] / 'gw'
 
@@ -193,6 +197,54 @@ class StartupValidation(unittest.TestCase):
             images[link] = (self.root / 'render.png').read_bytes()
         self.assertNotEqual(images['none'], images['sv'])
         self.assertEqual(images['sv'], images['all'])
+
+    def test_serve(self):
+        data = self.root / 'served'
+        data.mkdir()
+        for name in ('1.fa', '1.fa.fai', '1.bam.bai'):
+            shutil.copyfile(self.root / name, data / name.replace('1.bam', 'my +1.bam'))
+        shutil.copyfile(self.root / '1.bam', data / 'my +1.bam')
+        (data / 'secret.txt').write_text('secret')
+        gw = subprocess.Popen([str(GW), '1.fa', '-b', 'my +1.bam', '-b', str(self.root / '1.bam'), '-r', '1:440-500', '--serve-local'],
+                              cwd=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            link = next((line.strip() for line in gw.stdout if line.startswith('http')), None)
+            if link is None and 'without the web version' in gw.stderr.read():
+                self.skipTest("this gw has no web version: run 'make viewer' and 'make'")
+            self.assertRegex(link, r'^http://localhost:[0-9]+/s/[A-Za-z0-9]{24}/$')
+
+            def get(url, **headers):
+                try:
+                    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=10) as reply:
+                        return reply.status, reply.read(), reply.headers
+                except urllib.error.HTTPError as error:
+                    return error.code, error.read(), error.headers
+
+            status, page, headers = get(link)
+            self.assertEqual((status, headers['Content-Encoding']), (200, 'gzip'))
+            self.assertIn(b'GW_SHARED=true', gzip.decompress(page))
+            commands = json.loads(get(link + 'view')[1])['commands']
+            self.assertEqual([c for c in commands if 'load' in c],
+                             ['load genome @/f/0/1.fa', 'load @/f/1/my%20%2B1.bam', 'load @/f/2/1.bam'])
+            self.assertEqual(commands[-1], 'goto 1:440-500')
+            bam = (self.root / '1.bam').read_bytes()
+            status, part, headers = get(link + 'f/1/my%20%2B1.bam', Range='bytes=10-29')
+            self.assertEqual((status, part, headers['Content-Range']), (206, bam[10:30], f'bytes 10-29/{len(bam)}'))
+            self.assertEqual(get(link + 'f/1/my%20%2B1.bam.bai')[0], 200)
+            host = link[:link.index('/s/')]
+            for url in (host + '/', host + '/s/wrong/view', link + 'f/1/secret.txt', link + 'f/1/..%2Fsecret.txt',
+                        link + 'f/1/%2e%2e/secret.txt', link + 'secret.txt', link + 'f/0/1.bam'):
+                with self.subTest(url=url):
+                    self.assertEqual(get(url)[0], 404)
+            get(link + 'here?id=a')
+            self.assertEqual(next(line.strip() for line in gw.stdout if 'viewing' in line), '1 person viewing')
+        finally:
+            gw.send_signal(signal.SIGINT)
+            gw.communicate(timeout=10)
+        self.assertEqual(gw.returncode, 0)
+        for args in (('--port', '8090'), ('--serve-local', '--serve-network'), ('--serve-local', '--port', '0'), ('--serve-network', '-f', 'a.png')):
+            with self.subTest(args=args):
+                self.assert_clean_error(self.root / '1.fa', *args)
 
 
 if __name__ == '__main__':

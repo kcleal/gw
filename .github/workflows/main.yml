@@ -63,6 +63,7 @@ jobs:
          pacman -Si mingw-w64-ucrt-x86_64-fontconfig
          echo "Inspect pkg-config skia"
          
+         make viewer-prep
          make
      - name: upload
        uses: actions/upload-artifact@v4

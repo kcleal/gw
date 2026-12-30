@@ -904,6 +904,19 @@ Opens the settings panel. Each settings section can be opened directly:
 
 <br>
 
+- ## share
+
+Let people open your files in their web browser, through a link.
+
+    share            # open the Share window
+    share network    # share every open file with other computers on your network
+    share local      # share only with this computer
+    share stop
+
+See [Sharing]({{ site.baseurl }}/guide/sharing.html).
+
+<br>
+
 - ## snapshot, s
 
 Save an image of the screen.

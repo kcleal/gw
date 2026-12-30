@@ -65,6 +65,7 @@
 #include "help.h"
 #include "system_font.h"
 #include "segments.h"
+#include "share.h"
 #include "termcolor.h"
 #include "term_out.h"
 #include "themes.h"
@@ -4427,6 +4428,10 @@ namespace Manager {
         redraw_before = redraw;
         Menu::drawImGuiCloseDialog(this, &closeDialogOpen, redraw);
         Menu::drawImGuiQuitDialog(this, redraw);
+#ifndef __EMSCRIPTEN__
+        Menu::drawImGuiShareDialog(this, &shareDialogOpen);
+        Share::update(*this);
+#endif
         if (redraw && !redraw_before) {
             processed = false;
         }

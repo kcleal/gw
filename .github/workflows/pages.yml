@@ -85,6 +85,10 @@ jobs:
       - name: Build GW WASM demo
         run: WASM_SKIP_SKIA=1 bash deps/wasm/build.sh
 
+      - name: Pack the viewer that 'gw --serve-network' hands out
+        # 'make prep' downloads it from app/gw-viewer.pack to build it into gw
+        run: make -C deps/wasm viewer
+
       - name: Package WASM app
         run: |
           set -euo pipefail
@@ -98,6 +102,7 @@ jobs:
           mv gw.data "gw.$DATA_HASH.data"
           mkdir -p "$GITHUB_WORKSPACE/app"
           cp "gw.$JS_HASH.js" "gw.$WASM_HASH.wasm" "gw.$DATA_HASH.data" "$GITHUB_WORKSPACE/app/"
+          cp ../../lib/viewer/gw-viewer.pack "$GITHUB_WORKSPACE/app/"
           # Pages does not serve .mjs with a JavaScript MIME type — use .js
           sed 's|\./local-files\.mjs|./local-files.js|g' local-files.mjs > "$GITHUB_WORKSPACE/app/local-files.js"
           sed 's|\./local-files\.mjs|./local-files.js|g; s|\./online-files\.mjs|./online-files.js|g' online-files.mjs > "$GITHUB_WORKSPACE/app/online-files.js"

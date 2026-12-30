@@ -215,6 +215,15 @@ CLIOptions CLIInterface::parseArguments(int argc, char* argv[], Themes::IniOptio
     program.add_argument("--max-tlen")
             .default_value(iopts.max_tlen).append().scan<'i', int>()
             .help("Maximum tlen to display on plot");
+    program.add_argument("--serve-network")
+            .default_value(false).implicit_value(true)
+            .help("Share the files with web browsers on other computers on your network, through a private link. No window is opened");
+    program.add_argument("--serve-local")
+            .default_value(false).implicit_value(true)
+            .help("As --serve-network, but only this computer can open the link, or one with an SSH tunnel to it");
+    program.add_argument("--port")
+            .default_value(0).scan<'i', int>()
+            .help("With --serve-network or --serve-local: the port to use. The default is the first free one from 8080");
     program.add_argument("--wait")
             .default_value(false).implicit_value(true)
             .help("Open an empty window and wait for input, without the genome chooser or startup hints. Useful when GW is driven by a server or another program");
@@ -307,7 +316,7 @@ CLIOptions CLIInterface::parseArguments(int argc, char* argv[], Themes::IniOptio
     genome = program.get<std::string>("genome");
     // With no genome GW opens its window and the reference is chosen there (or matched to the
     // data); only a run without a window still needs one up front.
-    const bool windowed = !program.is_used("--no-show");
+    const bool windowed = !program.is_used("--no-show") && !program.is_used("--serve-network") && !program.is_used("--serve-local");
     if (Utils::endsWith(genome, ".bam") || Utils::endsWith(genome, ".cram")) {
         const std::string alignmentPath = genome;
         HGW::guessRefGenomeFromBam(genome, iopts, bamPaths, regions);
@@ -387,6 +396,28 @@ CLIOptions CLIInterface::parseArguments(int argc, char* argv[], Themes::IniOptio
 
     if (program.is_used("-n")) {
         iopts.no_show = program.get<bool>("-n");
+    }
+    if (program.is_used("--serve-network") || program.is_used("--serve-local")) {
+        if (program.is_used("--serve-network") && program.is_used("--serve-local")) {
+            std::cerr << "Error: only --serve-network or --serve-local possible, not both\n";
+            std::exit(1);
+        }
+        const int port = program.get<int>("--port");
+        if (program.is_used("--port") && (port < 1 || port > 65535)) {
+            std::cerr << "Error: --port must be from 1 to 65535\n";
+            std::exit(1);
+        }
+        if (program.is_used("--images") || program.is_used("--session") || program.is_used("--file") || program.is_used("--outdir")) {
+            std::cerr << "Error: sharing works with a genome, alignments (-b), tracks (--track) and variants (-v), not with --images, --session, --file or --outdir\n";
+            std::exit(1);
+        }
+        if (options.genome.empty()) {
+            std::cerr << "Error: sharing needs a reference genome; provide a genome path or tag\n";
+            std::exit(1);
+        }
+    } else if (program.is_used("--port")) {
+        std::cerr << "Error: --port goes with --serve-network or --serve-local\n";
+        std::exit(1);
     }
     if (iopts.no_show && options.genome.empty() && !program.is_used("--images") && !program.is_used("--out-vcf")) {
         std::cerr << "Error: a reference genome is required with --no-show; provide a genome path or tag\n";

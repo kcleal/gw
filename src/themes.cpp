@@ -1353,7 +1353,7 @@ namespace Themes {
         if (!outIni) {
             return outPath;
         }
-        std::cout << "Saving .gw.ini file to " << outPath.string() << std::endl;
+        std::cerr << "Saving .gw.ini file to " << outPath.string() << std::endl;
         outIni << DefaultIni::defaultIniString();
         outIni.close();
         return outPath;

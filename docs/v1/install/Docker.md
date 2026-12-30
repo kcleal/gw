@@ -8,7 +8,7 @@ nav_exclude: true
 
 # Install using Docker
 
-A GW docker file for x64 chips can be found in the GW repository: https://github.com/kcleal/gw/blob/master/deps/Dockerfile
+A GW docker file for x64 chips can be found in the GW repository: https://github.com/kcleal/gw/blob/v2.0.1/deps/Dockerfile
 
 
 - Build the container using:

@@ -119,6 +119,9 @@ Command line::
     # View VCF/BCF from stdin
     gw hg38 -b your.bam -v -
 
+    # Share with a link that opens in a web browser
+    gw hg38 -b your.bam --serve-network
+
     # View some png images
     gw -i "images/*.png"
 
@@ -126,6 +129,9 @@ Command line::
     gw hg38 -b your.bam -v var.vcf --labels Yes,No --out-labels labels.tsv
 
 All options: ``gw --help``.
+
+People you share a link with need only a web browser: each gets a GW of their own, reading your files
+over your network. See `Sharing <https://kcleal.github.io/gw/guide/sharing.html>`_.
 
 Every action in the menus also has a command. Press ``/`` to open the command bar; the list of
 commands narrows as you type. A few of them::

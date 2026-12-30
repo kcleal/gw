@@ -530,7 +530,31 @@
       if (one('font-size')) commands.push('font-size ' + one('font-size'));
       return commands.concat(params.getAll('cmd'));
     }
+    // Served by 'gw --serve-network' or the Share window: open the files being shared, at the view the
+    // sharer has now. "@/" stands for this page's own address, whatever name or tunnel it came by.
+    async function openShared() {
+      var here = new URL('./', location.href).href, id = Math.random().toString(36).slice(2), missed = 0;
+      var hello = function(gone) { return fetch(here + 'here?id=' + id + (gone ? '&gone=1' : ''), {cache: 'no-store', keepalive: !!gone}); };
+      setInterval(function() {
+        hello().then(function(response) { if (!response.ok) throw 0; missed = 0; })
+               .catch(function() { if (++missed === 2) showToast('Sharing has stopped', 15000); });
+      }, 8000);
+      window.addEventListener('pagehide', function() { hello(true).catch(function() {}); });
+      hello().catch(function() {});
+      showToast('Opening the shared files…', 8000);
+      var commands = (await (await fetch(here + 'view', {cache: 'no-store'})).json()).commands;
+      for (var i = 0; i < commands.length; ++i) {
+        var command = commands[i].replace(' @/', ' ' + here);
+        try { await runLocalCommand(command); }
+        catch (error) { showToast(commands[i].split(' ').slice(0, 2).join(' ') + ': ' + error.message, 8000); }
+      }
+    }
     async function runStartupParams() {
+      if (window.GW_SHARED) {
+        await new Promise(function(resolve) { requestAnimationFrame(function() { requestAnimationFrame(resolve); }); });
+        openShared().catch(function(error) { showToast('Could not open the shared files: ' + error.message, 15000); });
+        return;
+      }
       if (!startupCommands(gwParams, 0).length) return;
       // GW publishes its first state on its first frame
       await new Promise(function(resolve) { requestAnimationFrame(function() { requestAnimationFrame(resolve); }); });

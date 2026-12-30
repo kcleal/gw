@@ -16,6 +16,7 @@
 #include "plot_commands.h"
 #include "term_out.h"
 #include "introns.h"
+#include "share.h"
 #include "find_mismatches.hpp"
 #include "online/online_catalogue.h"
 #include "online/online_files.h"
@@ -2282,7 +2283,70 @@ static void testLabelFilesAndQuit() {
     std::cout << "Label files, closing with unsaved labels, FORMAT filters, dropped FASTA, session paths: ok\n";
 }
 
+// The Share window: tick files, start, stop, and the mark in the top bar
+static void testShareWindow() {
+    if (!Share::available()) {
+        std::cout << "Share window: skipped, this build has no web version\n";
+        return;
+    }
+    Themes::IniOptions opts;
+    opts.theme = Themes::IgvTheme(); opts.theme.setAlphas();
+    std::vector<std::string> bams{"test/test.bam"}, tracks;
+    std::vector<Utils::Region> regions{Utils::Region("chr1", 19000, 21000)};
+    Manager::GwPlot plot("test/test.fa", bams, opts, regions, tracks);
+    plot.terminalOutput = false;
+    plot.setImageSize(1000, 700); plot.showUIOverlay = true; plot.setScaling();
+    const auto files = Share::openFiles(plot);
+    assert(files.size() == 2 && files[0].kind == Share::File::Genome && files[1].name == "test.bam" && files[1].problem.empty());
+    ImGui::CreateContext();
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr; io.DisplaySize = {1000, 700}; io.DeltaTime = 1.0f / 60;
+    unsigned char* pixels; int w, h;
+    io.Fonts->GetTexDataAsRGBA32(&pixels, &w, &h);
+    auto frame = [&](ImGuiID activate = 0) {
+        ImGui::NewFrame();
+        if (activate) {
+            auto& context = *ImGui::GetCurrentContext();
+            context.NavActivateId = context.NavActivateDownId = activate;
+            context.NavActivateFlags = ImGuiActivateFlags_PreferInput;
+            context.NavInputSource = ImGuiInputSource_Keyboard;
+        }
+        bool redraw = false;
+        Menu::drawImGuiTopMenu(&plot, plot.gap, plot.fonts.overlayHeight, redraw);
+        Menu::drawImGuiShareDialog(&plot, &plot.shareDialogOpen);
+        Share::update(plot);
+        ImGui::Render();
+    };
+    auto press = [&](const char* button) {
+        auto* window = ImGui::FindWindowByName("Share");
+        assert(window && window->Active);
+        frame(window->GetID(button)); frame(); frame();
+    };
+    plot.shareDialogOpen = true;
+    frame(); frame();
+    assert(!Share::running());
+    press("Start sharing");
+    assert(Share::running() && Share::onNetwork() && Share::viewers() == 0);
+    assert(Share::link().find("http://") == 0 && Share::isShared("test/test.fa") && Share::isShared("test/test.bam"));
+    Share::setShared("test/test.bam", false);
+    frame();
+    assert(!Share::isShared("test/test.bam") && Share::isShared("test/test.fa"));
+    const std::string link = Share::link();
+    // The top bar's mark opens the window again
+    plot.shareDialogOpen = false; frame();
+    frame(ImHashStr("##sharebtn", 0, ImGui::FindWindowByName("##TopMenu")->ID)); frame(); frame();
+    assert(plot.shareDialogOpen);
+    press("Stop sharing");
+    assert(!Share::running() && Share::link().empty());
+    std::string error;
+    assert(Share::start(plot, false, 0, error) && Share::link() != link);  // a new link each time
+    Share::stop();
+    ImGui::DestroyContext();
+    std::cout << "Share window: ok\n";
+}
+
 int main() {
+    testShareWindow();
     testReadTags();
     testLabelFilesAndQuit();
     testCircosPlot();

@@ -49,6 +49,8 @@ Alignment files stack vertically; tracks appear below them.
   soft-clips and more, and sorts, hides or links reads
 - **Compare loci** — the `+` button (4) adds another region alongside
 - **Tools** — **Main menu → Tools** counts and filters reads, adds markers, and saves images
+- **Share** — **Main menu → Share** gives a link that opens your files in other people's web browsers
+  ([Sharing]({{ site.baseurl }}/guide/sharing.html))
 - **Settings** — **Main menu → Settings** for themes, genomes, thresholds and key bindings
 
 The numbers are explained in [The interface]({{ site.baseurl }}/guide/interface.html).

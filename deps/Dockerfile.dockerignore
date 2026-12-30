@@ -1,0 +1,11 @@
+# Only what the image is built from
+*
+!Makefile
+!src
+!include
+!lib/dear_imgui
+!lib/libBigWig
+!lib/viewer
+**/*.o
+**/*.d
+**/.DS_Store

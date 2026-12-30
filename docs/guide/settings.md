@@ -2,7 +2,7 @@
 title: Settings
 layout: default
 parent: User guide
-nav_order: 8
+nav_order: 9
 description: Settings, configuration and themes in GW
 ---
 

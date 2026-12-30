@@ -15,6 +15,7 @@
 #include "glob_cpp.hpp"
 #include "hts_funcs.h"
 #include "plot_manager.h"
+#include "share.h"
 #include "themes.h"
 #include "ui_style.h"
 #include "utils.h"
@@ -132,6 +133,25 @@ int main(int argc, char *argv[]) try {
         return EXIT_SUCCESS;
     }
     int failures = 0;  // without a window: images not written and commands that failed
+
+#ifndef __EMSCRIPTEN__
+    if (program.is_used("--serve-network") || program.is_used("--serve-local")) {
+        Manager::GwPlot plotter = Manager::GwPlot(options.genome, options.bamPaths, iopts, options.regions, options.tracks);
+        for (auto &s: options.filters) plotter.addFilter(s);
+        if (program.is_used("--variants")) {
+            for (auto &v : program.get<std::vector<std::string>>("--variants")) plotter.addVariantTrack(v, iopts.start_index, false, false);
+            plotter.labelTableDocked = plotter.circosDocked = true;  // as in a window
+        }
+        plotter.setImageSize(iopts.dimensions.x, iopts.dimensions.y);
+        for (const auto &command : options.extra_commands) {
+            plotter.regionSelection = 0;
+            plotter.inputText = command;
+            plotter.commandProcessed();
+        }
+        if (plotter.commandErrors) return EXIT_FAILURE;
+        return Share::serve(plotter, program.is_used("--serve-network"), program.get<int>("--port"));
+    }
+#endif
 
     if (!iopts.no_show) {  // draw something to screen
         std::string previousSession;
@@ -506,6 +526,9 @@ int main(int argc, char *argv[]) try {
             }
         }
 
+#ifndef __EMSCRIPTEN__
+        Share::stop();
+#endif
         Menu::clearThemePreview();
         Menu::clearGenomeLogo();
         Menu::clearZoomIcons();

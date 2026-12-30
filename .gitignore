@@ -78,3 +78,6 @@ libgw.so
 /src/online/*.o
 /src/online/*.d
 /gw_downloads/
+# The packed web version of GW, built or downloaded (see VIEWER_PACK in the Makefile)
+/lib/viewer/
+/src/share.o

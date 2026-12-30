@@ -600,6 +600,16 @@ With a VCF or BCF open and one variant in view, fields in curly brackets are fil
 > snapshot {format[samp1].SU}.png
 CTRL + R repeats the last command, to save typing it for each variant.
 )"},
+    {"share", "", "network/local/stop?", "Let people open your files in their web browser, with a link", C::Files, RunsNow, R"(
+On its own it opens the Share window, also in the main menu, where you choose the files and who can connect. Viewers need only a browser: each gets a GW of their own that reads the parts of the files it needs from yours, and starts at the view you have open. The files are read only.
++ network | Share every open file with other computers on your network
++ local | Share only with this computer
++ stop | Stop sharing. The link no longer works
+Anyone with the link can see and copy the data. On a server, share without a window:
+- gw hg38 -b your.bam --serve-network | Print a link for other computers on your network, and wait
+- gw hg38 -b your.bam --serve-local | Only this computer can connect, or yours through an SSH tunnel
+- --port 8090 | Use this port
+)"},
     {"view-command", "", "", "Print and copy the command line that opens this view", C::Files, RunsNow, R"(
 It has the reference, alignment files, regions, tracks, theme, link mode, filters, intron tracks and colour-by tag, so a view can be shared, scripted, or saved as an image with '-n'.
 )"},

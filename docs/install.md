@@ -25,7 +25,8 @@ conda install -c bioconda -c conda-forge gw
 brew install kcleal/homebrew-gw/gw
 ```
 
-Other platforms can [build from source](#build).
+Other platforms can [build from source](#build), or run GW in a
+[Docker container]({{ site.baseurl }}/guide/sharing.html#from-a-docker-container) and view it in a web browser.
 
 To try GW without installing anything, use the [web version](https://kcleal.github.io/gw/app/), or
 the same [with a demo BAM file loaded](https://kcleal.github.io/gw/app/demo.html).
@@ -203,12 +204,14 @@ make prep && make -j4
 ### Windows
 
 Build in the **MSYS2 UCRT64** window (see [Installing on Windows](#installing-on-windows) for setting
-up MSYS2). On Windows, GW uses MSYS2's own Skia, so `make prep` is not needed:
+up MSYS2). On Windows, GW uses MSYS2's own Skia, so `make prep` is not needed. `make viewer-prep` downloads
+the web version of GW that `gw --serve-network` and the Share window use:
 
 ```shell
 pacman -S --needed git make mingw-w64-ucrt-x86_64-toolchain mingw-w64-ucrt-x86_64-pkg-config mingw-w64-ucrt-x86_64-skia mingw-w64-ucrt-x86_64-glfw mingw-w64-ucrt-x86_64-htslib mingw-w64-ucrt-x86_64-curl mingw-w64-ucrt-x86_64-ncurses
 git clone https://github.com/kcleal/gw.git
 cd gw
+make viewer-prep
 make -j4
 ```
 

@@ -1,97 +1,42 @@
-# Currently this only supports x86 architecture
-# Build this using:
-#    sudo docker build -t gw .
-# Run using:
-#    sudo docker run -it --cpus=4 --memory=8g -p 9876:9876 --mount src=/Users/sbi8kc2/Desktop/data,target=/home/mambauser/Desktop/data,type=bind gw
+# GW in a container, to view data in a web browser or draw images without installing anything.
+#
+# Build, from the top folder of the repository:
+#    docker build -f deps/Dockerfile -t gw .
+# Open the link this prints in a web browser on the same computer, or see docs/guide/sharing.md:
+#    docker run --rm -it -p 8080:8080 -v /path/to/data:/data:ro gw ref.fa -b your.bam --serve-network
+# For both kinds of processor:
+#    docker buildx build --platform linux/amd64,linux/arm64 -f deps/Dockerfile -t NAME .
 
-FROM mambaorg/micromamba:latest
-
-# Set up environment variables
-ENV DEBIAN_FRONTEND=noninteractive
-ENV DISPLAY=:1
-
-# Add micromamba to PATH
-ENV PATH=/opt/conda/bin:$PATH
-
-# Install system dependencies
-# If building gw froum source add:
-# clang ninja-build libharfbuzz-dev libwebp-dev \
-USER root
-RUN apt-get update && apt-get install -y \
-    tigervnc-standalone-server \
-    tigervnc-common \
-    novnc \
-    websockify \
-    openssh-client \
-    xfce4 \
-    xfce4-terminal \
-    dbus-x11 \
-    vim \
-    git curl wget \
-    sudo \
-    && apt-get clean \
+FROM ubuntu:24.04 AS build
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        g++ make pkg-config curl ca-certificates \
+        libhts-dev libglfw3-dev libcurl4-gnutls-dev libncurses-dev libfontconfig-dev libfreetype-dev \
+        libjpeg-dev libpng-dev uuid-dev zlib1g-dev libgl-dev libegl-dev libgles-dev \
     && rm -rf /var/lib/apt/lists/*
+WORKDIR /gw
+COPY Makefile lib/viewer/*.pack ./
+# Skia, and the web version of GW unless 'make viewer' or 'make prep' has put it in lib/viewer
+RUN mkdir -p lib/viewer && (mv *.pack lib/viewer/ 2>/dev/null || true) && make prep && test -f lib/viewer/gw-viewer.pack
+COPY lib/dear_imgui lib/dear_imgui
+COPY lib/libBigWig lib/libBigWig
+COPY include include
+COPY src src
+ARG JOBS=6
+RUN make -j"$JOBS" && strip gw
 
-
-RUN adduser mambauser sudo && \
-    echo "mambauser ALL=(ALL) NOPASSWD:ALL" >> /etc/sudoers
-
-
-RUN micromamba install -y -n base -c conda-forge -c bioconda \
-    samtools bcftools \
-    && micromamba clean --all --yes
-#RUN micromamba shell init --shell bash --root-prefix=~/.local/share/mamba
-
-# Set up proper permissions for mambauser
-RUN chown -R mambauser:mambauser /opt/conda && \
-    chmod -R 775 /opt/conda
-
-RUN micromamba shell init --shell bash --root-prefix=~/.local/share/mamba
-
-# Create necessary directories with proper permissions
-RUN mkdir -p /home/.ssh /home/data /home/.vnc && \
-    chown -R mambauser:mambauser /home && \
-    chmod 700 /home/.ssh && \
-    chmod 777 /home/data
-
-# Set up VNC password. Create .Xauthority file
-RUN echo "password" | vncpasswd -f > /home/.vnc/passwd && \
-    chmod 600 /home/.vnc/passwd && \
-    chown -R mambauser:mambauser /home/.vnc && \
-    touch /root/.Xauthority && \
-    touch /home/.Xauthority && \
-    chown mambauser:mambauser /home/.Xauthority
-
-RUN bash -c 'if [ ! -f /usr/share/novnc/utils/launch.sh ]; then \
-    mkdir -p /usr/share/novnc/utils && \
-    ln -s /usr/bin/websockify /usr/share/novnc/utils/launch.sh; \
-    fi'
-
-# Script to deal with activation and services
-RUN touch /usr/local/bin/start.sh && \
- echo "#!/bin/bash" >> /usr/local/bin/start.sh && \
- echo 'eval "$(micromamba shell hook --shell bash)"' >> /usr/local/bin/start.sh && \
- echo "micromamba activate base" >> /usr/local/bin/start.sh && \
- echo ". /opt/conda/etc/profile.d/mamba.sh" >> /usr/local/bin/start.sh && \
- echo "micromamba activate base" >> /usr/local/bin/start.sh && \
- echo "echo 'Starting VNC server using display:${DISPLAY}'" >> /usr/local/bin/start.sh && \
- echo "vncserver \$DISPLAY -geometry 1280x800 -depth 24 -SecurityTypes None" >> /usr/local/bin/start.sh && \
- echo "echo 'Starting noVNC...'" >> /usr/local/bin/start.sh && \
- echo "websockify --web=/usr/share/novnc 9876 localhost:5901 &" >> /usr/local/bin/start.sh && \
- echo "echo 'Services started. You can now connect to http://localhost:9876/vnc.html'" >> /usr/local/bin/start.sh && \
- echo "echo 'Installed tools:'" >> /usr/local/bin/start.sh && \
- echo "echo 'gw version: '\$(gw --version 2>&1)" >> /usr/local/bin/start.sh && \
- echo "echo 'samtools version: '\$(samtools --version | head -n1)" >> /usr/local/bin/start.sh && \
- echo "echo 'bcftools version: '\$(bcftools --version | head -n1)" >> /usr/local/bin/start.sh && \
- echo "tail -f /dev/null" >> /usr/local/bin/start.sh
-
-
-RUN chmod +x /usr/local/bin/start.sh && \
-    chown mambauser:mambauser /usr/local/bin/start.sh
-
-WORKDIR /home
-EXPOSE 9876
-
-USER mambauser
-
-ENTRYPOINT ["/usr/local/bin/_entrypoint.sh", "start.sh"]
+FROM ubuntu:24.04
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates fonts-dejavu-core samtools tabix \
+        libhts3t64 libglfw3 libcurl3t64-gnutls libncurses6 libfontconfig1 libfreetype6 \
+        libjpeg-turbo8 libpng16-16t64 libuuid1 zlib1g libx11-6 libgl1 libegl1 libgles2 \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --create-home gw && chmod 1777 /home/gw
+# Also for docker run --user, with a user the image does not know
+ENV HOME=/home/gw
+COPY --from=build /gw/gw /usr/local/bin/gw
+RUN ! ldd /usr/local/bin/gw | grep "not found"
+USER gw
+WORKDIR /data
+EXPOSE 8080
+ENTRYPOINT ["gw"]
+CMD ["--help"]

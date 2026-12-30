@@ -78,6 +78,18 @@ else
 		cd lib/skia && curl -fL -o skia.zip "https://github.com/JetBrains/skia-build/releases/download/m93-87e8842e8c/Skia-m93-87e8842e8c-linux-Release-x64.zip" && unzip -o skia.zip && rm skia.zip && cd ../../; \
 	fi
 endif
+# The web version of GW that 'gw --serve-network' and the Share window hand out, built into gw when it is
+# here. 'make prep' fetches the published one; 'make viewer' makes it from this source (needs Emscripten)
+VIEWER_PACK = lib/viewer/gw-viewer.pack
+VIEWER_URL ?= https://kcleal.github.io/gw/app/gw-viewer.pack
+.PHONY: prep viewer viewer-prep
+prep: viewer-prep
+viewer-prep:
+	@mkdir -p lib/viewer; if [ -f $(VIEWER_PACK) ]; then echo "Using $(VIEWER_PACK)"; \
+	elif curl -fsSL -o $(VIEWER_PACK).part "$(VIEWER_URL)"; then mv $(VIEWER_PACK).part $(VIEWER_PACK); echo "Downloaded the web version of GW"; \
+	else rm -f $(VIEWER_PACK).part; echo "Warning: could not download the web version of GW: 'gw --serve-network' and the Share window will not work"; fi
+viewer:
+	$(MAKE) -C deps/wasm viewer
 SKIA_PATH := $(shell if [ -d ./lib/skia/out ]; then find ./lib/skia/out -type d -name '*Release*' | sort | head -n 1; fi)
 # Flags and libs -----------------------------------------
 ifeq ($(OLD_SKIA),1)
@@ -120,7 +132,7 @@ else ifeq ($(PLATFORM),"Windows")  # Targets an msys2 build environment
     NCURSES_CFLAGS := $(shell pkg-config --cflags ncursesw 2>/dev/null || echo "")
     NCURSES_LIBS := $(shell pkg-config --libs ncursesw 2>/dev/null || echo "-lncursesw")
     CPPFLAGS += $(SKIA_CFLAGS) $(NCURSES_CFLAGS)
-    LDLIBS += $(SKIA_LIBS) -lhts -lharfbuzz-subset -lglfw3 -lcurl $(NCURSES_LIBS)
+    LDLIBS += $(SKIA_LIBS) -lhts -lharfbuzz-subset -lglfw3 -lcurl -lws2_32 $(NCURSES_LIBS)
 endif
 ifdef EMSCRIPTEN
 include deps/wasm/flags.mk
@@ -146,6 +158,12 @@ $(WASM_BUILD_DIR)/%.o: %.cpp
 $(WASM_BUILD_DIR)/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+endif
+ifndef EMSCRIPTEN
+ifneq ($(wildcard $(VIEWER_PACK)),)
+./src/share.o: CPPFLAGS += '-DGW_VIEWER_PACK="$(VIEWER_PACK)"'
+./src/share.o: $(VIEWER_PACK)
+endif
 endif
 SERVER_OBJECTS := ./deps/protocol/viewer/native/viewer_interface.o
 -include $(OBJECTS:.o=.d) $(SERVER_OBJECTS:.o=.d)

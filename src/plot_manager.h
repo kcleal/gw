@@ -137,6 +137,7 @@ namespace Manager {
         std::string helpTopic;         // what the Help window should turn to: a command, "key" or "hotkeys"
         void openHelp(const std::string& topic) { helpTopic = topic; helpDialogOpen = true; }
         bool closeDialogOpen{false};
+        bool shareDialogOpen{false};
         bool quitPending{false};    // asking what to do with unsaved labels before closing
         bool quitConfirmed{false};
         bool trackManagerOpen{false};
