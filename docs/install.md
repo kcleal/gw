@@ -87,7 +87,7 @@ is in place:
 gw --version
 ```
 
-which prints the version, for example `2.0.2`.
+which prints the version, for example `2.1.0`.
 
 ### 5. Start GW
 
@@ -230,7 +230,7 @@ This makes `gw.exe` in the `gw` folder; run it from the same window with `./gw.e
 ## Verify
 
 ```shell
-gw --version    # e.g. 2.0.2
+gw --version    # e.g. 2.1.0
 gw hg38         # launch with the hg38 online genome
 ```
 
