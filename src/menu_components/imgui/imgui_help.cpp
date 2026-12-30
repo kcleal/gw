@@ -525,15 +525,16 @@ int drawHotKeys(Manager::GwPlot* plot, const char* query) {
 
 int drawSettingsHelp(Manager::GwPlot* plot, const char* query) {
     int n = 0;
-    const char* section = "";
+    std::string section;
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, 2.0f));
     for (const auto& setting : Help::settings()) {
         if (!Help::matches(query, {setting.key, setting.summary})) continue;
-        const char* wanted = query[0] ? "Settings" : setting.section;
-        if (std::strcmp(section, wanted) != 0) {
+        const std::string wanted = query[0] ? "Settings" : setting.group ? std::string(setting.section) + ": " + setting.group
+                                                                        : setting.section;
+        if (section != wanted) {
             if (n) ImGui::Dummy(ImVec2(0, 8));
             section = wanted;
-            Themes::UI::sectionHeading(section);
+            Themes::UI::sectionHeading(section.c_str());
         }
         ++n;
         ImGui::PushID(setting.key);

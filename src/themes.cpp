@@ -836,7 +836,7 @@ namespace Themes {
         pad = 500;
         start_index = 0;
         font_str = "Menlo";
-        font_size = 14;
+        font_size = defaultFontSize;
         track_label_parser_rules = "auto";
         mods_qual_threshold = 50;
 
@@ -856,7 +856,7 @@ namespace Themes {
         no_show = false;
         log2_cov = false;
         tlen_yscale = false;
-        expand_tracks = false;
+        expand_tracks = true;
         vcf_as_tracks = false;
         bed_as_tracks = false;
         sv_arcs = true;
@@ -891,6 +891,11 @@ namespace Themes {
         theme_str = name;
         custom_theme_enabled = false;
         rebuildTheme();
+    }
+
+    float uiScaleFrom(const std::string &value) {
+        const float v = std::strtof(value.c_str(), nullptr);
+        return v >= 0.5f && v <= 4.0f ? v : 0.0f;
     }
 
     // A settings value that is not a number leaves the option as it was
@@ -987,6 +992,17 @@ namespace Themes {
         } else {
             sub["font_size"] = "14";
             update_ini = true;
+        }
+        if (sub.has("system_font_size")) {
+            system_font_size = sub["system_font_size"] == "true";
+        } else {
+            system_font_size = font_size == defaultFontSize;  // a size picked before this setting is kept
+            sub["system_font_size"] = system_font_size ? "true" : "false";
+        }
+        if (sub.has("ui_scale")) {
+            ui_scale = uiScaleFrom(sub["ui_scale"]);
+        } else {
+            sub["ui_scale"] = "auto";
         }
         if (sub.has("track_label_parser_rules")) {
             track_label_parser_rules = sub["track_label_parser_rules"];
@@ -1278,6 +1294,7 @@ namespace Themes {
             }
             if (sub.has("font_size")) {
                 readNumber(sub["font_size"], font_size);
+                system_font_size = sub.has("system_font_size") ? sub["system_font_size"] == "true" : font_size == defaultFontSize;
             }
             if (sub.has("track_label_parser_rules")) {
                 track_label_parser_rules = sub["track_label_parser_rules"];
@@ -1640,6 +1657,7 @@ namespace Themes {
         sub["tabix_track_height"] = std::to_string(tab_track_height);
         sub["font"] = font_str;
         sub["font_size"] = std::to_string(font_size);
+        sub["system_font_size"] = system_font_size ? "true" : "false";
         sub["track_label_parser_rules"] = track_label_parser_rules;
         sub["mods_qual_threshold"] = std::to_string(mods_qual_threshold);
         sub["mods_unmodified"] = mods_unmodified ? "true" : "false";
@@ -2019,7 +2037,7 @@ namespace Themes {
             } else if (property == "gpos100") {
                 ideogram[chrom].emplace_back() = {start, end, 255, 60, 60, 60, {}, name};
             } else if (property == "acen") {
-                ideogram[chrom].emplace_back() = {start, end, 255, SkColorGetR(acen), SkColorGetG(acen), SkColorGetB(acen), {}, name};
+                ideogram[chrom].emplace_back() = {start, end, 255, SkColorGetR(acen), SkColorGetG(acen), SkColorGetB(acen), {}, name, true};
             } else if (property == "gvar") {
                 ideogram[chrom].emplace_back() = {start, end, 255, SkColorGetR(gvar), SkColorGetG(gvar), SkColorGetB(gvar), {}, name};
             } else if (custom.find(name) != custom.end()) {
@@ -2104,7 +2122,7 @@ namespace Themes {
             } else if (property == "gpos100") {
                 ideogram[chrom].emplace_back() = {start, end, 255, 60, 60, 60, {}, name};
             } else if (property == "acen") {
-                ideogram[chrom].emplace_back() = {start, end, 255, SkColorGetR(acen), SkColorGetG(acen), SkColorGetB(acen), {}, name};
+                ideogram[chrom].emplace_back() = {start, end, 255, SkColorGetR(acen), SkColorGetG(acen), SkColorGetB(acen), {}, name, true};
             } else if (property == "gvar") {
                 ideogram[chrom].emplace_back() = {start, end, 255, SkColorGetR(gvar), SkColorGetG(gvar), SkColorGetB(gvar), {}, name};
             } else if (custom.find(name) != custom.end()) {

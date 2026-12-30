@@ -45,6 +45,23 @@ struct PopupTitleIconClip {
 
 struct PopupItem { int uid; std::string label; };
 
+// Where a floating popup of this size opens: beside the click at x, y, leaving what was clicked in
+// view, on whichever side has room for it, and inside the plot's part of the window
+static ImVec2 besideClick(const Manager::GwPlot* plot, float x, float y, ImVec2 size) {
+    const ImVec2 screen = ImGui::GetIO().DisplaySize;
+    const float ms = std::max(0.01f, plot->monitorScale);
+    const float away = 16.0f, edge = 4.0f;
+    const float right = std::max(1.0f, std::min(screen.x, (float)plot->drawingWidth() / ms)) - edge;
+    const float top = plot->topMenuSpace / ms, bottom = screen.y - plot->commandBarSpace / ms;
+    float px = x + away;
+    if (px + size.x > right) {
+        const float left = x - away - size.x;
+        px = left >= edge || x > right - x ? left : px;
+    }
+    const float py = std::min(y - 24.0f, bottom - size.y);
+    return ImVec2(std::floor(std::max(edge, std::min(px, right - size.x))), std::floor(std::max(top, py)));
+}
+
 // Width of the right-hand dock in ImGui coordinates
 static float popupDockWidth(const Manager::GwPlot* plot) {
     return (float)plot->dockWidth() / plot->monitorScale;
@@ -1166,16 +1183,10 @@ void drawImGuiInfoPopup(Manager::GwPlot* plot) {
                 ImGui::PopFont();
             }
 
-            // ── Position: right-flush with screen, top at first alignment track ──
-            // Cascade multiple popups so they do not stack at the same position.
-            auto& io   = ImGui::GetIO();
-            float cascadeOffset = (float)popupIdx * 20.0f;
-            float defX = std::max(0.0f, io.DisplaySize.x - winW - cascadeOffset);
-            float defY = (plot->refSpace + plot->covY) / ms + cascadeOffset;
             if (docked) {
                 placeDockedPopup(plot, kind, rp.uid);
             } else {
-                ImGui::SetNextWindowPos(ImVec2(defX, defY), ImGuiCond_Appearing);
+                ImGui::SetNextWindowPos(besideClick(plot, rp.x, rp.y, ImVec2(winW, winH)), ImGuiCond_Appearing);
                 ImGui::SetNextWindowSize(ImVec2(winW, winH), ImGuiCond_Appearing);
                 ImGui::SetNextWindowSizeConstraints(ImVec2(300, 100), ImVec2(FLT_MAX, FLT_MAX));
             }
@@ -2484,16 +2495,10 @@ void drawImGuiTrackPopup(Manager::GwPlot* plot) {
             float winH = titleH + style.WindowPadding.y * 2 + tableH
                        + (tp.details.empty() ? 0 : ImGui::GetFrameHeightWithSpacing());
 
-            // Position near the click, clamped to screen
-            auto& io = ImGui::GetIO();
-            float defX = std::min(tp.x, io.DisplaySize.x - winW);
-            float defY = std::min(tp.y, io.DisplaySize.y - winH);
-            if (defX < 0) defX = 0;
-            if (defY < 0) defY = 0;
             if (docked) {
                 placeDockedPopup(plot, kind, tp.uid);
             } else {
-                ImGui::SetNextWindowPos(ImVec2(defX, defY), ImGuiCond_Appearing);
+                ImGui::SetNextWindowPos(besideClick(plot, tp.x, tp.y, ImVec2(winW, winH)), ImGuiCond_Appearing);
                 ImGui::SetNextWindowSize(ImVec2(winW, winH), ImGuiCond_Appearing);
                 ImGui::SetNextWindowSizeConstraints(ImVec2(300, 0), ImVec2(FLT_MAX, FLT_MAX));
             }
@@ -2638,7 +2643,7 @@ void drawImGuiTrackPopup(Manager::GwPlot* plot) {
                         if (fd.vcf)  // plain text rows, plus the taller sample drop-down row
                             dataHeight = (float)std::clamp(nLines, 1, maxLines + 6) * (ImGui::GetTextLineHeight() + style.CellPadding.y * 2)
                                        + (fd.formatKeys.empty() ? 0 : style.FramePadding.y * 2) + style.WindowPadding.y * 2;
-                        float roomBelow = io.DisplaySize.y - ImGui::GetWindowPos().y
+                        float roomBelow = ImGui::GetIO().DisplaySize.y - ImGui::GetWindowPos().y
                                         - ImGui::GetCursorPosY() - style.WindowPadding.y;
                         if (roomBelow < dataHeight) {
                             // Move the window up to make room, as far as the top of the screen
@@ -2661,7 +2666,7 @@ void drawImGuiTrackPopup(Manager::GwPlot* plot) {
                     if (tp.fitHeight && !docked) {
                         // Opening: widen to show every column, within the screen
                         float want = needW + style.WindowPadding.x * 4 + style.ScrollbarSize + 4;
-                        float room = io.DisplaySize.x - ImGui::GetWindowPos().x;
+                        float room = ImGui::GetIO().DisplaySize.x - ImGui::GetWindowPos().x;
                         fitW = std::max(fitW, std::min(want, room));
                     }
                 }
@@ -2876,15 +2881,10 @@ static std::string complementAnsiSeq(const std::string& ansi, bool reverse) {
             {
                 float defW = 380.f + style.WindowPadding.x * 2;
                 float defH = ImGui::GetFrameHeight() + style.WindowPadding.y * 2 + maxSeqH;
-                auto& io   = ImGui::GetIO();
-                float defX = std::min(rp.x, io.DisplaySize.x - defW);
-                float defY = std::min(rp.y, io.DisplaySize.y - defH);
-                if (defX < 0) defX = 0;
-                if (defY < 0) defY = 0;
                 if (docked) {
                     placeDockedPopup(plot, kind, rp.uid);
                 } else {
-                    ImGui::SetNextWindowPos(ImVec2(defX, defY), ImGuiCond_Appearing);
+                    ImGui::SetNextWindowPos(besideClick(plot, rp.x, rp.y, ImVec2(defW, defH)), ImGuiCond_Appearing);
                     ImGui::SetNextWindowSize(ImVec2(defW, defH), ImGuiCond_Appearing);
                     ImGui::SetNextWindowSizeConstraints(ImVec2(200, 100), ImVec2(FLT_MAX, FLT_MAX));
                 }

@@ -110,7 +110,7 @@ If GW still lags, `--delay` sets the minimum time between frames in milliseconds
 `gw --delay 200`, so a slow link isn't sent frames faster than it can carry them.
 
 If the menus and buttons look too small (common over X11, where your screen's scaling isn't passed
-on), enlarge the whole interface with `--scale`, from 0.5 to 4:
+on), enlarge the whole interface with `--scale`, from 0.5 to 4 (or keep it with the `ui_scale` setting):
 
 ```shell
 gw ref.fa -b your.bam --scale 1.5

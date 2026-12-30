@@ -94,9 +94,11 @@ namespace Undo {
                           p.opts.link = p.opts.link_op == 0 ? "none" : (p.opts.link_op == 1 ? "sv" : "all");
                       }},
                 Field{"font size", RELOAD,
-                      [](const GwPlot& p) { return (double)p.opts.font_size; },
+                      // 0 stands for the size that follows the system's
+                      [](const GwPlot& p) { return p.opts.system_font_size ? 0.0 : (double)p.opts.font_size; },
                       [](GwPlot& p, double v) {
-                          p.opts.font_size = (int)v;
+                          p.opts.system_font_size = v == 0;
+                          p.opts.font_size = v == 0 ? p.systemFontSize() : (int)v;
                           p.fonts.setTypeface(p.opts.font_str, p.opts.font_size);
                           p.fonts.setOverlayHeight(p.monitorScale);
                       }},

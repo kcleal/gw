@@ -63,11 +63,7 @@ bool arrowButton(const char* name, ImVec2 pos, ImVec2 size, bool pointsRight, fl
     const float baseX = pointsRight ? pos.x + padX : pos.x + size.x - padX;
     const ImVec2 a(baseX, pos.y + padY), b(tipX, pos.y + size.y * 0.5f), c(baseX, pos.y + size.y - padY);
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    // Filled without the anti-aliasing fringe, which shows as a lighter rim on a translucent shape
-    const ImDrawListFlags flags = dl->Flags;
-    dl->Flags &= ~ImDrawListFlags_AntiAliasedFill;
     dl->AddTriangleFilled(a, b, c, withAlpha(ImGuiCol_Text, alpha));
-    dl->Flags = flags;
     if (hovered) {
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         ImGui::SetTooltip("%s", pointsRight ? "Next" : "Previous");

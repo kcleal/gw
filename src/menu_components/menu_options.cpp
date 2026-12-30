@@ -82,6 +82,7 @@ Option optionFromStr(std::string &name,
         {"sv_arcs", Bool}, {"mods", Bool},
         {"mods_unmodified", Bool},
         {"data_labels", Bool}, {"dock_windows", Bool}, {"hide_icons", Bool},
+        {"system_font_size", Bool},
 
         {"scroll_right", KeyboardKey}, {"scroll_left", KeyboardKey},
         {"zoom_out", KeyboardKey}, {"zoom_in", KeyboardKey},
@@ -134,7 +135,11 @@ void applyIntOption(Option &new_opt, Themes::IniOptions &opts) {
         else if (new_opt.name == "snp") { opts.snp_threshold = std::max(1, v); }
         else if (new_opt.name == "mod") { opts.mod_threshold = std::max(1, v); }
         else if (new_opt.name == "edge_highlights") { opts.edge_highlights = std::max(1, v); }
-        else if (new_opt.name == "font_size") { opts.font_size = std::max(1, v); }
+        else if (new_opt.name == "font_size") {
+            opts.font_size = std::max(1, v);
+            opts.system_font_size = false;
+            opts.myIni[new_opt.table]["system_font_size"] = "false";
+        }
         else if (new_opt.name == "variant_distance") { opts.variant_distance = std::max(1, v); }
         else if (new_opt.name == "mods_qual_threshold") { opts.mods_qual_threshold = std::min(std::max(0, v), 255); new_opt.value = std::to_string(opts.mods_qual_threshold); }
         else if (new_opt.name == "translation_code") { opts.translation_code = std::max(1, v); }
@@ -189,6 +194,11 @@ void applyBoolOption(Option &new_opt, Themes::IniOptions &opts) {
     else if (new_opt.name == "data_labels") { opts.data_labels = v; }
     else if (new_opt.name == "dock_windows") { opts.dock_windows = v; }
     else if (new_opt.name == "hide_icons") { opts.hide_icons = v; }
+    else if (new_opt.name == "system_font_size") {  // applied by GwPlot::syncDisplaySettings
+        opts.system_font_size = v;
+        const int own = std::atoi(opts.myIni["general"]["font_size"].c_str());
+        if (!v && own >= 6) opts.font_size = own;
+    }
     else {
         std::cerr << "Error: not implemented: " << new_opt.name << std::endl;
         return;
@@ -301,6 +311,10 @@ void applyPathOption(Option& new_opt, Themes::IniOptions& opts) {
 
 void applyStringOption(Option &new_opt, Themes::IniOptions &opts) {
     if (new_opt.name == "font") { opts.font_str = new_opt.value; }
+    else if (new_opt.name == "ui_scale") {  // applied by GwPlot::syncDisplaySettings
+        opts.ui_scale = Themes::uiScaleFrom(new_opt.value);
+        if (opts.ui_scale == 0) new_opt.value = "auto";
+    }
     else if (new_opt.name == "track_label_parser_rules") { opts.track_label_parser_rules = new_opt.value; }
     else if (new_opt.name == "labels") { opts.labels = new_opt.value; }  // applied by GwPlot::applyLabelChoices
     else if (new_opt.name == "parse_label") { opts.parse_label = new_opt.value; }  // applied by GwPlot::applyParseLabel

@@ -2897,7 +2897,7 @@ namespace Commands {
     // 'font-size 20' enlarges labels, the ruler and feature names, e.g. for a projector
     Err font_size(Plot* p, std::vector<std::string>& parts, std::ostream& out) {
         if (parts.size() == 1) {
-            out << "Font size is " << p->opts.font_size << "\n";
+            out << "Font size is " << p->opts.font_size << (p->opts.system_font_size ? " (from the system)" : "") << "\n";
             return Err::NONE;
         }
         int size = 0;
@@ -2906,10 +2906,13 @@ namespace Commands {
             size = std::stoi(parts[1], &used);
             if (used != parts[1].size()) size = 0;
         } catch (...) {}
+        const bool automatic = parts.size() == 2 && parts[1] == "auto";
+        if (automatic) size = p->systemFontSize();
         if (parts.size() != 2 || size < 6 || size > 48) {
-            out << termcolor::red << "Error:" << termcolor::reset << " usage 'font-size <6-48>'\n";
+            out << termcolor::red << "Error:" << termcolor::reset << " usage 'font-size <6-48>' or 'font-size auto'\n";
             return Err::SILENT;
         }
+        p->opts.system_font_size = automatic;
         p->opts.font_size = size;
         p->fonts.setTypeface(p->opts.font_str, p->opts.font_size);
         p->fonts.setOverlayHeight(p->monitorScale);

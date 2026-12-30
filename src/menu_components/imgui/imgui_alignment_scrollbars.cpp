@@ -107,7 +107,7 @@ static bool trimToPageView(const Manager::GwPlot* plot, float& top, float& heigh
 // scroll bar and the row limit box while they are hidden (see drawHintMark). An empty rect when
 // it is not drawn: with the hide_icons setting, or in a column too narrow for it
 static ImRect paneHintRect(const Manager::GwPlot* plot, float left, float right, float top) {
-    const float side = plot->fonts.overlayHeight * 2 / plot->monitorScale;
+    const float side = plot->fonts.overlayHeight * 2 / plot->monitorScale * iconRoom(plot);
     const ImVec2 size = hintMarkSize(side);
     if (plot->opts.hide_icons || right - left < size.x * 4) return ImRect(right - 20.0f, top, right - 20.0f, top);
     const ImVec2 at(IM_ROUND(right - 20.0f - size.x), IM_ROUND(top + 2.0f + (side - size.y) * 0.5f));
@@ -205,7 +205,7 @@ void drawImGuiPageFootGrip(Manager::GwPlot* plot) {
     if (hovered || active) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     if (mark) {
-        const float height = hintMarkSize(plot->fonts.overlayHeight * 2 / plot->monitorScale).y;
+        const float height = hintMarkSize(plot->fonts.overlayHeight * 2 / plot->monitorScale * iconRoom(plot)).y;
         drawHintArrow(dl, plot->opts.theme, ImVec2(p0.x + hit.x * 0.5f, p0.y + hit.y * 0.5f), height, ImGuiDir_Down);
         ImGui::End();
         ImGui::PopStyleVar(2);

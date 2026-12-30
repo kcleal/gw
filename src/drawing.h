@@ -222,10 +222,20 @@ namespace Drawing {
         return std::clamp(level, 0, std::max(nLevels, 1) - 1);
     }
 
+    // Height of the reference row when its bases are drawn as blocks, and of a picked frame's lane in
+    // the translation track, so that the two match at every zoom
+    inline float refRowHeight(const Themes::Fonts &fonts) { return fonts.overlayHeight * 1.3f; }
+
+    // Height given to the scale bar's ticks, which are drawn over the upper 70% of it. Follows the
+    // window's height, but stays clear of the reference row below
+    inline float scaleBarTickHeight(float fb_height, float gap, float monitorScale) {
+        return std::fmin(std::fmax(fb_height * 0.0175f, 10.0f * monitorScale), gap * 1.6f);
+    }
+
     // Layout of the translation track, shared by the renderer, the click and hover handlers and the
     // line tool. Three frame lanes, one per reading frame. With no frame picked the lanes are thin
     // and the amino acids of one frame (hovered, or the set frame) are written in a row below them.
-    // A picked frame's lane is tall and holds its amino acids, and there is no row below.
+    // A picked frame's lane is as tall as the reference row and holds its amino acids, and there is no row below.
     struct TranslationLayout {
         float top{0}, height{0};      // the track
         float laneTop[3]{}, laneH[3]{};
@@ -245,7 +255,7 @@ namespace Drawing {
     inline TranslationLayout translationLayout(float trackTop, const Themes::Fonts &fonts, float gap, float monitorScale, int frames) {
         TranslationLayout L;
         const float oh = fonts.overlayHeight;
-        const float thin = oh * 0.55f, tall = oh * 1.6f, spacing = gap * 0.35f;
+        const float thin = oh * 0.55f, tall = refRowHeight(fonts), spacing = gap * 0.35f;
         L.top = trackTop;
         L.letterRow = (frames & 7) == 0;
         float y = trackTop + gap * 1.5f;

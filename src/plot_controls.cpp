@@ -2433,7 +2433,7 @@ namespace Manager {
             // Dragging the view is not recorded, but jumping along the chromosome or selecting on the
             // scale bar is, when the button is released
             const bool onSlider = mode == SINGLE && yW >= (fb_height - sliderSpace + variantChipSpace + (gap*0.5));
-            const float ticks = std::fmax(fb_height * 0.0175f, 10.0f * monitorScale);
+            const float ticks = Drawing::scaleBarTickHeight((float)fb_height, gap, monitorScale);
             const bool onScaleBar = mode == SINGLE && opts.scale_bar && yW >= topMenuSpace &&
                                     yW <= topMenuSpace + fonts.overlayHeight + gap + ticks * 0.70f;
             undo->pressed(xPos_fb, yPos_fb, button == GLFW_MOUSE_BUTTON_LEFT && (onSlider || onScaleBar));
@@ -2515,8 +2515,8 @@ namespace Manager {
         // Strand triangle next to the reference track: switches the strand shown
         if (mode == Manager::SINGLE && Drawing::strandArrowShown(regions, ctx) &&
             button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_RELEASE && !dragRelease) {
-            const float boxHeight = fonts.overlayHeight;
-            const float arrowSize = std::min(boxHeight, gap * 0.7f);
+            const float boxHeight = Drawing::refRowHeight(fonts);
+            const float arrowSize = std::min(fonts.overlayHeight, gap * 0.7f);
             const float arrowX = (gap - arrowSize) * 0.5f;
             const float arrowY = refSpace - boxHeight - gap * 0.25f - ctx.translationTrackHeight + (boxHeight - arrowSize) * 0.5f;
             if (xW >= arrowX && xW < arrowX + arrowSize && yW >= arrowY && yW < arrowY + arrowSize) {
@@ -2692,7 +2692,7 @@ namespace Manager {
 
     bool GwPlot::beginScaleBarSelection(double x, double y) {
         if (mode != SINGLE || !opts.scale_bar || regions.empty()) return false;
-        const float ticks = std::fmax(fb_height * 0.0175f, 10.0f * monitorScale);
+        const float ticks = Drawing::scaleBarTickHeight((float)fb_height, gap, monitorScale);
         const float bottom = topMenuSpace + fonts.overlayHeight + gap + ticks * 0.70f;
         if (y < topMenuSpace || y > bottom || x < 0 || x >= drawingWidth()) return false;
         scaleBarDragging = true;

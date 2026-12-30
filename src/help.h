@@ -75,8 +75,10 @@ namespace Help {
         const char* section;  // as on the pages of the Settings window
         const char* key;
         const char* summary;
+        const char* group{nullptr};  // heading within the page, and the name shown there. General only;
+        const char* label{nullptr};  // the other pages list their settings by key
     };
-    EXPORT const std::vector<Setting>& settings();
+    EXPORT const std::vector<Setting>& settings();  // in the order they are shown
     EXPORT const Setting* findSetting(const std::string& key);  // any case, '-' or '_'; nullptr if unknown
     EXPORT const char* settingSummary(const std::string& key);
 

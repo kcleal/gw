@@ -63,6 +63,7 @@
 #endif
 #include "menu.h"
 #include "help.h"
+#include "system_font.h"
 #include "segments.h"
 #include "termcolor.h"
 #include "term_out.h"
@@ -446,7 +447,19 @@ namespace Manager {
         glfwWindowHint(GLFW_DEPTH_BITS, 0);
         glfwWindowHint(GLFW_STENCIL_BITS, 0);
         glfwWindowHint(GLFW_STEREO, GLFW_FALSE);
-        glfwWindowHint(GLFW_SAMPLES, 0);
+        // Smooths the edges of what ImGui draws as plain triangles (the Circos rings), which are jagged
+        // where one point is one pixel. High resolution screens don't need it, and over 'ssh -X/-Y'
+        // (see below) it would only slow down the software renderer
+        {
+            float sx = 1, sy = 1;
+#ifdef __EMSCRIPTEN__
+            sx = (float)EM_ASM_DOUBLE({ return window.devicePixelRatio || 1; });
+#else
+            if (GLFWmonitor* m = glfwGetPrimaryMonitor()) glfwGetMonitorContentScale(m, &sx, &sy);
+#endif
+            multisample = sx < 1.75f;
+            glfwWindowHint(GLFW_SAMPLES, multisample ? 4 : 0);
+        }
 
 
         // Default window setup
@@ -460,6 +473,10 @@ namespace Manager {
         const char* display = getenv("DISPLAY");
         const char* wayland = getenv("WAYLAND_DISPLAY");
         remoteDisplay = display && display[0] && display[0] != ':' && !(wayland && wayland[0]);
+        if (remoteDisplay) {
+            multisample = false;
+            glfwWindowHint(GLFW_SAMPLES, 0);
+        }
     }
     
     if (!forceGL) {
@@ -742,6 +759,7 @@ namespace Manager {
         glfwMakeContextCurrent(window);
 #if !defined(BUILDING_LIBGW) && !defined(__EMSCRIPTEN__)
         // Use glad loader
+        glIsES = opengl_es_loader;
         if (opengl_es_loader) {
             if (!gladLoadGLES2Loader((GLADloadproc) glfwGetProcAddress)) {
                 std::cerr << "Error: failed to initialize GLAD ES\n";
@@ -958,7 +976,7 @@ namespace Manager {
     // Gaps cover the plot from the top down to the chromosome slider
     // Gaps open from the reference row down; the top bar and scale bar above are not cut
     float GwPlot::gapBandTop() const {
-        return refSpace - translationHeight() - fonts.overlayHeight - gap * 0.5f;
+        return refSpace - translationHeight() - Drawing::refRowHeight(fonts) - gap * 0.5f;
     }
 
     float GwPlot::translationHeight() const {
@@ -2484,6 +2502,7 @@ namespace Manager {
                 sSurface->getCanvas()->drawPaint(opts.theme.bgPaint);
             }
             sContext->flush();
+            useMultisample();
             ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
             // ImGui changed GL state behind Skia's back (texture bindings, pixel store, ...)
             sContext->resetContext();
@@ -2984,29 +3003,82 @@ namespace Manager {
         glfwGetCursorPos(window, &x, &y);
     }
 
+    // How far a window (in points: pixels over the screen's own scale) is past laptop size: 0 up to
+    // 1600 x 950, 1 for one that fills a 27 inch 2560 x 1440 screen, and on up from there
+    static float windowRoom(float w, float h) {
+        return std::clamp(std::min((w - 1600.0f) / 800.0f, (h - 950.0f) / 350.0f), 0.0f, 3.0f);
+    }
+
+    float GwPlot::wantedUiScale(float &room) const {
+        room = 1;
+        if (remoteCommand) return uiScale > 0 ? uiScale : 1;  // the server lays out the plot
+        const float w = (float)fb_width / displayScale, h = (float)fb_height / displayScale;
+        const float fixed = uiScale > 0 ? uiScale : opts.ui_scale;
+        const float t = fixed > 0 ? windowRoom(w / fixed, h / fixed) : windowRoom(w, h);
+        // In steps, so that dragging the window's edge does not redraw all text at every pixel
+        auto step = [](float v) { return std::round(v * 20.0f) / 20.0f; };
+        room = 1.0f + step(0.35f * std::min(t, 1.0f));
+        return fixed > 0 ? fixed : 1.0f + step(0.25f * t);
+    }
+
+    int GwPlot::systemFontSize() {
+        if (!window || drawToBackWindow || remoteCommand) return Themes::defaultFontSize;
+        static float ratio = 0;  // asked once: it can take running a program
+        if (ratio <= 0) {
+            bool scaleHasText = true;
+#if defined(GLFW_PLATFORM_WAYLAND) && !defined(__EMSCRIPTEN__)
+            scaleHasText = glfwGetPlatform() != GLFW_PLATFORM_WAYLAND;
+#elif defined(_GLFW_WAYLAND) || defined(USE_WAYLAND)
+            scaleHasText = false;
+#endif
+            ratio = remoteDisplay ? 1.0f : Themes::systemTextRatio(scaleHasText);
+        }
+        return std::clamp((int)std::lround(Themes::defaultFontSize * ratio), 6, 48);
+    }
+
+    void GwPlot::syncDisplaySettings() {
+        if (!window || drawToBackWindow || remoteCommand || fb_width <= 0) return;
+        if (opts.system_font_size) opts.font_size = systemFontSize();
+        const bool text = fonts.fontTypefaceSize != opts.font_size;
+        float room = 1;
+        const bool scale = std::fabs(displayScale * wantedUiScale(room) - monitorScale) > 1e-3f || room != roomy;
+        if (!text && !scale) return;
+        if (text) fonts.setTypeface(opts.font_str, opts.font_size);
+        setGlfwFrameBufferSize();
+        tracksLayoutDirty = true;
+        imageCache.clear();
+        imageCacheQueue.clear();
+        clearZoomCache();
+        setScaling();
+        bboxes = tileBoundingBoxes();
+        setDrawContext(ctx);
+        processed = false;
+        redraw = true;
+    }
+
     void GwPlot::setGlfwFrameBufferSize() {
         if (!drawToBackWindow) {
             float xscale = 1;
             float yscale = 1;
             glfwGetWindowContentScale(window, &xscale, &yscale);
             displayScale = std::fmax(xscale, (float)1);  // we assume xscale and yscale are the same
-            monitorScale = displayScale * uiScale;
             glfwGetFramebufferSize(window, &fb_width, &fb_height);
+            monitorScale = displayScale * wantedUiScale(roomy);
             if (monitorScale > 1) {
                 opts.theme.lcBright.setStrokeWidth(monitorScale);
             }
         } else {
-            monitorScale = displayScale = 1;
+            monitorScale = displayScale = roomy = 1;
 //            glfwGetFramebufferSize(window, &fb_width, &fb_height);
         }
-        gap = monitorScale * 10;
+        gap = monitorScale * 10 * roomy;
         fonts.setOverlayHeight(monitorScale);
     }
 
     void GwPlot::setImageSize(int width, int height) {
         fb_width = width;
         fb_height = height;
-        gap = monitorScale * 10;
+        gap = monitorScale * 10 * roomy;
         fonts.setOverlayHeight(monitorScale);
     }
 
@@ -3190,6 +3262,13 @@ namespace Manager {
                 double frac = !fill ? trackFraction(item)
                             : (fracSum > 0 ? trackFraction(item) / fracSum : 1.0 / nTracks);
                 item.px_height = (float)(availableHeight * frac);
+                if (!fill && roomy > 1 && item.height_fraction <= 0) {
+                    // A large window has space for the track's name to sit clear above its features
+                    const float clear = 2 * (gap + 2 * fonts.overlayHeight + 3 * monitorScale)
+                                        + fonts.overlayHeight + 12 * monitorScale;
+                    item.px_height = std::max((float)item.px_height, std::min({clear, (float)item.px_height * 2,
+                                                                               availableHeight * 0.35f / nTracks}));
+                }
                 totalTabixY += item.px_height;
             }
             // Alignment space is only reserved when there are bams to put in it. A page that
@@ -3959,11 +4038,11 @@ namespace Manager {
             return;
         }
         // Top of the reference base row, matching mmPosOffset in Drawing::drawRef
-        const float refTop = refSpace - fonts.overlayHeight - (gap * 0.25f) - ctx.translationTrackHeight;
+        const float refTop = refSpace - Drawing::refRowHeight(fonts) - (gap * 0.25f) - ctx.translationTrackHeight;
         // The base box is padded above and below the reference cell; the column starts at the box top
         const float boxPad = 3 * monitorScale;
         const float boxTop = refTop - boxPad;
-        const float boxBottom = refTop + fonts.overlayHeight + boxPad;
+        const float boxBottom = refTop + Drawing::refRowHeight(fonts) + boxPad;
         // The guide lines skip the translation track so its bars and letters stay clear
         const float trackTop = refSpace - ctx.translationTrackHeight;
         const float bottom = fb_height - sliderSpace;
@@ -4094,6 +4173,7 @@ namespace Manager {
     }
 
     void GwPlot::prepareImGui(bool& pending_settings_close, void (*background)(), void (*input)()) {
+        syncDisplaySettings();
         ImGui_ImplOpenGL3_NewFrame();
         if (remoteDisplay && window) {
             // ImGui_ImplGlfw_NewFrame asks the X server for the window size, framebuffer size,
@@ -4386,8 +4466,16 @@ namespace Manager {
         ImGui::Render();
     }
 
+    // Skia turns multisampling off for its own drawing. In OpenGL ES (and WebGL) it is always on
+    void GwPlot::useMultisample() {
+#if !defined(__EMSCRIPTEN__)
+        if (multisample && !glIsES) glEnable(GL_MULTISAMPLE);
+#endif
+    }
+
     void GwPlot::overlayImGui(bool& pending_settings_close, void (*background)(), void (*input)()) {
         prepareImGui(pending_settings_close, background, input);
+        useMultisample();
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
     }
 

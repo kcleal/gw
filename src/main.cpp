@@ -172,10 +172,11 @@ int main(int argc, char *argv[]) try {
 
         // initialize graphics window
         {
-            float uiScale = program.get<float>("--scale");
-            if (!(uiScale >= 0.5f && uiScale <= 4.0f)) {
-                std::cerr << "Warning: --scale must be between 0.5 and 4, using 1\n";
-                uiScale = 1;
+            // Without --scale, the 'ui_scale' setting decides
+            float uiScale = program.is_used("--scale") ? program.get<float>("--scale") : 0;
+            if (program.is_used("--scale") && !(uiScale >= 0.5f && uiScale <= 4.0f)) {
+                std::cerr << "Warning: --scale must be between 0.5 and 4, ignoring it\n";
+                uiScale = 0;
             }
             plotter.uiScale = uiScale;
         }

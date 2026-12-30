@@ -243,7 +243,7 @@ CLIOptions CLIInterface::parseArguments(int argc, char* argv[], Themes::IniOptio
             .help("Minimum time in milliseconds between frames, for slow remote (ssh -X/-Y) connections");
     program.add_argument("--scale")
             .default_value(1.0f).scan<'g', float>()
-            .help("Scale the interface (menus, buttons, text and spacing) by this factor, e.g. 1.5");
+            .help("Scale the interface (menus, buttons, text and spacing) by this factor, e.g. 1.5. By default it follows the size of the window");
     program.add_argument("--config")
             .default_value(false).implicit_value(true)
             .help("Display path of loaded .gw.ini config");
@@ -493,6 +493,7 @@ CLIOptions CLIInterface::parseArguments(int argc, char* argv[], Themes::IniOptio
     }
     if (program.is_used("--font-size")) {
         iopts.font_size = std::max(1, program.get<int>("--font-size"));
+        iopts.system_font_size = false;
     }
     if (program.is_used("--no-indels")) {
         iopts.small_indel_threshold = 0;

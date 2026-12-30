@@ -23,6 +23,7 @@ namespace Ideo {
         int start, end, alpha, red, green, blue;
         SkPaint paint;
         std::string name;
+        bool centromere{false};
     };
 
     void get_hg19_cytoBand_bed(const unsigned char*& ptr, size_t& size);

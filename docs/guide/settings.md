@@ -19,6 +19,9 @@ choices, the label field and track label rules apply when you leave the field: t
 elsewhere, press `Tab`, switch tab, or close Settings. Clearing a number field leaves its
 setting unchanged.
 
+General groups its settings under headings such as Appearance, Reads and Tracks, by readable names. Point at
+one for what it does and its key in the config file, which is also its name for the `set` command.
+
 ![The Settings dialog]({{ site.baseurl }}/assets/images/v2/settings.png)
 
 The config file is `.gw.ini`, usually in your home directory or under `~/.config`. You can edit
@@ -35,6 +38,14 @@ buttons open when you point at it (beside the names of files and tracks, at the 
 and at the foot of the view, for the tab that makes it taller), and the variant step arrows stay on screen. Set it to
 `true` for a cleaner plot, where these show only while the pointer is near them, or for the arrows,
 moving.
+
+`ui_scale` (General) is `auto` by default: the interface keeps its usual size in a window up to about
+1600 x 950, and grows gently in a larger one, with more space in the bars and between tracks. Set a
+number from 0.5 to 4 to fix the scale. `--scale` on the command line overrides it.
+
+`system_font_size` (General) is `true` by default: text follows the size set in your desktop's
+preferences (GNOME, KDE and GTK desktops on Linux, 'Text size' on Windows) or your browser's. Choosing
+a `font_size`, or using the [font-size]({{ site.baseurl }}/guide/commands.html#font-size) command, turns it off.
 
 `mouse_wheel` (Navigation) sets what the mouse wheel does. `zoom`, the default, zooms in and out.
 `scroll` scrolls the reads of the alignment pane under the pointer, three rows a notch, or the rows

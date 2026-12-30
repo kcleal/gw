@@ -81,7 +81,7 @@ static void drawHintArrow(ImDrawList* dl, const Themes::BaseTheme& theme, ImVec2
     auto toImCol = [](SkColor c, float alpha) {
         return IM_COL32(SkColorGetR(c), SkColorGetG(c), SkColorGetB(c), (int)(255 * alpha));
     };
-    const float arm = std::max(3.0f, markHeight * 0.22f);
+    const float arm = std::max(3.5f, markHeight * 0.27f);
     const bool down = dir == ImGuiDir_Down;
     const float tip = arm * (dir == ImGuiDir_Left ? -0.5f : 0.5f);
     auto at = [&](float along, float across) { return down ? ImVec2(c.x + across, c.y + along) : ImVec2(c.x + along, c.y + across); };
@@ -89,7 +89,7 @@ static void drawHintArrow(ImDrawList* dl, const Themes::BaseTheme& theme, ImVec2
     const float along = arm * 0.5f + 3.5f, across = arm + 3.5f;
     dl->AddRectFilled(at(-along, -across), at(along, across), toImCol(theme.bgPaint.getColor(), 1.0f), 2.5f);
     const ImVec2 line[3] = {at(-tip, -arm), at(tip, 0), at(-tip, arm)};
-    dl->AddPolyline(line, 3, toImCol(theme.tcDel.getColor(), 0.55f), 0, 1.5f);
+    dl->AddPolyline(line, 3, toImCol(theme.tcDel.getColor(), 0.6f), 0, 1.75f);
 }
 
 static void drawHintMark(Manager::GwPlot* plot, const char* id, const ImRect& at, bool pointsLeft) {
@@ -211,7 +211,7 @@ void drawImGuiDataLabels(Manager::GwPlot* plot,
         p.side = std::clamp(inView, std::min(14.0f, size.y), size.y);
         const float x = labels ? at.x + size.x + 2.0f : at.x;
         const float y = std::max(std::min(at.y, viewBottom - p.side), viewTop);
-        const ImVec2 mark = hints ? hintMarkSize(p.side) : ImVec2(0, 0);
+        const ImVec2 mark = hints ? hintMarkSize(p.side * iconRoom(plot)) : ImVec2(0, 0);
         p.mark.Min = ImVec2(IM_ROUND(x), IM_ROUND(y + (p.side - mark.y) * 0.5f));
         p.mark.Max = ImVec2(p.mark.Min.x + mark.x, p.mark.Min.y + mark.y);
         p.buttons.Min = ImVec2(x, y);

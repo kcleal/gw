@@ -63,7 +63,7 @@ static bool applyWhileTyping(const std::string& key, OptionKind kind, const std:
             } catch (...) { return false; }
         }
         case String:
-            return key != "labels" && key != "parse_label" && key != "track_label_parser_rules";
+            return key != "ui_scale" && key != "labels" && key != "parse_label" && key != "track_label_parser_rules";
         default:  // Path, KeyboardKey
             return false;
     }
@@ -263,25 +263,41 @@ static void commitSettingDrafts(Themes::IniOptions& opts, Manager::GwPlot* plot,
 // ----------------------------------------------------------------------------
 // Render a single ini key/value widget
 // ----------------------------------------------------------------------------
+// What a setting does and, where it is shown under a readable name, its key in the config file
+static void settingTooltip(const char* summary, const char* key) {
+    if (!ImGui::BeginTooltip()) return;
+    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 26.0f);
+    ImGui::TextUnformatted(summary);
+    if (key) ImGui::TextDisabled("%s", key);
+    ImGui::PopTextWrapPos();
+    ImGui::EndTooltip();
+}
+
 static bool renderIniWidget(
     const std::string& key,
     Themes::MenuTable mt,
     Themes::IniOptions& opts,
     bool& redraw,
-    Manager::GwPlot* plot
+    Manager::GwPlot* plot,
+    float fieldWidth = 0  // set where the caller shows the name: only the field is drawn, this wide
 ) {
     std::string section = getMenuKey(mt);
     std::string val = opts.myIni[section][key];
     Option opt = optionFromStr(const_cast<std::string&>(key), mt, val);
     const std::string* draft = settingDraft(mt, key);
-    const std::string shown = draft ? *draft : val;
+    // While the text size follows the system's, the size in use rather than the saved one
+    const std::string shown = draft ? *draft : key == "font_size" && opts.system_font_size && !plot->remoteCommand
+                                                   ? std::to_string(opts.font_size) : val;
+    const bool bare = fieldWidth > 0;
+    const char* name = bare ? "##value" : key.c_str();
+    auto width = [&](float usual) { ImGui::SetNextItemWidth(bare ? fieldWidth : usual); };
 
     bool changed = false;
     ImGui::PushID(key.c_str());
 
     if (opt.kind == Bool) {
         bool b = (val == "true" || val == "1" || val == "on" || val == "t");
-        if (ImGui::Checkbox(key.c_str(), &b)) {
+        if (ImGui::Checkbox(name, &b)) {
             applySettingValue(key, mt, Bool, b ? "true" : "false", opts, plot);
             changed = true;
         }
@@ -289,8 +305,8 @@ static bool renderIniWidget(
     } else if (opt.kind == ThemeOption) {
         opts.ensureCustomThemesLoaded();
         const std::string selected = opts.custom_theme_enabled ? opts.custom_theme_name : opts.theme_str;
-        ImGui::SetNextItemWidth(200.f);
-        if (ImGui::BeginCombo(key.c_str(), selected.c_str())) {
+        width(200.f);
+        if (ImGui::BeginCombo(name, selected.c_str())) {
             for (const auto& baseName : Themes::baseThemeNames()) {
                 const char* base = baseName.c_str();
                 if (ImGui::Selectable(base, !opts.custom_theme_enabled && opts.theme_str == base)) {
@@ -315,8 +331,8 @@ static bool renderIniWidget(
         for (int i = 0; i < 3; ++i)
             if (val == links[i]) cur = i;
 
-        ImGui::SetNextItemWidth(130.f);
-        if (ImGui::Combo(key.c_str(), &cur, links, 3)) {
+        width(130.f);
+        if (ImGui::Combo(name, &cur, links, 3)) {
             applySettingValue(key, mt, LinkOption, links[cur], opts, plot);
             changed = true;
         }
@@ -324,24 +340,37 @@ static bool renderIniWidget(
     } else if (opt.kind == WheelOption) {
         static const char* modes[] = {"zoom", "scroll"};
         int cur = val == "scroll" ? 1 : 0;
-        ImGui::SetNextItemWidth(130.f);
-        if (ImGui::Combo(key.c_str(), &cur, modes, 2)) {
+        width(130.f);
+        if (ImGui::Combo(name, &cur, modes, 2)) {
             applySettingValue(key, mt, WheelOption, modes[cur], opts, plot);
             changed = true;
+        }
+
+    } else if (key == "ui_scale") {
+        static const char* scales[] = {"auto", "0.75", "1", "1.25", "1.5", "1.75", "2", "2.5", "3"};
+        width(130.f);
+        if (ImGui::BeginCombo(name, val.empty() ? "auto" : val.c_str())) {
+            for (const char* s : scales) {
+                if (ImGui::Selectable(s, val == s) && val != s) {
+                    applySettingValue(key, mt, String, s, opts, plot);
+                    changed = true;
+                }
+            }
+            ImGui::EndCombo();
         }
 
     } else if (opt.kind == Int) {
         int v = 0;
         try { v = std::stoi(shown); } catch (...) {}
-        ImGui::SetNextItemWidth(130.f);
-        const bool edited = ImGui::InputInt(key.c_str(), &v, 1, 10);
+        width(130.f);
+        const bool edited = ImGui::InputInt(name, &v, 1, 10);
         changed = trackSettingEdit(key, mt, Int, edited, std::to_string(std::max(0, v)), opts, plot);
 
     } else if (opt.kind == Float) {
         float v = 0.f;
         try { v = std::stof(shown); } catch (...) {}
-        ImGui::SetNextItemWidth(130.f);
-        const bool edited = ImGui::InputFloat(key.c_str(), &v, 0.1f, 1.f, "%.2f");
+        width(130.f);
+        const bool edited = ImGui::InputFloat(name, &v, 0.1f, 1.f, "%.2f");
         changed = trackSettingEdit(key, mt, Float, edited, std::to_string(v), opts, plot);
 
     } else {
@@ -349,20 +378,110 @@ static bool renderIniWidget(
         strncpy(buf, shown.c_str(), sizeof(buf) - 1);
         buf[sizeof(buf) - 1] = '\0';
 
-        const float width = opt.kind == Path ? 350.f : 130.f;
-        ImGui::SetNextItemWidth(opt.kind == IntByInt ? 130.f : width);
-        const bool edited = ImGui::InputText(key.c_str(), buf, sizeof(buf));
+        width(opt.kind == Path ? 350.f : 130.f);
+        const bool edited = ImGui::InputText(name, buf, sizeof(buf));
         changed = trackSettingEdit(key, mt, opt.kind, edited, buf, opts, plot);
     }
 
     const char* tip = Help::settingSummary(key);
-    if (tip && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
-        ImGui::SetTooltip("%s", tip);
+    if (tip && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort | (bare ? ImGuiHoveredFlags_AllowWhenDisabled : 0)))
+        settingTooltip(tip, bare ? key.c_str() : nullptr);
 
     if (changed) redraw = true;
 
     ImGui::PopID();
     return changed;
+}
+
+// Settings a remote viewer can change; the others belong to the machine GW runs on
+static bool settingUnavailable(const Manager::GwPlot* plot, const std::string& key) {
+    static const std::set<std::string> remote = {
+        "theme", "font_size", "ylim", "indel_length", "log2_cov", "expand_tracks", "scale_bar", "coverage", "link",
+        "read_y_gap", "tabix_track_height", "mods", "mods_qual_threshold", "soft_clip", "small_indel", "snp", "mod",
+        "edge_highlights"};
+    return plot->remoteCommand && !remote.count(key);
+}
+
+// ----------------------------------------------------------------------------
+// General: the settings under headings, in the order of Help::settings(), names on the left and
+// fields lined up beside them. As many columns as fit, each read from top to bottom.
+// ----------------------------------------------------------------------------
+static void drawGeneralSettings(Themes::IniOptions& opts, bool& redraw, Manager::GwPlot* plot) {
+    struct Group { std::string heading; std::vector<const Help::Setting*> rows; };
+    auto& ini = opts.myIni["general"];
+    std::vector<Group> groups;
+    std::set<std::string> listed = {"fmt", "miny"};  // no longer used, left in older files
+    int total = 0;
+    const int headingRows = 2;  // a heading and the space above it, in rows
+    for (const auto& s : Help::settings()) {
+        if (!s.group || !ini.has(s.key)) continue;
+        if (groups.empty() || groups.back().heading != s.group) { groups.push_back({s.group, {}}); total += headingRows; }
+        groups.back().rows.push_back(&s);
+        listed.insert(s.key);
+        ++total;
+    }
+
+    const float avail = ImGui::GetContentRegionAvail().x;
+    const float em = ImGui::GetFontSize();
+    const int columns = std::clamp((int)(avail / (em * 31.0f)), 1, 3);
+    // Wide enough for the fields without stretching over a large window
+    const float tableW = std::min(avail, (float)columns * em * 42.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(columns > 1 ? em * 1.2f : 0.0f, 0));
+    if (ImGui::BeginTable("##general", columns, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX, ImVec2(tableW, 0))) {
+        ImGui::TableNextRow();
+        int column = 0, above = 0;
+        ImGui::TableSetColumnIndex(0);
+        for (const auto& g : groups) {
+            // On to the next column where that divides the rows most evenly
+            const int size = headingRows + (int)g.rows.size();
+            if (column + 1 < columns && above + size / 2 >= total * (column + 1) / columns) ImGui::TableSetColumnIndex(++column);
+            above += size;
+            Themes::UI::sectionHeading(g.heading.c_str());
+            const float left = ImGui::GetCursorPosX(), room = ImGui::GetContentRegionAvail().x;
+            const bool stacked = room < em * 24.0f;  // too narrow for the names and fields side by side
+            const float nameW = std::min(em * 15.5f, room * 0.55f);
+            for (const auto* s : g.rows) {
+                const std::string key = s->key;
+                const bool sizeFollows = key == "font_size" && opts.system_font_size && !plot->remoteCommand;
+                ImGui::BeginDisabled(settingUnavailable(plot, key) || sizeFollows);
+                const std::string value = ini[key];
+                const bool tick = value == "true" || value == "false";
+                ImGui::PushID(s->key);
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted(s->label);
+                // The name of a tick box ticks it too
+                if (tick && ImGui::IsItemClicked()) {
+                    applySettingValue(key, Themes::MenuTable::GENERAL, Bool, value == "true" ? "false" : "true", opts, plot);
+                    redraw = true;
+                }
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort | ImGuiHoveredFlags_AllowWhenDisabled))
+                    settingTooltip(s->summary, s->key);
+                ImGui::PopID();
+                if (!stacked || tick) {
+                    ImGui::SameLine();
+                    ImGui::SetCursorPosX(left + (stacked ? room - ImGui::GetFrameHeight() : nameW));
+                }
+                const float field = stacked ? room : room - nameW;
+                const bool text = key == "session_file" || key == "track_label_parser_rules";
+                renderIniWidget(key, Themes::MenuTable::GENERAL, opts, redraw, plot, std::min(field, em * (text ? 22.0f : 13.0f)));
+                ImGui::EndDisabled();
+            }
+            ImGui::Dummy(ImVec2(0, em * 0.5f));
+        }
+        ImGui::EndTable();
+    }
+    ImGui::PopStyleVar();
+
+    // Anything else in the file's [general] section
+    bool heading = false;
+    for (auto& kv : ini) {
+        if (listed.count(kv.first)) continue;
+        if (!heading) Themes::UI::sectionHeading("Other");
+        heading = true;
+        ImGui::BeginDisabled(settingUnavailable(plot, kv.first));
+        renderIniWidget(kv.first, Themes::MenuTable::GENERAL, opts, redraw, plot);
+        ImGui::EndDisabled();
+    }
 }
 
 // ----------------------------------------------------------------------------
@@ -696,7 +815,7 @@ void drawImGuiSettings(
 
         static const Tab tabs[] = {
             {"General", "general", Themes::MenuTable::GENERAL, false,
-             "Appearance and defaults: theme, window size, font, coverage, read display and threads."},
+             "How GW looks and what it shows. Point at a setting for what it does and its name in the config file."},
             {"Genomes", "genomes", Themes::MenuTable::GENOMES, true,
              "Reference genomes, each saved under a short tag such as hg19. A genome is opened by its tag, "
              "from here, the genome chooser or the command line."},
@@ -724,18 +843,12 @@ void drawImGuiSettings(
             ImGui::BeginDisabled(remoteUnavailable);
             if (tab.namePath) {
                 renderNamePathTable(tab.section, tab.mt, opts, redraw, plot);
+            } else if (tab.mt == Themes::MenuTable::GENERAL) {
+                drawGeneralSettings(opts, redraw, plot);
             } else {
                 for (auto& kv : opts.myIni[tab.section]) {
                     if (kv.first == "fmt" || kv.first == "miny") continue;
-                    const bool unavailable = plot->remoteCommand &&
-                        kv.first != "theme" && kv.first != "font_size" && kv.first != "ylim" &&
-                        kv.first != "indel_length" && kv.first != "log2_cov" && kv.first != "expand_tracks" &&
-                        kv.first != "scale_bar" && kv.first != "coverage" && kv.first != "link" &&
-                        kv.first != "read_y_gap" && kv.first != "tabix_track_height" &&
-                        kv.first != "mods" && kv.first != "mods_qual_threshold" &&
-                        kv.first != "soft_clip" && kv.first != "small_indel" &&
-                        kv.first != "snp" && kv.first != "mod" && kv.first != "edge_highlights";
-                    ImGui::BeginDisabled(unavailable);
+                    ImGui::BeginDisabled(settingUnavailable(plot, kv.first));
                     renderIniWidget(kv.first, tab.mt, opts, redraw, plot);
                     ImGui::EndDisabled();
                 }

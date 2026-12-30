@@ -110,7 +110,17 @@ namespace Manager {
         float monitorScale, gap;
         // monitorScale is the screen's content scale times uiScale (--scale). displayScale is the
         // content scale alone: window size x displayScale = framebuffer size where the OS scales.
-        float uiScale{1}, displayScale{1};
+        // uiScale 0 leaves the scale to the 'ui_scale' setting, which by default follows the window size.
+        float uiScale{0}, displayScale{1};
+        // How much more space than usual goes between and around things (bars, gaps between tracks,
+        // icon buttons): 1 on a laptop sized window, more in one that fills a large monitor
+        float roomy{1};
+        float wantedUiScale(float &room) const;  // for the current window size; sets room as well
+        int systemFontSize();        // GW's text size, following the system's own text size setting
+        void syncDisplaySettings();  // applies a changed ui_scale, font_size or system_font_size
+        bool multisample{false};     // the window has multisampling, see init()
+        bool glIsES{false};          // drawing with OpenGL ES, not desktop OpenGL
+        void useMultisample();       // call before drawing ImGui
         int samMaxY;
         int regionSelection, variantFileSelection;
         bool drawToBackWindow;

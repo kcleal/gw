@@ -270,7 +270,9 @@ namespace Themes {
         // Experimental: draw bases called as unmodified, in the fcUnmod colour
         bool mods_unmodified{false};
         int edge_highlights;
-        int font_size;
+        int font_size;               // in use; follows the system's text size while system_font_size is set
+        bool system_font_size{true};
+        float ui_scale{0};           // scale of the interface; 0 = automatic, from the size of the window
         std::string colour_by_tag;  // two-letter SAM tag that picks each read's colour ('colour-by'), "" for off
         bool sync_regions{false};  // panning or zooming one region moves the others the same way ('sync-regions')
         // Variant files given with -v show only records passing all of these ('--vcf-filter', e.g. "BD=FP,FN")
@@ -307,6 +309,10 @@ namespace Themes {
                                 const std::vector<std::pair<std::string, std::string>>& extra_show = {});
 
     };
+
+    constexpr int defaultFontSize = 14;
+    // The 'ui_scale' setting: a number from 0.5 to 4, or 0 for "auto" and anything else
+    EXPORT float uiScaleFrom(const std::string &value);
 
     class EXPORT Fonts {
     public:

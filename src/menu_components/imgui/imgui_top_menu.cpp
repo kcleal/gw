@@ -37,10 +37,14 @@ static float menuButtonFit(float monitorScale) {
     return monitorScale > 0.f ? 2.f / monitorScale : 1.f;
 }
 
+// Icon buttons and marks grow a little beyond the interface's scale in a roomy window
+static float iconRoom(const Manager::GwPlot* plot) { return 1.0f + (plot->roomy - 1.0f) * 0.6f; }
+
 static float iconStrokeThickness(float monitorScale) {
     float fbScale = ImGui::GetIO().DisplayFramebufferScale.x;
     if (fbScale <= 0.f) fbScale = 1.f;
-    return std::max(1.0f, monitorScale / fbScale);
+    // A one pixel line looks thin and broken on a slant, so a little more on low resolution screens
+    return std::max(monitorScale < 1.75f ? 1.25f : 1.0f, monitorScale / fbScale);
 }
 
 static void drawCloseIcon(ImDrawList* dl, ImVec2 min, ImVec2 max, ImU32 col, float thickness) {
@@ -266,9 +270,10 @@ void drawImGuiTopMenu(Manager::GwPlot* plot, float gap, float overlayHeight, boo
     float ms = plot->monitorScale;
     float scrGap = gap / ms;
     float scrOverlay = overlayHeight / ms;
-    float menuY = scrGap * 0.25f;
     gap *= menuButtonFit(ms);
-    overlayHeight *= menuButtonFit(ms);
+    overlayHeight *= menuButtonFit(ms) * iconRoom(plot);
+    // Centred in the bar
+    float menuY = std::max(1.0f, (plot->topMenuSpace / ms - overlayHeight) * 0.5f);
     ImGui::SetNextWindowPos(ImVec2(scrGap * 0.5f, menuY), ImGuiCond_Always);
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration
                             | ImGuiWindowFlags_NoBackground
@@ -717,7 +722,7 @@ void drawImGuiTopMenu(Manager::GwPlot* plot, float gap, float overlayHeight, boo
 
         // Single window spanning the full width for all region text boxes
         ImGui::SetNextWindowPos(ImVec2(0, menuY), ImGuiCond_Always);
-        ImGui::SetNextWindowSize(ImVec2(io.DisplaySize.x, scrOverlay + 4), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(io.DisplaySize.x, std::max(scrOverlay + 4, overlayHeight + 2)), ImGuiCond_Always);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
         ImGuiWindowFlags boxFlags = ImGuiWindowFlags_NoDecoration
                                     | ImGuiWindowFlags_NoBackground
@@ -805,7 +810,7 @@ void drawImGuiTopMenu(Manager::GwPlot* plot, float gap, float overlayHeight, boo
                 }
 
                 // Position each box at the top of the window using window-local coords
-                ImGui::SetCursorPos(ImVec2(textBoxX, 0));
+                ImGui::SetCursorPos(ImVec2(textBoxX, std::max(0.0f, (cbSide - ImGui::GetFrameHeight()) * 0.5f)));
                 ImGui::PushItemWidth(textBoxWidth);
                 char label[32];
                 std::snprintf(label, sizeof(label), "##region%zu", i);

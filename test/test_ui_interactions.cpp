@@ -1239,6 +1239,35 @@ static void testRegionZoomButtons() {
     std::cout<<"Region zoom buttons: ok\n";
 }
 
+// The interface keeps its size in a laptop sized window and grows in a large one, unless a scale is set
+static void testInterfaceScale() {
+    Themes::IniOptions options;options.threads=1;
+    assert(options.expand_tracks && options.system_font_size && options.ui_scale==0);
+    std::vector<std::string> paths,tracks;std::vector<Utils::Region> regions;
+    Manager::GwPlot plot("test/test.fa",paths,options,regions,tracks);
+    plot.terminalOutput=false;
+    float room=0;
+    for(auto size:{std::pair<int,int>{1366,768},{1600,950},{1920,950},{2560,700}}){
+        plot.setImageSize(size.first,size.second);
+        assert(plot.wantedUiScale(room)==1 && room==1);
+    }
+    plot.setImageSize(2560,1300);
+    assert(std::abs(plot.wantedUiScale(room)-1.25f)<1e-3 && room>1.3f);
+    plot.setImageSize(3840,2100);
+    assert(plot.wantedUiScale(room)>1.5f && plot.wantedUiScale(room)<=1.75f);
+    plot.opts.ui_scale=1;
+    assert(plot.wantedUiScale(room)==1 && room>1.3f);
+    plot.uiScale=2;  // --scale comes first
+    assert(plot.wantedUiScale(room)==2);
+    assert(Themes::uiScaleFrom("auto")==0 && Themes::uiScaleFrom("9")==0 && Themes::uiScaleFrom("1.5")==1.5f);
+    // Choosing a size stops following the system's, and 'auto' follows it again
+    plot.inputText="font-size 20";plot.commandProcessed();
+    assert(plot.opts.font_size==20 && !plot.opts.system_font_size);
+    plot.inputText="font-size auto";plot.commandProcessed();
+    assert(plot.opts.font_size==Themes::defaultFontSize && plot.opts.system_font_size);
+    std::cout<<"Interface scale: ok\n";
+}
+
 static void testTranslationFrames() {
     Themes::IniOptions options;options.threads=1;
     std::vector<std::string> paths{"test/test.bam"},tracks;
@@ -1253,6 +1282,7 @@ static void testTranslationFrames() {
     assert(plot.translationFrames==5 && plot.opts.translation_frame==0 && plot.translation_row_locked);
     assert(std::abs(plot.refSpace-one-(height(5)-height(0)))<1e-3);
     auto L=plot.translationLayout();
+    assert(L.laneH[0]==Drawing::refRowHeight(plot.fonts));  // a picked lane matches the reference row
     assert(!L.letterRow && L.laneH[0]>plot.fonts.overlayHeight && L.laneH[1]<plot.fonts.overlayHeight && L.laneH[2]==L.laneH[0]);
     // The line tool's guide crosses the thin lane but not the picked lanes holding letters
     for (const auto& sp:plot.translationGuideSpans())
@@ -2104,6 +2134,7 @@ int main() {
     testPlotPick();
     testCoverageMaxLabel();
     testRegionZoomButtons();
+    testInterfaceScale();
     testTranslationFrames();
     testHiddenMismatchPrefix();
     testLeftClipDrawingPastRightEdge();

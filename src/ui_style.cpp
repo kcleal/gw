@@ -204,7 +204,7 @@ namespace Themes {
             style.DisabledAlpha     = 0.45f;
             style.AntiAliasedLines  = true;
             style.AntiAliasedFill   = true;
-            style.AntiAliasedLinesUseTex = true;
+            style.AntiAliasedLinesUseTex = false;
 
             const ImVec4 clear(0, 0, 0, 0);
             ImVec4* c = style.Colors;

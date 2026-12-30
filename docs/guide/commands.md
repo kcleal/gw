@@ -466,9 +466,11 @@ find D00360:18:H8VC6ADXX:1:1107:5538:24033
 - ## font-size
 
 Set the font size of data labels, the ruler and feature names, e.g. for a projector.
+`auto`, the default, follows the text size set in your desktop's or browser's preferences.
 The current size is shown beside the command as you type it.
 
     font-size 20
+    font-size auto
 <br>
 
 - ## goto

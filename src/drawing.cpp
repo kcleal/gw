@@ -1759,9 +1759,9 @@ namespace Drawing {
         const float textW = fonts.overlayWidth;
         int index = 0;
         const float refBaselineShift = ctx.show_translation ? ctx.translationTrackHeight : 0.0f;
-        const double mmPosOffset = refSpace - fonts.overlayHeight - (gap*0.25) - refBaselineShift;
+        const double mmPosOffset = refSpace - refRowHeight(fonts) - (gap*0.25) - refBaselineShift;
         const float yp = refSpace - (gap*0.25) - refBaselineShift;
-        const float boxHeight = fonts.overlayHeight;
+        const float boxHeight = refRowHeight(fonts);
         const bool complement = !opts.forward_strand;  // the - strand is shown
         for (auto &rgn: regions) {
 
@@ -1879,7 +1879,7 @@ namespace Drawing {
         // Strand triangle next to the reference track: the strand shown, for the reference
         // and the translation track. Clicking it switches strand (GwPlot::mouseButton).
         if (strandArrowShown(regions, ctx)) {
-            const float arrowSize = std::min(boxHeight, gap * 0.7f);
+            const float arrowSize = std::min(fonts.overlayHeight, gap * 0.7f);
             const float arrowX = (gap - arrowSize) * 0.5f;
             const float arrowY = (float)mmPosOffset + (boxHeight - arrowSize) * 0.5f;
             // Background box masks the reference genome underneath the arrow.
@@ -3576,6 +3576,36 @@ namespace Drawing {
         return interval;
     }
 
+    // The outline of a chromosome: rounded ends, and a waist at the centromere (cen0 to cen1, empty
+    // when there is none or it is too close to an end)
+    static SkPath chromosomeShape(const SkRect& r, float cen0, float cen1) {
+        SkPathBuilder p;
+        const float h = r.height(), rad = std::min(h, r.width()) * 0.5f, k = rad * 0.5523f;
+        const float mid = (cen0 + cen1) * 0.5f, half = std::max((cen1 - cen0) * 0.5f, h * 0.55f);
+        const float a = mid - half, b = mid + half;
+        const bool waist = cen1 > cen0 && a > r.left() + rad && b < r.right() - rad;
+        const float pinch = h * 0.34f, bend = half * 0.6f;  // the waist keeps a third of the height
+        p.moveTo(r.left() + rad, r.top());
+        if (waist) {
+            p.lineTo(a, r.top());
+            p.cubicTo(a + bend, r.top(), mid - bend * 0.5f, r.top() + pinch, mid, r.top() + pinch);
+            p.cubicTo(mid + bend * 0.5f, r.top() + pinch, b - bend, r.top(), b, r.top());
+        }
+        p.lineTo(r.right() - rad, r.top());
+        p.cubicTo(r.right() - rad + k, r.top(), r.right(), r.centerY() - k, r.right(), r.centerY());
+        p.cubicTo(r.right(), r.centerY() + k, r.right() - rad + k, r.bottom(), r.right() - rad, r.bottom());
+        if (waist) {
+            p.lineTo(b, r.bottom());
+            p.cubicTo(b - bend, r.bottom(), mid + bend * 0.5f, r.bottom() - pinch, mid, r.bottom() - pinch);
+            p.cubicTo(mid - bend * 0.5f, r.bottom() - pinch, a + bend, r.bottom(), a, r.bottom());
+        }
+        p.lineTo(r.left() + rad, r.bottom());
+        p.cubicTo(r.left() + rad - k, r.bottom(), r.left(), r.centerY() + k, r.left(), r.centerY());
+        p.cubicTo(r.left(), r.centerY() - k, r.left() + rad - k, r.top(), r.left() + rad, r.top());
+        p.close();
+        return p.snapshot();
+    }
+
     // draw scale bar and ideogram
     void drawChromLocation(const Themes::IniOptions &opts,
                            const Themes::Fonts &fonts,
@@ -3587,18 +3617,19 @@ namespace Drawing {
         const float plot_gap = ctx.gap;
         const bool addLocation = ctx.drawLocation;
 
-        SkPaint paint, light_paint, line;
+        SkPaint paint, line;
 //        paint.setARGB(255, 240, 32, 73);
         paint.setARGB(255, 220, 32, 73);
 
         paint.setStrokeWidth(monitorScale * 2);
         paint.setStyle(SkPaint::kStroke_Style);
 
-        light_paint = opts.theme.lcLightJoins;
+        paint.setAntiAlias(true);
 
         line.setColor((opts.theme_str == "dark" || opts.theme_str == "tide" || opts.theme_str == "okabe") ? SK_ColorGRAY : SK_ColorBLACK);
         line.setStrokeWidth(monitorScale);
         line.setStyle(SkPaint::kStroke_Style);
+        line.setAntiAlias(true);
         SkRect rect{};
         SkRect clip{};
         SkPathBuilder path{};
@@ -3612,7 +3643,7 @@ namespace Drawing {
         float ideo_box_top = fb_height - (plot_gap * 2.5);
         float horizontal_line = ideo_box_top + (ideo_box_height / 2);;
 
-        float yh = std::fmax((float) (fb_height * 0.0175), 10 * monitorScale);
+        float yh = scaleBarTickHeight(ctx.fb_height, plot_gap, monitorScale);
 
         float chrom_name_text_bottom = fb_height - plot_gap - plot_gap + (fonts.overlayHeight / 2);
         int regionIdx = -1;
@@ -3654,27 +3685,32 @@ namespace Drawing {
             region.ideogramEnd = xp + drawWidth;
 
             if (addLocation || !ideogram.empty()) {
-                path.reset();
-                path.moveTo(region.ideogramStart, horizontal_line );
-                path.lineTo(region.ideogramEnd, horizontal_line);
-                canvas->drawPath(path.snapshot(), line);
-
                 auto it = ideogram.find(region.chrom);
-                if (it != ideogram.end()) {
-                    const std::vector<Ideo::Band>& bands = it->second;
-                    for (const auto& b : bands) {
-                        float sb = (float) b.start / (float)region.chromLen;
-                        float eb = (float) b.end / (float)region.chromLen;
-                        float wb = (eb - sb) * drawWidth;
-                        rect.setXYWH(xp + (sb * drawWidth),
-                                     ideo_box_top,
-                                     wb,
-                                     ideo_box_height);
-                        canvas->drawRect(rect, b.paint);
-                        if (wb > 2) {
-                            canvas->drawRect(rect, light_paint);
-                        }
+                if (it == ideogram.end() || it->second.empty()) {
+                    path.reset();
+                    path.moveTo(region.ideogramStart, horizontal_line );
+                    path.lineTo(region.ideogramEnd, horizontal_line);
+                    canvas->drawPath(path.snapshot(), line);
+                } else {
+                    auto xOf = [&](int pos) { return xp + (float)((double)pos / (double)region.chromLen) * drawWidth; };
+                    float cen0 = 0, cen1 = 0;
+                    for (const auto& b : it->second) {
+                        if (!b.centromere) continue;
+                        if (cen1 <= cen0) cen0 = xOf(b.start);
+                        cen1 = xOf(b.end);
                     }
+                    rect.setLTRB(xp, ideo_box_top, xp + drawWidth, ideo_box_top + ideo_box_height);
+                    const SkPath shape = chromosomeShape(rect, cen0, cen1);
+                    canvas->save();
+                    canvas->clipPath(shape, SkClipOp::kIntersect, true);
+                    for (const auto& b : it->second) {
+                        rect.setLTRB(xOf(b.start), ideo_box_top, xOf(b.end), ideo_box_top + ideo_box_height);
+                        SkPaint fill = b.paint;
+                        fill.setAntiAlias(false);  // no light seams where bands meet
+                        canvas->drawRect(rect, fill);
+                    }
+                    canvas->restore();
+                    canvas->drawPath(shape, line);
                 }
             }
             if (addLocation) {
@@ -3682,7 +3718,12 @@ namespace Drawing {
                              box_top,
                              w,
                              box_height);
-                canvas->drawRect(rect, paint);
+                const float round = std::min(3 * monitorScale, w * 0.5f);
+                SkPaint inside = paint;
+                inside.setStyle(SkPaint::kFill_Style);
+                inside.setAlpha(40);
+                canvas->drawRoundRect(rect, round, round, inside);
+                canvas->drawRoundRect(rect, round, round, paint);
             }
 
             // draw scale bar at top
