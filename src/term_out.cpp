@@ -46,8 +46,8 @@ namespace Term {
         out << termcolor::green << "sync-regions     on/off?         " << termcolor::reset << "Pan and zoom all regions together\n";
         out << termcolor::green << "count            expression?     " << termcolor::reset << "Count reads. See filter for example expressions'\n";
         out << termcolor::green << "cov              value?          " << termcolor::reset << "Change max coverage value. Use 'cov' to toggle coverage\n";
-        out << termcolor::green << "dock             on/off?         " << termcolor::reset << "Dock Tools, Variants, Circos and info popups on the right,\n                                 or float them\n";
-        out << termcolor::green << "pangenome        on/off/file?    " << termcolor::reset << "Pangenome graph bubbles over the region in view e.g. 'pangenome',\n                                 'pangenome hap HG00438#1'\n";
+        out << termcolor::green << "dock             on/off?         " << termcolor::reset << "Dock Tools, Variants, Circos and info popups on the right and\n                                 Pangenome under the reads, or float them\n";
+        out << termcolor::green << "pangenome        on/off/file?    " << termcolor::reset << "Your haplotypes against the assemblies of a pangenome e.g. 'pangenome',\n                                 'pangenome hap HG00438#1'\n";
         out << termcolor::green << "edges                            " << termcolor::reset << "Toggle edges\n";
         out << termcolor::green << "expand-tracks                    " << termcolor::reset << "Toggle showing expanded tracks\n";
         out << termcolor::green << "filter           expression      " << termcolor::reset << "Examples 'filter mapq > 0', 'filter soft-clips >= 30'\n                                 'filter sa at chr1:1-20000'\n";
@@ -518,25 +518,52 @@ namespace Term {
                    "        centre-line on\n\n";
         } else if (s == "dock") {
             out << "    Dock Tools, the Variants table, the Circos plot and the info popups on the right of\n"
-                   "        the window, or float them. Like the dock_windows setting, for this session only.\n"
+                   "        the window and Pangenome under the reads, or float them. Like the dock_windows setting, for this session only.\n"
                    "    Examples:\n"
                    "        dock\n"
                    "        dock on\n\n";
         } else if (s == "pangenome") {
-            out << "    Open or close the Pangenome window: the bubbles of a pangenome graph over the region\n"
-                   "    in view, drawn off the linear reference. Read from a deconstructed pangenome VCF (vg\n"
-                   "    deconstruct, bgzipped with a .tbi); by default the HPRC minigraph-cactus graph on the\n"
-                   "    open genome (GRCh38 or CHM13) is streamed.\n"
+            out << "    Open or close the Pangenome window: your sample's haplotypes over the region in view, a\n"
+                   "    row each, with their variants and how much of a pangenome has them. The haplotypes are\n"
+                   "    those of the HP tags or, without them, the likeliest by the reads and the pangenome. Works\n"
+                   "    for long and short reads. On each row are the assembly most like it, the share of SNVs\n"
+                   "    and SVs the two have in common, and how many of its variants are not in the pangenome.\n"
+                   "    Click a variant for its reads and the assemblies with it.\n"
+                   "    By default the HPRC minigraph-cactus graph on the open genome (GRCh38 or CHM13) is\n"
+                   "    streamed. Any other VCF with genotypes will do, compressed with bgzip and indexed with\n"
+                   "    'tabix -p vcf': from vg deconstruct, or a phased panel. Only the first has a graph with\n"
+                   "    nested sites; unphased genotypes are only looked up a variant at a time.\n"
                    "    Examples:\n"
                    "        pangenome                    # toggle\n"
                    "        pangenome on|off\n"
                    "        pangenome graph.vcf.gz       # use this file or URL; 'pangenome default' goes back\n"
-                   "        pangenome hap HG00438#1      # draw this haplotype's path; 'pangenome hap none'\n"
-                   "        pangenome support on|off     # count the loaded reads on each bubble's alleles and\n"
-                   "                                     # draw the alleles they support\n"
-                   "        sort pangenome               # group the reads by the path they take through the\n"
-                   "                                     # bubbles where they split\n"
-                   "        pangenome alleles 4          # alternative alleles drawn per bubble\n\n";
+                   "        pangenome dock on|off        # dock the window under the reads, as it starts, and its dialog on\n"
+                   "                                     # the right; or float them\n"
+                   "        pangenome next|prev          # the dialog on the next variant, or the one before\n"
+                   "        pangenome hap HG00438#1      # compare with this assembly; 'pangenome hap none'\n"
+                   "        pangenome colour type        # what your reads have by type, coloured as in the reads;\n"
+                   "                                     # 'differences', as it starts, colours what is not shared\n"
+                   "        pangenome haplotypes 4       # draw up to so many, 2 to 8, for a polyploid without HP tags;\n"
+                   "                                     # needs long reads. As it starts, 2\n"
+                   "        sort pangenome               # group the reads by haplotype where there are no HP tags\n"
+                   "                                     # (with them, 'sort hap')\n"
+                   "        pangenome options on|off     # show or hide the row of options in the window\n"
+                   "    The graph itself, drawn off the linear reference:\n"
+                   "        pangenome graph on|off       # under the haplotypes; 'only', without them\n"
+                   "        pangenome variants on|off    # the haplotypes; without them, the graph is shown\n"
+                   "        pangenome support on|off     # count the loaded reads on the paths at each site and\n"
+                   "                                     # draw the paths they support\n"
+                   "        pangenome paths haplotypes   # where the reads have HP tags, the one path most reads of\n"
+                   "                                     # each haplotype are on; 'all', every path a read is on\n"
+                   "        pangenome alleles 4          # paths off the reference drawn at each site\n"
+                   "        pangenome ends one|both      # a curve at the path's start only, or at its end too\n"
+                   "        pangenome min-support 2      # reads a path or base needs before it counts as supported;\n"
+                   "                                     # 'auto', as it starts, is 1 in 20 of those across it\n"
+                   "        pangenome align              # open the paths dialog on the largest path in view that\n"
+                   "                                     # reads are on. Click any path for the same\n"
+                   "    Options changed in the window are kept for the next run; those set by a command are not.\n"
+                   "    With the pangenome read, clicking an insertion in a read, or a variant of a VCF track,\n"
+                   "    tells how many of the assemblies have it.\n\n";
         } else if (s == "circos") {
             out << "    Open or close the Circos plot of the current variant file.\n"
                    "        It docks under the Variants table and follows the table's filters.\n"

@@ -89,7 +89,7 @@ CXXFLAGS += -MMD -MP
 CFLAGS += -MMD -MP
 LIBGW_INCLUDE=
 IMGUI = ./lib/dear_imgui
-CPPFLAGS += -I./lib/skia -I./lib/libBigWig -I$(IMGUI) -I$(IMGUI)/backends -I./include -I. $(LIBGW_INCLUDE) -I./src
+CPPFLAGS += -I./lib/skia -I./lib/libBigWig -I./lib/edlib -I$(IMGUI) -I$(IMGUI)/backends -I./include -I. $(LIBGW_INCLUDE) -I./src
 LDFLAGS += $(if $(SKIA_PATH),-L$(SKIA_PATH))
 SKIA_LIBS := -lskia -lm -ljpeg -lpng -lpthread
 ifeq ($(TARGET_OS),"Linux")  # set platform flags and libs
@@ -128,7 +128,7 @@ endif
 debug: CXXFLAGS += -O0 -DDEBUG
 debug: CFLAGS += -O0 -DDEBUG
 # Compile --------------------------------------------------
-OBJECTS = $(patsubst %.cpp, %.o, $(wildcard ./src/*.cpp ./src/online/*.cpp) ./src/menu_components/online_genome_utils.cpp) $(patsubst %.c, %.o, $(wildcard ./lib/libBigWig/*.c))
+OBJECTS = $(patsubst %.cpp, %.o, $(wildcard ./src/*.cpp ./src/online/*.cpp) ./src/menu_components/online_genome_utils.cpp ./lib/edlib/edlib.cpp) $(patsubst %.c, %.o, $(wildcard ./lib/libBigWig/*.c))
 OBJECTS += $(patsubst %.c, %.o, $(if $(EMSCRIPTEN),$(filter-out ./include/glad.c, $(wildcard ./include/*.c)),$(wildcard ./include/*.c)))
 OBJECTS += $(patsubst %.cpp, %.o, $(wildcard $(IMGUI)/*.cpp) $(IMGUI)/backends/imgui_impl_glfw.cpp $(IMGUI)/backends/imgui_impl_opengl3.cpp)
 ifdef REMOTE_UI
@@ -158,9 +158,9 @@ $(TARGET): $(OBJECTS)
 
 clean:
 	-rm -f $(SERVER_OBJECTS) $(SERVER_OBJECTS:.o=.d)
-	-rm -f *.o ./src/*.o ./src/*.o.tmp ./src/online/*.o ./src/menu_components/*.o ./lib/libBigWig/*.o ./include/*.o
+	-rm -f *.o ./src/*.o ./src/*.o.tmp ./src/online/*.o ./src/menu_components/*.o ./lib/libBigWig/*.o ./lib/edlib/*.o ./include/*.o
 	-rm -f ./lib/dear_imgui/*.o ./lib/dear_imgui/backends/*.o
-	-rm -f *.d ./src/*.d ./src/online/*.d ./src/menu_components/*.d ./lib/libBigWig/*.d ./include/*.d
+	-rm -f *.d ./src/*.d ./src/online/*.d ./src/menu_components/*.d ./lib/libBigWig/*.d ./lib/edlib/*.d ./include/*.d
 	-rm -f ./lib/dear_imgui/*.d ./lib/dear_imgui/backends/*.d
 	-rm -f $(TARGET) *.wasm
 	-rm -rf libgw

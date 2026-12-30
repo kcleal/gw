@@ -139,6 +139,11 @@ namespace Utils {
     inline SortType sortGroup(SortType s) { return static_cast<SortType>(s & ~POS); }
     inline SortType sortWithPos(SortType s) { return static_cast<SortType>(s | POS); }
 
+    // Groups of the PANGENOME sort that are the sample's haplotypes, up to eight from PATH_HAP_A,
+    // as the Pangenome window works them out, and not paths (which are numbered from 1). Groups go
+    // up to 63
+    constexpr int PATH_HAP_A = 55, PATH_HAP_NONE = 63;
+
     struct SortGroupInfo {
         SortType type;
         const char* command;  // word used by the sort command

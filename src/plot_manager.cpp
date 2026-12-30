@@ -62,6 +62,7 @@
 #include "plot_commands.h"
 #endif
 #include "menu.h"
+#include "menu_components/imgui/imgui_pangenome.h"
 #include "segments.h"
 #include "termcolor.h"
 #include "term_out.h"
@@ -217,6 +218,7 @@ namespace Manager {
         this->regions = regions;
         this->opts = opt;
         setAllDocked(opts.dock_windows);
+        pangenomeDocked = true;  // starts so whatever the setting, which is for the right-hand dock
         frameId = 0;
         redraw = true;
         processed = false;
@@ -2719,6 +2721,7 @@ namespace Manager {
         }
         // The selected read stays marked when the reads are loaded again (a refresh clears it)
         if (!target_qname.empty()) highlightQname();
+        Menu::PangenomeView::remarkReads(this);  // and so do the reads of the path chosen in the Pangenome window
     }
 
     bool GwPlot::bamHidden(int bamIdx) const {
@@ -2965,7 +2968,8 @@ namespace Manager {
             ImGui::GetCurrentContext() != nullptr) {
             variantChipSpace = (ImGui::GetFontSize() + 16.0f) * std::max(1.0f, monitorScale);
         }
-        sliderSpace = gap * 4 + commandBarSpace + variantChipSpace;
+        pangenomeSpace = wantPangenomeSpace();
+        sliderSpace = gap * 4 + commandBarSpace + variantChipSpace + pangenomeSpace;
 
         // Calculate available space
         float availableHeight = fb_height - refSpace - sliderSpace;
@@ -3560,10 +3564,13 @@ namespace Manager {
 
     void GwPlot::drawCursorPosOnRefSlider(SkCanvas *canvas) {
         // determine if cursor is in the slider region
-        if (regions.empty() || xPos_fb <= 0 || yPos_fb <= 0 || yPos_fb < fb_height - sliderSpace + variantChipSpace + (gap*0.5) || regionSelection < 0) {
+        if (regions.empty() || xPos_fb <= 0 || yPos_fb <= 0 || yPos_fb < sliderTop() + (gap*0.5) || regionSelection < 0) {
             return;
         }
-        const float sliderBottom = fb_height - commandBarSpace;
+        const float sliderBottom = fb_height - commandBarSpace - sliderLift();
+        // The label stands over the ideogram on a line, shorter where there is less room for it
+        const float above = gap * 1.5f + (sliderLift() > 0 ? sliderLabelRoom() - sliderLift() : fonts.overlayHeight * 2);
+        const float stem = std::clamp(above - fonts.overlayHeight, 2 * monitorScale, std::max(2 * monitorScale, fonts.overlayHeight));
         regionSelection = regionAt((float)xPos_fb);
         Utils::Region &rgn = regions[regionSelection];
         if (rgn.ideogramStart <= 0 || xPos_fb < rgn.ideogramStart || xPos_fb > rgn.ideogramEnd) {
@@ -3579,7 +3586,7 @@ namespace Manager {
         sk_sp<SkTextBlob> blob = SkTextBlob::MakeFromString(s.c_str(), fonts.overlay);
         SkPathBuilder path;
         path.moveTo(xPos_fb, sliderBottom - (gap * 2.5));
-        path.lineTo(xPos_fb, sliderBottom - (gap * 2.5) - fonts.overlayHeight);
+        path.lineTo(xPos_fb, sliderBottom - (gap * 2.5) - stem);
         canvas->drawPath(path.snapshot(), opts.theme.lcBright);
         float xbox = xPos_fb;
         if (xbox + text_width > rgn.ideogramEnd) {
@@ -3587,7 +3594,7 @@ namespace Manager {
         } else {
             xbox += monitorScale + monitorScale;
         }
-        float font_y_pos = sliderBottom - (gap * 2.5) - fonts.overlayHeight;
+        float font_y_pos = sliderBottom - (gap * 2.5) - stem;
         SkRect rect;
         rect.setXYWH(xbox - (monitorScale*3), font_y_pos - fonts.overlayHeight, text_width + (monitorScale *6), fonts.overlayHeight);
         canvas->drawRoundRect(rect, 5*monitorScale, 5*monitorScale, opts.theme.bgPaint);
@@ -3664,6 +3671,7 @@ namespace Manager {
         ctx.refSpace = refSpace;
         ctx.sliderSpace = sliderSpace;
         ctx.commandBarSpace = commandBarSpace;
+        ctx.sliderLift = sliderLift();
         ctx.gap = gap;
         ctx.bamGap = bamGap;
         ctx.monitorScale = monitorScale;
@@ -3970,7 +3978,8 @@ namespace Manager {
         Menu::drawImGuiPangenome(this, redraw);
         Menu::drawImGuiVariantNav(this, redraw);
         const float wantBarSpace = (showUIOverlay && commandBarVisible) ? topMenuSpace : 0;
-        if (drawingWidth() != lastDrawingWidth || wantBarSpace != commandBarSpace) {
+        if (drawingWidth() != lastDrawingWidth || wantBarSpace != commandBarSpace ||
+            wantPangenomeSpace() != pangenomeSpace) {
             lastDrawingWidth = drawingWidth();
             imageCache.clear();
             imageCacheQueue.clear();

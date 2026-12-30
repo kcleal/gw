@@ -980,6 +980,9 @@ namespace Drawing {
             }
         } else {
             drawRectangle(canvas, pH, yScaledOffset, s  + xOffset, width, faceColor,rect);
+            if (highlight) {  // a marked read keeps its outline when reads are plain rectangles
+                canvas->drawRect(rect, *highlight);
+            }
         }
     }
 
@@ -1193,6 +1196,15 @@ namespace Drawing {
         highlightPaint.setStyle(SkPaint::kStroke_Style);
         highlightPaint.setAntiAlias(true);
         highlightPaint.setStrokeWidth(std::fmax(2.0f, theme.ecSelected.getStrokeWidth()) * std::fmax(1.0f, monitorScale));
+        // Reads on the path chosen in the Pangenome window: the selection colour let down part of
+        // the way to the colour of a read, and thinner
+        SkPaint pathPaint = highlightPaint;
+        {
+            const SkColor h = theme.ecSelected.getColor(), g = theme.fcNormal.getColor();
+            pathPaint.setColor(SkColorSetARGB(255, (SkColorGetR(h) * 3 + SkColorGetR(g) * 2) / 5, (SkColorGetG(h) * 3 + SkColorGetG(g) * 2) / 5,
+                                              (SkColorGetB(h) * 3 + SkColorGetB(g) * 2) / 5));
+            pathPaint.setStrokeWidth(1.25f * std::fmax(1.0f, monitorScale));
+        }
 
         const int regionBegin = cl.region->start;
         const int regionEnd = cl.region->end;
@@ -1274,7 +1286,8 @@ namespace Drawing {
             } else {
                 edged = false;
             }
-            const SkPaint *highlight = (a.edge_type & Segs::EDGE_HIGHLIGHT) ? &highlightPaint : nullptr;
+            const SkPaint *highlight = (a.edge_type & Segs::EDGE_HIGHLIGHT) ? &highlightPaint
+                                    : (a.edge_type & Segs::EDGE_PATH) ? &pathPaint : nullptr;
             double width, s, e; //, textW;
             int lastEnd = 1215752191;
             int starti = 0;
@@ -1313,7 +1326,7 @@ namespace Drawing {
                 const float gapW = std::fmax(1.0f, monitorScale);
                 // Cuts stay inside the read's border, so the outline still runs unbroken across them
                 const float gapInset = std::fmin(pH * 0.25f,
-                        std::fmax(monitorScale, highlight ? highlightPaint.getStrokeWidth()
+                        std::fmax(monitorScale, highlight ? highlight->getStrokeWidth()
                                                           : edged ? edgeColor->getStrokeWidth() : 0.0f));
                 for (; idx < nBlocks; ++idx) {
                     starti = (int) a.blocks[idx].start;
@@ -3523,7 +3536,7 @@ namespace Drawing {
                            std::vector<Utils::Region> &regions,
                            const std::unordered_map<std::string, std::vector<Ideo::Band>> &ideogram,
                            SkCanvas *const canvas, const drawContext& ctx) {
-        const float fb_height = ctx.fb_height - ctx.commandBarSpace;
+        const float fb_height = ctx.fb_height - ctx.commandBarSpace - ctx.sliderLift;
         const float monitorScale = ctx.monitorScale;
         const float plot_gap = ctx.gap;
         const bool addLocation = ctx.drawLocation;

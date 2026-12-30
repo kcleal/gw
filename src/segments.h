@@ -102,6 +102,7 @@ namespace Segs {
     // Align::edge_type holds the read's edge (1 normal, 2 split, 3 mate unmapped) in its low bits,
     // and this bit when the read is highlighted: the highlight is drawn as well as the edge, outside it
     constexpr int EDGE_HIGHLIGHT = 8;
+    constexpr int EDGE_PATH = 16;  // marked from the Pangenome window: a quieter outline
     constexpr int EDGE_KIND_MASK = 7;
 
     struct EXPORT Align {

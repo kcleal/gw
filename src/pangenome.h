@@ -5,6 +5,10 @@
 // allele each assembled haplotype takes (phased GT). The file is bgzipped and tabix indexed, so a
 // region is read with one range query, from disk or streamed over https.
 //
+// Any other VCF with genotypes, indexed the same way, can stand in for one: a phased panel of a
+// population, or variants called from the assemblies of another species. Its records are taken
+// one by one, may overlap, and give a structural variant by its size alone (<DEL>, <INS>, <DUP>).
+//
 // No UI here: the Pangenome window (menu_components/imgui/imgui_pangenome.cpp) draws these.
 #pragma once
 
@@ -13,6 +17,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace Pangenome {
@@ -21,7 +26,16 @@ namespace Pangenome {
         int len{0};     // bases, after the anchor base shared by all alleles is removed
         int count{0};   // haplotypes taking this allele
         char base{0};   // the base, for an allele one base long
+        // Its bases, upper case, kept for comparing and aligning with reads: for every bubble
+        // but the single-base ones, where this allele is no longer than seqMax; else empty
+        std::string seq;
+        // Stretches of the allele's walk (INFO/AT) that go backwards through nodes the reference
+        // walks forwards, as fractions of the walk from 0 to 1: nodes are taken as equally long,
+        // as the file gives their names and not their lengths
+        std::vector<std::pair<float, float>> reversed;
     };
+
+    constexpr int seqMin = 21, seqMax = 200000;
 
     struct Bubble {
         int pos{0};          // 0-based start of the reference allele
@@ -42,6 +56,8 @@ namespace Pangenome {
         std::string chrom;
         int start{0}, end{0};
         std::vector<Bubble> bubbles;
+        bool graph{true};    // of a graph: bubbles are nested, and do not overlap otherwise
+        bool phased{true};   // false: which of a sample's alleles go together is not known
         std::string error;
     };
 
@@ -55,8 +71,14 @@ namespace Pangenome {
         std::vector<std::string> haplotypes;   // "HG00438#1" ...; index matches Bubble::gt
         std::vector<uint8_t> hasData;          // per haplotype: an allele seen in some window read
         bool hasLevels{false};                 // the header declares INFO/LV
+        bool graph{false};                     // from vg deconstruct; else a VCF of another kind
+        int samples{0};
+        int ploidy{2};                         // haplotypes of each sample
+        // Length the file's header gives for chrom (either spelling), 0 where it gives none
+        long long contigLength(const std::string& chrom) const;
 
-        bool open(const std::string& path);
+        // cacheDir: where the index of a remote file is kept between runs; empty: not kept
+        bool open(const std::string& path, const std::string& cacheDir = "");
         // Reads [start, end) of chrom ("chr1" and "1" both find either spelling). cancel is polled
         // between records
         std::shared_ptr<Window> read(const std::string& chrom, int start, int end, const std::atomic<bool>* cancel = nullptr);
@@ -65,12 +87,13 @@ namespace Pangenome {
         struct Handles;
         Handles* h{nullptr};
         std::mutex mutex;
-        int ploidy{2};
     };
 
     // The published graph whose backbone is the given reference: by genome tag ("hg38", "hs1" ...)
     // or else by the length of chromosome 1. Empty when there is none
     struct Published { std::string name, url; };
     Published publishedFor(const std::string& genomeTag, long long chr1Length);
+    // Every published graph, to choose one by hand
+    const std::vector<Published>& publishedAll();
 
 }  // namespace Pangenome

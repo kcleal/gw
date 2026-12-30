@@ -257,9 +257,6 @@ void drawImGuiTopMenu(Manager::GwPlot* plot, float gap, float overlayHeight, boo
         if (!plot->variantTracks.empty() && ImGui::MenuItem("Variants", nullptr, plot->labelTableDialogOpen)) {
             plot->labelTableDialogOpen = !plot->labelTableDialogOpen;
         }
-        if (ImGui::MenuItem("Pangenome", nullptr, plot->pangenomeOpen)) {
-            plot->pangenomeOpen = !plot->pangenomeOpen;
-        }
         if (plot->variantTracks.size() > 1 && ImGui::BeginMenu("Variant files")) {
             for (int i = 0; i < (int)plot->variantTracks.size(); ++i) {
                 const std::string& name = plot->variantTracks[i].fileName.empty()
@@ -372,6 +369,7 @@ void drawImGuiTopMenu(Manager::GwPlot* plot, float gap, float overlayHeight, boo
             plot->setScaling();
             redraw = true; plot->processed = false;
         }
+        if (ImGui::Checkbox("Pangenome", &plot->pangenomeOpen)) redraw = true;
 
         // Read sorting and quick filters, backed by the sort / filter / remove-filter commands
         bool haveReads = !plot->bam_paths.empty() || (plot->remoteCommand && !plot->remoteScrollbars.empty());

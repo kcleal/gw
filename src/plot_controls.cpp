@@ -2251,7 +2251,7 @@ namespace Manager {
         if (undo && action == GLFW_PRESS) {
             // Dragging the view is not recorded, but jumping along the chromosome or selecting on the
             // scale bar is, when the button is released
-            const bool onSlider = mode == SINGLE && yW >= (fb_height - sliderSpace + variantChipSpace + (gap*0.5));
+            const bool onSlider = mode == SINGLE && yW >= (sliderTop() + (gap*0.5));
             const float ticks = std::fmax(fb_height * 0.0175f, 10.0f * monitorScale);
             const bool onScaleBar = mode == SINGLE && opts.scale_bar && yW >= topMenuSpace &&
                                     yW <= topMenuSpace + fonts.overlayHeight + gap + ticks * 0.70f;
@@ -2562,7 +2562,7 @@ namespace Manager {
             if (action == GLFW_PRESS && beginScaleBarSelection(xW, yW)) return;
         }
 
-        if (yW >= (fb_height - sliderSpace + variantChipSpace + (gap*0.5))) {
+        if (yW >= (sliderTop() + (gap*0.5))) {
             if (action == GLFW_PRESS) {
                 updateSlider(xW);
             }
@@ -3345,7 +3345,20 @@ namespace Manager {
                 const float bpPerPx = cl.xScaling > 0 ? 1.0f / cl.xScaling : 1.0f;
                 const int tol = std::max(2, (int)std::ceil(6.0f * monitorScale * bpPerPx));
                 int insPos, qs, len;
-                if (insertionNear(bnd->delegate, pos, tol, insPos, qs, len)) {
+                bool isNear = insertionNear(bnd->delegate, pos, tol, insPos, qs, len);
+                // A click on the label with the length of one is on that one, whatever is under the
+                // label: it is drawn to the right of it
+                if (fonts.overlayHeight < cl.yScaling) {
+                    for (const auto &ins : bnd->any_ins) {
+                        const int at = (int)ins.pos, n = (int)ins.length;
+                        if (n < opts.indel_length || pos < at) continue;
+                        const int digits = std::min((int)std::to_string(n).size(), 10);
+                        if ((float)(pos - at) > fonts.textWidths[digits - 1] * bpPerPx) continue;
+                        int p, q, l;
+                        if (insertionNear(bnd->delegate, at, 0, p, q, l)) { insPos = p; qs = q; len = l; isNear = true; }
+                    }
+                }
+                if (isNear) {
                     buildInsertionPile(rp, cl, bnd->delegate, insPos, headers[cl.bamIdx]);
                 }
             }
@@ -3828,7 +3841,7 @@ namespace Manager {
                     return;
                 }
 
-                if (yPos_fb >= (fb_height - sliderSpace + variantChipSpace + (gap*0.5)) && yPosOri_fb >= (fb_height - sliderSpace + variantChipSpace + (gap*0.5))) {
+                if (yPos_fb >= (sliderTop() + (gap*0.5)) && yPosOri_fb >= (sliderTop() + (gap*0.5))) {
                     updateSlider((float) xPos_fb);
                     yDrag = DRAG_UNSET;
                     xDrag = DRAG_UNSET;
