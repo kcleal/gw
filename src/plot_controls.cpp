@@ -1108,6 +1108,14 @@ namespace Manager {
         }
     }
 
+    // Commands say what went wrong in a line that starts with "Error:"
+    static bool reportsError(const std::string &text) {
+        for (size_t at = text.find("Error:"); at != std::string::npos; at = text.find("Error:", at + 1)) {
+            if (at == 0 || text[at - 1] == '\n' || text[at - 1] == '\r') return true;
+        }
+        return false;
+    }
+
     bool GwPlot::commandProcessed() {
         if (remoteCommand) {
             if (inputText.empty()) return false;
@@ -1150,6 +1158,7 @@ namespace Manager {
             std::ostringstream capture;
             Commands::run_command_map(this, inputText, capture);
             std::string captured = capture.str();
+            if (reportsError(captured)) ++commandErrors;
             if (!captured.empty() && captured.front() != '\n' && captured.front() != '\r') {
                 captured.insert(captured.begin(), '\n');
             }
@@ -1159,7 +1168,10 @@ namespace Manager {
             appendCommandOutput(captured);
         } else {
             std::ostream& out = (terminalOutput) ? std::cout : outStr;
-            Commands::run_command_map(this, inputText, out);
+            std::ostringstream capture;
+            Commands::run_command_map(this, inputText, capture);
+            if (reportsError(capture.str())) ++commandErrors;
+            out << capture.str() << std::flush;
         }
         return true;
     }
@@ -1947,6 +1959,10 @@ namespace Manager {
         if (undo) undo->absorb();
         for (int i=0; i < count; ++ i) {
             std::string pth = paths[i];
+            if (Utils::isReferencePath(pth)) {
+                loadGenome(pth, terminalOutput ? std::cerr : outStr);
+                continue;
+            }
             addTrack(pth, true, opts.vcf_as_tracks, opts.bed_as_tracks);
         }
         redraw = true;

@@ -283,6 +283,9 @@ namespace Utils {
     void labelToFile(std::ofstream &f, Utils::Label &l, std::string &dateStr, std::string &variantFileName);
 
     extern const char* const LABEL_FILE_HEADER;
+    // The position in a row of a label file, 0-based as GW holds it. Files are written with the position
+    // the VCF has, and say so in their last column; those without it are from before that, and 0-based
+    int labelFilePos(const std::vector<std::string> &cols, long pos);
 
     void saveLabels(Utils::Label &l, std::ostream &fileOut, std::string &dateStr, std::string &variantFileName);
 
@@ -308,6 +311,8 @@ namespace Utils {
     // True for a URL such as http://, https://, ftp://, sftp://, scp://, s3:// or gs:// (any
     // "scheme://" except file://). Paths like these are read remotely, not from disk
     bool isRemote(const std::string& path);
+    // A FASTA or .2bit file, by its name
+    bool isReferencePath(const std::string& path);
 
     // s3:// and gs:// paths as the https address of the same object (public bucket style), for
     // readers that only speak http; other paths are returned unchanged

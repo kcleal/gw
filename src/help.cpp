@@ -313,6 +313,7 @@ These are insertions, and the cuts that mark deletions too small to show as a ga
     {"labels", "", "on/off?", "Show or hide the names of files and tracks", C::Display, RunsNow, ""},
     {"line", "", "on/off?", "Show or hide a vertical line at the pointer", C::Display, RunsNow | BasicMenu, ""},
     {"link", "", "none/sv/all", "Put the alignments of a read or pair on one row, joined by a line", C::Display, BasicMenu, R"(
+Works for read pairs, and for the parts of a split read, including long reads and contigs.
 > link sv      # only pairs and split reads that suggest a structural variant
 > link all
 > link none

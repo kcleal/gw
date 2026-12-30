@@ -1696,6 +1696,10 @@ namespace Manager {
                         : &variantTracks[std::clamp(variantFileSelection, 0, (int)variantTracks.size() - 1)];
     }
 
+    bool GwPlot::labelsWouldBeLost() {
+        return Utils::labelEdits != labelEditsSaved && !saveLabels();
+    }
+
     bool GwPlot::saveLabels() {
         if (outLabelFile.empty()) {
             return false;
@@ -1757,7 +1761,10 @@ namespace Manager {
         const std::string content = f.str(), path = Parse::tilde_to_home(outLabelFile);
         std::error_code ec;
         const bool exists = std::filesystem::exists(path, ec);
-        if (exists && labelsSaved == path + "\n" + content) return true;
+        if (exists && labelsSaved == path + "\n" + content) {
+            labelEditsSaved = Utils::labelEdits;
+            return true;
+        }
         // A label file from an earlier session that was not loaded is about to be replaced: keep a copy
         if (exists && labelsSaved.rfind(path + "\n", 0) != 0
             && std::none_of(labelFilesRead.begin(), labelFilesRead.end(), [&](const std::string &p) { return Utils::samePath(p, path); })) {
@@ -1781,6 +1788,7 @@ namespace Manager {
             return false;
         }
         labelsSaved = path + "\n" + content;
+        labelEditsSaved = Utils::labelEdits;
         return true;
     }
 
@@ -2364,7 +2372,11 @@ namespace Manager {
 
         while (true) {
             if (glfwWindowShouldClose(wind) || triggerClose) {
-                break;
+                if (quitConfirmed || !labelsWouldBeLost()) break;
+                glfwSetWindowShouldClose(wind, GLFW_FALSE);
+                triggerClose = false;
+                quitPending = true;
+                requestUiWake(ImGui::GetTime());
             }
 
             // Deferred settings-close: applied at the top of the frame so the GW render
@@ -4414,6 +4426,7 @@ namespace Manager {
         }
         redraw_before = redraw;
         Menu::drawImGuiCloseDialog(this, &closeDialogOpen, redraw);
+        Menu::drawImGuiQuitDialog(this, redraw);
         if (redraw && !redraw_before) {
             processed = false;
         }
@@ -5266,15 +5279,15 @@ namespace Manager {
 #endif
     }
 
-    void imageToPng(sk_sp<SkImage> &img, std::filesystem::path &path) {
-        if (!img) { return; }
+    bool imageToPng(sk_sp<SkImage> &img, std::filesystem::path &path) {
+        if (!img) { std::cerr << "Error: there is no image to write\n"; return false; }
 #if !defined(OLD_SKIA) || OLD_SKIA == 0
         SkPngEncoder::Options options;
         sk_sp<SkData> png(SkPngEncoder::Encode(nullptr, img.get(), options));
 #else
         sk_sp<SkData> png(img->encodeToData());
 #endif
-        if (!png) { return; }
+        if (!png) { std::cerr << "Error: Png creation failed\n"; return false; }
 #if defined(_WIN32)
         const wchar_t* outp = path.c_str();
         std::wstring pw(outp);
@@ -5283,18 +5296,22 @@ namespace Manager {
 #else
         SkFILEWStream out(path.c_str());
 #endif
-        (void)out.write(png->data(), png->size());
+        if (!out.isValid() || !out.write(png->data(), png->size())) {
+            std::cerr << "Error: could not write " << path.string() << "\n";
+            return false;
+        }
+        return true;
     }
 
-    void imagePngToStdOut(sk_sp<SkImage> &img) {
-        if (!img) { return; }
+    bool imagePngToStdOut(sk_sp<SkImage> &img) {
+        if (!img) { std::cerr << "Error: there is no image to write\n"; return false; }
 #if !defined(OLD_SKIA) || OLD_SKIA == 0
         SkPngEncoder::Options options;
         sk_sp<SkData> png(SkPngEncoder::Encode(nullptr, img.get(), options));
 #else
         sk_sp<SkData> png(img->encodeToData());
 #endif
-        if (!png) { return; }
+        if (!png) { std::cerr << "Error: Png creation failed\n"; return false; }
         FILE* fout = stdout;
 #if defined(_WIN32) || defined(_WIN64)
         HANDLE h = (HANDLE) _get_osfhandle(_fileno(fout));
@@ -5306,25 +5323,33 @@ namespace Manager {
             std::exit(-1);
         }
 #endif
-        fwrite(png->data(), 1, png->size(), fout);
+        if (fwrite(png->data(), 1, png->size(), fout) != png->size() || fflush(fout) != 0) {
+            std::cerr << "Error: could not write the image to standard output\n";
+            return false;
+        }
+        return true;
     }
 
-    void imagePngToFile(sk_sp<SkImage> &img, const std::string &path) {
-        if (!img) { return; }
+    bool imagePngToFile(sk_sp<SkImage> &img, const std::string &path) {
+        if (!img) { std::cerr << "Error: there is no image to write\n"; return false; }
 #if !defined(OLD_SKIA) || OLD_SKIA == 0
         SkPngEncoder::Options options;
         sk_sp<SkData> png(SkPngEncoder::Encode(nullptr, img.get(), options));
 #else
         sk_sp<SkData> png(img->encodeToData());
 #endif
-        if (!png) { std::cerr << "Error: Png creation failed\n"; return; }
+        if (!png) { std::cerr << "Error: Png creation failed\n"; return false; }
         FILE* fout = fopen(path.c_str(), "wb");
         if (fout == nullptr) {
             std::cerr << "Error: could not open " << path << " for writing\n";
-            return;
+            return false;
         }
-        fwrite(png->data(), 1, png->size(), fout);
-        fclose(fout);
+        const bool written = fwrite(png->data(), 1, png->size(), fout) == png->size();
+        if (fclose(fout) != 0 || !written) {
+            std::cerr << "Error: could not write " << path << "\n";
+            return false;
+        }
+        return true;
     }
 
 

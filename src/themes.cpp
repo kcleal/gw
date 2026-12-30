@@ -1572,28 +1572,33 @@ namespace Themes {
             output_session = myIni["general"]["session_file"];
         }
         mINI::INIFile file(output_session);
+        // Files are saved by their full path, so the session opens from any folder; web addresses as they are
+        auto fullPath = [](const std::string &path) {
+            std::error_code ec;
+            if (path.empty() || Utils::isRemote(path) || !std::filesystem::exists(path, ec)) return path;
+            const auto full = std::filesystem::absolute(path, ec);
+            return ec ? path : full.string();
+        };
 
         seshIni.clear();
         seshIni["data"]["genome_tag"] = genome_tag;
-        seshIni["data"]["genome_path"] = genome_path;
+        seshIni["data"]["genome_path"] = fullPath(genome_path);
         if (!ideogram_path.empty()) {
-            seshIni["data"]["ideogram_path"] = ideogram_path;
+            seshIni["data"]["ideogram_path"] = fullPath(ideogram_path);
         }
         int count = 0;
         for (const auto& item : bam_paths) {
-            seshIni["data"]["bam" + std::to_string(count)] = item;
+            seshIni["data"]["bam" + std::to_string(count)] = fullPath(item);
             count += 1;
         }
         count = 0;
         for (const auto& item : track_paths) {
-            seshIni["data"]["track" + std::to_string(count)] = item;
+            seshIni["data"]["track" + std::to_string(count)] = fullPath(item);
             count += 1;
         }
         count = 0;
         for (auto& item: variant_paths_info) {
-            std::filesystem::path fspath(item.first);
-            std::string path = std::filesystem::absolute(fspath).string();
-            seshIni["data"]["var" + std::to_string(count)] = path;
+            seshIni["data"]["var" + std::to_string(count)] = fullPath(item.first);
             count += 1;
         }
         count = 0;

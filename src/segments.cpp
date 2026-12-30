@@ -514,6 +514,25 @@ namespace Segs {
         return 0;
     }
 
+    // The letter of a base modification. An MM tag can give a ChEBI number instead, which htslib
+    // returns negated; the ones the SAM specification has a letter for are drawn and listed as that
+    char modificationCode(int type) {
+        if (type >= 0) return (char)type;
+        switch (-type) {
+            case 27551: return 'm';  // 5mC
+            case 76792: return 'h';  // 5hmC
+            case 76794: return 'f';  // 5fC
+            case 76793: return 'c';  // 5caC
+            case 16964: return 'g';  // 5hmU
+            case 80961: return 'e';  // 5fU
+            case 17477: return 'b';  // 5caU
+            case 28871: return 'a';  // 6mA
+            case 44605: return 'o';  // 8oxoG
+            case 18107: return 'n';  // Xao
+            default: return '?';
+        }
+    }
+
     int bam_mods_at_next_pos(const bam1_t *b, hts_base_mod_state *state,
                              hts_base_mod *mods, int n_mods) {
 
@@ -803,7 +822,7 @@ namespace Segs {
                     size_t j=0;
                     for (size_t m=0; m < std::min((size_t)4, (size_t)nm); ++m) {
                         if (mods[m].qual >= parse_mods_threshold) {
-                            mi.mods[j] = (char)mods[m].modified_base;
+                            mi.mods[j] = modificationCode(mods[m].modified_base);
                             mi.quals[j] = (uint8_t)mods[m].qual;
                             mi.strands[j] = (bool)mods[m].strand;
                             j += 1;
@@ -818,7 +837,7 @@ namespace Segs {
                             unmod -= mods[m].qual;
                         }
                         if (unmod >= parse_mods_threshold) {
-                            mi.unmod = (char)mods[0].modified_base;
+                            mi.unmod = modificationCode(mods[0].modified_base);
                             mi.unmod_qual = (uint8_t)unmod;
                         }
                     }
@@ -1476,15 +1495,17 @@ namespace Segs {
     }
 
     // Groups the reads to draw linked by name: every paired read (linkType 2), or only pairs that are
-    // discordant or split (1). The reads of a group share the coverage span from its first to its last
+    // discordant or split (1). Unpaired reads, such as long reads and contigs, have only the parts of
+    // their split alignments to link. The reads of a group share the coverage span from its first to its last
     void buildLinkMap(std::vector<Align> &rQ, map_t &lm, int linkType) {
         lm.clear();
         if (linkType > 1) lm.reserve(rQ.size());
         for (auto &a : rQ) {
-            if (!(a.delegate->core.flag & 1)) continue;
+            const bool paired = a.delegate->core.flag & 1;
+            if (!paired && !a.has_SA) continue;
             const char *qname = bam_get_qname(a.delegate);
             if (qname == nullptr) continue;
-            if (linkType == 1 && !(a.has_SA || (~a.delegate->core.flag & 2))) continue;
+            if (paired && linkType == 1 && !(a.has_SA || (~a.delegate->core.flag & 2))) continue;
             lm[std::string_view(qname)].push_back(&a);
         }
         for (auto const &keyVal : lm) {

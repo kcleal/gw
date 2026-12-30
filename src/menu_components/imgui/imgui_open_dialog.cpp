@@ -432,7 +432,10 @@ void drawImGuiOpenDialog(Manager::GwPlot* plot,
                 if (asTrack) ok = plot->addTrack(f, true, true, true) && ok;
                 if (!ok) failed += (failed.empty() ? "" : ", ") + std::filesystem::path(f).filename().string();
             }
-            if (!failed.empty()) openFileError = "Could not open: " + failed;
+            if (!failed.empty()) {
+                openFileError = "Could not open: " + failed;
+                openFileErrorTimer = 4.0f;
+            }
             pendingVariantFiles.clear(); showVariantDialog=false;
             redraw=true;plot->processed=false;ImGui::CloseCurrentPopup();
         }

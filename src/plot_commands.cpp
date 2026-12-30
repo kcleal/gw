@@ -1635,7 +1635,9 @@ namespace Commands {
                             img = surface->makeImageSnapshot();
                         }
                     }
-                    Manager::imagePngToFile(img, out_path.string());
+                    if (!Manager::imagePngToFile(img, out_path.string())) {
+                        return problem(out, "could not write " + out_path.string());
+                    }
                     Term::clearLine(out);
                     out << "\rSaved to " << out_path << std::endl;
                 } else {
@@ -1657,6 +1659,7 @@ namespace Commands {
                     out << termcolor::red << "Error:" << termcolor::reset << " file type not supported for tiled images, only .png is\n";
                     return Err::OPTION_NOT_SUPPORTED;
                 }
+                if (!out_stream.isValid()) return problem(out, "could not write " + out_path.string());
                 for (auto &cl: p->collections) {
                     cl.resetDrawState();
                 }
@@ -1669,7 +1672,7 @@ namespace Commands {
                     auto pdfDocument = PdfExport::makeDocument(&buffer);
                     p->drawPictureWithGaps(pdfDocument->beginPage(p->fb_width, p->fb_height), picture);
                     pdfDocument->close();
-                    buffer.writeToStream(&out_stream);
+                    if (!buffer.writeToStream(&out_stream)) return problem(out, "could not write " + out_path.string());
                 } else {
                     std::unique_ptr<SkCanvas> svgCanvas = SkSVGCanvas::Make(SkRect::MakeWH(p->fb_width, p->fb_height), &out_stream);
                     if (svgCanvas) p->drawPictureWithGaps(svgCanvas.get(), picture);
@@ -2193,10 +2196,7 @@ namespace Commands {
             }
         }
         // Auto-detect FASTA reference genomes by extension and route to loadGenome().
-        if (Utils::endsWith(filename, ".fa")       || Utils::endsWith(filename, ".fasta")    ||
-            Utils::endsWith(filename, ".fa.gz")    || Utils::endsWith(filename, ".fasta.gz") ||
-            Utils::endsWith(filename, ".fa.bgz")   || Utils::endsWith(filename, ".fasta.bgz") ||
-            Utils::endsWith(filename, ".2bit")) {
+        if (Utils::isReferencePath(filename)) {
             p->loadGenome(filename, out);
         } else if (!p->addTrack(filename, true, p->opts.vcf_as_tracks, p->opts.bed_as_tracks)) {
             out << termcolor::red << "Error:" << termcolor::reset << " could not open " << parts.back() << "\n";

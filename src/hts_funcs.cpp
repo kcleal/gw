@@ -2351,6 +2351,7 @@ namespace HGW {
                     if (cols.size() > 5) b.strand = strandOf(cols[5]);
                     if (cols.size() > 8) b.colour = itemRgb(cols[8]);
                 } else if (ok) {  // a GW label file
+                    b.start = Utils::labelFilePos(cols, b.start);
                     b.end = b.start + 1;
                 }
                 if (ok) b.chrom = cols[0];
@@ -3123,6 +3124,7 @@ namespace HGW {
                             throw std::runtime_error("Only BED or GW_LABEL files supported");
                         }
 
+                        start = Utils::labelFilePos(parts, start);
                         stop = start + 1;
                         rid = parts[2];
                     }
@@ -3488,7 +3490,7 @@ namespace HGW {
             char *end = nullptr;
             const long pos = std::strtol(cols[1].c_str(), &end, 10);
             if (cols[1].empty() || *end != '\0' || cols[3].empty()) continue;  // no position, or not labelled
-            Utils::Label l = Utils::makeLabel(cols[0], (int)pos, cols[3], noChoices, cols[2], cols[4], cols[5], false, false, none);
+            Utils::Label l = Utils::makeLabel(cols[0], Utils::labelFilePos(cols, pos), cols[3], noChoices, cols[2], cols[4], cols[5], false, false, none);
             if (cols.size() > 8 && cols[8] != ".") l.alleles = cols[8];
             labels.put(l);
             filterNames.insert(filterName(cols[3]));
@@ -3731,7 +3733,7 @@ namespace HGW {
                     vartype,
                     chrom,
                     chrom2,
-                    chrom + ":" + std::to_string(start),
+                    chrom + ":" + std::to_string(start + 1),
                     chrom2.empty() ? "" : (chrom2 + ":" + std::to_string(stop))
                 });
             }

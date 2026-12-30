@@ -115,13 +115,19 @@ namespace Intron {
 
     // Infer splice strand for one junction (the k-th N-op in the read). Priority:
     //   1. XS tag (per-read; Tophat/STAR --outSAMstrandField intronMotif)
-    //   2. STAR jM splice-motif tag (per-junction) when it resolves a strand
-    //   3. alignment flag fallback so we still get buckets on unstranded data
+    //   2. minimap2's ts tag (per-read): the transcript's strand relative to the read, so it is
+    //      turned over for a read aligned in reverse. Other tools use ts for a number
+    //   3. STAR jM splice-motif tag (per-junction) when it resolves a strand
+    //   4. alignment flag fallback so we still get buckets on unstranded data
     static int8_t spliceStrandForJunction(const bam1_t* b, int junctionIdx) {
         if (uint8_t* xs = bam_aux_get(b, "XS")) {
             char c = bam_aux2A(xs);
             if (c == '+') return 1;
             if (c == '-') return 2;
+        }
+        if (uint8_t* ts = bam_aux_get(b, "ts"); ts && *ts == 'A') {
+            const char c = bam_aux2A(ts);
+            if (c == '+' || c == '-') return (c == '-') != (bool)bam_is_rev(b) ? 2 : 1;
         }
         int motif = jMotifAt(b, junctionIdx);
         if (motif != INT_MIN) {

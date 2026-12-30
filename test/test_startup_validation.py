@@ -125,6 +125,75 @@ class StartupValidation(unittest.TestCase):
         invalid.write_text('1\tinvalid\t100\n')
         self.assert_clean_error(self.root / '1.fa', '-n', '--track', invalid, '-r', '1:10-50')
 
+    def headless(self, *args, text=True):
+        return subprocess.run([str(GW), str(self.root / '1.fa'), '-b', str(self.root / '1.bam'), '-r', '1:440-500',
+                               '-n', '-d', '600x350', *map(str, args)], cwd=self.root, capture_output=True, text=text, timeout=30)
+
+    def test_failures_set_the_exit_code(self):
+        out = self.root / 'fail.png'
+        for args in (('-f', out, '-c', 'nonsense command'), ('-f', self.root / 'no_folder' / 'x.png'),
+                     ('-f', out, '-c', 'snapshot no_folder/x.png')):
+            with self.subTest(args=args):
+                self.assertGreater(self.headless(*args).returncode, 0)
+        self.assertTrue(out.is_file())  # the image is still written
+        self.assertEqual(self.headless('-f', out, '-c', 'sort strand', '-c', 'count').returncode, 0)
+
+    def test_image_format_follows_the_name(self):
+        for name, start in (('a.PNG', b'\x89PNG'), ('a.pdf', b'%PDF'), ('a.svg', b'<?xml')):
+            with self.subTest(name=name):
+                result = self.headless('-f', self.root / name)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue((self.root / name).read_bytes().startswith(start))
+        for name in ('a.jpg', 'plain'):
+            with self.subTest(name=name):
+                self.assert_clean_error(self.root / '1.fa', '-n', '-r', '1:440-500', '-f', self.root / name)
+                self.assertFalse((self.root / name).exists())
+        self.assertEqual(self.headless('-f', self.root / 'plain', '--fmt', 'pdf').returncode, 0)
+        self.assertTrue((self.root / 'plain').read_bytes().startswith(b'%PDF'))
+        self.assertGreater(self.headless('--fmt', 'jpeg').returncode, 0)
+
+    def test_only_the_image_on_stdout(self):
+        for command in ('count', 'nonsense command'):
+            with self.subTest(command=command):
+                result = self.headless('-c', command, text=False)
+                self.assertTrue(result.stdout.startswith(b'\x89PNG'))
+                self.assertTrue(result.stdout.endswith(b'IEND\xaeB`\x82'))
+
+    def test_labels_to_vcf_without_window_or_reference(self):
+        vcf = self.root / 'calls.vcf'
+        vcf.write_text('##fileformat=VCFv4.2\n##contig=<ID=1,length=500>\n'
+                       '#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n'
+                       '1\t100\ta\tA\tG\t60\t.\t.\n1\t200\t.\tA\tG\t60\t.\t.\n')
+        rows = {'old': '1\t99\ta\tGOOD\tSNP\t\tcalls.vcf\t\tA>G\n1\t199\t.\tBAD\tSNP\t\tcalls.vcf\t\tA>G\n',
+                'new': '1\t100\ta\tGOOD\tSNP\t\tcalls.vcf\t\tA>G\t1-based\n1\t200\t.\tBAD\tSNP\t\tcalls.vcf\t\tA>G\t1-based\n'}
+        for name, text in rows.items():
+            for extra in ((), ('-n',)):
+                with self.subTest(labels=name, extra=extra):
+                    labels, out = self.root / (name + '.tsv'), self.root / (name + '.out.vcf')
+                    labels.write_text('#chrom\tpos\n' + text)
+                    out.unlink(missing_ok=True)
+                    result = subprocess.run([str(GW), '-v', str(vcf), '--in-labels', str(labels), '--out-vcf', str(out), *extra],
+                                            cwd=self.root, capture_output=True, text=True, timeout=30)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    records = [r.split('\t') for r in out.read_text().splitlines() if r[0] != '#']
+                    self.assertEqual([(r[1], r[6]) for r in records], [('100', 'GOOD'), ('200', 'BAD')])
+        self.assert_clean_error('-v', vcf, '--out-vcf', self.root / 'none.vcf')
+
+    def test_long_split_reads_are_linked(self):
+        sam = self.root / 'split.sam'
+        part = 'long\t{}\t1\t{}\t60\t{}\t*\t0\t0\t' + 'A' * 100 + '\t' + 'I' * 100 + '\tSA:Z:1,{},+,{},60,0;\n'
+        sam.write_text('@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:1\tLN:500\n'
+                       + part.format(0, 101, '50M50S', 301, '50S50M') + part.format(2048, 301, '50S50M', 101, '50M50S'))
+        bam = self.root / 'split.bam'
+        subprocess.run(['samtools', 'view', '-b', '-o', str(bam), str(sam)], check=True)
+        subprocess.run(['samtools', 'index', str(bam)], check=True)
+        images = {}
+        for link in ('none', 'sv', 'all'):
+            self.render('1', 'split', '1:50-400', '--link', link, '-c', 'soft-clips off')
+            images[link] = (self.root / 'render.png').read_bytes()
+        self.assertNotEqual(images['none'], images['sv'])
+        self.assertEqual(images['sv'], images['all'])
+
 
 if __name__ == '__main__':
     unittest.main()

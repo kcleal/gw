@@ -658,7 +658,13 @@ namespace Utils {
         return !f.fail();
     }
 
-    const char* const LABEL_FILE_HEADER = "#chrom\tpos\tvariant_ID\tlabel\tvar_type\tlabelled_date\tvariant_filename\tcomment\talleles\n";
+    const char* const LABEL_FILE_HEADER = "#chrom\tpos\tvariant_ID\tlabel\tvar_type\tlabelled_date\tvariant_filename\tcomment\talleles\tcoordinates\n";
+
+    static const char* const ONE_BASED = "1-based";
+
+    int labelFilePos(const std::vector<std::string> &cols, long pos) {
+        return (int)(cols.size() > 9 && cols[9] == ONE_BASED ? pos - 1 : pos);
+    }
 
     void labelToFile(std::ofstream &f, Utils::Label &l, std::string &dateStr, std::string &variantFileName) {
         saveLabels(l, f, dateStr, variantFileName);
@@ -668,9 +674,9 @@ namespace Utils {
         const bool unchanged = (l.contains_parsed_label && l.i == l.ori_i) || (!l.contains_parsed_label && l.i > 0);
         // The date of labelling, not of each later save
         if (!unchanged && l.savedDate.empty()) l.savedDate = dateStr;
-        fileOut << l.chrom << "\t" << l.pos << "\t" << l.variantId << "\t" << l.current() << "\t" << l.vartype << "\t" <<
+        fileOut << l.chrom << "\t" << l.pos + 1 << "\t" << l.variantId << "\t" << l.current() << "\t" << l.vartype << "\t" <<
         l.savedDate << "\t" << variantFileName << "\t" << l.comment << "\t" << (l.alleles.empty() ? "." : l.alleles) <<
-        '\n';  // no per-line flush; the stream is flushed when closed
+        "\t" << ONE_BASED << '\n';  // no per-line flush; the stream is flushed when closed
     }
 
     int openLabels(std::string path, std::string &image_glob_path,
@@ -689,7 +695,7 @@ namespace Utils {
             std::unique_ptr<std::vector<std::string>> v = split_keep_empty(s, '\t');
             if (v->size() < 5) continue;
             char *end = nullptr;
-            const int pos = (int)std::strtol(v->at(1).c_str(), &end, 10);
+            const int pos = labelFilePos(*v, std::strtol(v->at(1).c_str(), &end, 10));
             if (v->at(1).empty() || *end != '\0') {
                 std::cerr << "Warning: line " << line + 1 << " of " << path << " has no position, skipped\n";
                 continue;
@@ -828,6 +834,13 @@ namespace Utils {
         std::string scheme = path.substr(0, sep);
         std::transform(scheme.begin(), scheme.end(), scheme.begin(), [](unsigned char c) { return (char)std::tolower(c); });
         return scheme != "file";
+    }
+
+    bool isReferencePath(const std::string& path) {
+        for (const char* ext : {".fa", ".fasta", ".fa.gz", ".fasta.gz", ".fa.bgz", ".fasta.bgz", ".2bit"}) {
+            if (endsWith(path, ext)) return true;
+        }
+        return false;
     }
 
     std::string httpUrlFor(const std::string& path) {

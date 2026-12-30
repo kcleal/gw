@@ -582,7 +582,8 @@ Toggles a vertical line drawn over cursor position.
 Link alignments.
 
 This will change how alignments are linked, options are 'none', 'sv', 'all'. Linking by 'sv' will draw
-links between alignments that have either a discordant flag, or have a supplementary mapping.
+links between alignments that have either a discordant flag, or have a supplementary mapping. Unpaired
+reads, such as long reads and contigs, are linked when they are split.
 
 <br>
 

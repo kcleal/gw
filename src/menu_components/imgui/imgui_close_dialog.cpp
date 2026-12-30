@@ -216,4 +216,65 @@ void drawImGuiCloseDialog(Manager::GwPlot* plot, bool* p_open, bool& redraw)
     ImGui::End();
 }
 
+// GW was asked to close while labels or comments made in this session have no file to go to
+void drawImGuiQuitDialog(Manager::GwPlot* plot, bool& redraw) {
+    if (!plot->quitPending) return;
+    static char path[1024] = "";
+    static std::string error;
+    const char* title = "Save labels?";
+    if (!ImGui::IsPopupOpen(title)) {
+        std::string suggested = plot->outLabelFile;
+        if (suggested.empty()) {  // beside the variant file
+            std::filesystem::path file("labels.tsv");
+            for (const auto& vt : plot->variantTracks) {
+                std::error_code ec;
+                if (Utils::isRemote(vt.path) || !std::filesystem::is_regular_file(vt.path, ec)) continue;
+                file = std::filesystem::path(vt.path);
+                file += ".labels.tsv";
+                break;
+            }
+            std::error_code ec;
+            const auto full = std::filesystem::absolute(file, ec);
+            suggested = (ec ? file : full).string();
+        }
+        std::snprintf(path, sizeof(path), "%s", suggested.c_str());
+        error.clear();
+        ImGui::OpenPopup(title);
+    }
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    if (!Themes::UI::beginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    ImGui::TextUnformatted("The labels and comments you made have not been saved.");
+    const float em = ImGui::GetFontSize();
+    ImGui::SetNextItemWidth(std::min(em * 34.0f, ImGui::GetIO().DisplaySize.x * 0.85f));
+    ImGui::InputText("##quit_label_path", path, sizeof(path));
+    if (!error.empty()) ImGui::TextWrapped("%s", error.c_str());
+    ImGui::Separator();
+    auto done = [&]() {
+        plot->quitPending = false;
+        redraw = true;
+        ImGui::CloseCurrentPopup();
+    };
+    ImGui::BeginDisabled(path[0] == '\0');
+    if (ImGui::Button("Save and quit")) {
+        const std::string before = plot->outLabelFile;
+        plot->setOutLabelFile(path);
+        if (plot->saveLabels()) {
+            plot->quitConfirmed = plot->triggerClose = true;
+            done();
+        } else {
+            plot->setOutLabelFile(before);
+            error = "The labels could not be written there. Choose another place.";
+        }
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("Quit without saving")) {
+        plot->quitConfirmed = plot->triggerClose = true;
+        done();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel") || closeOnEscape()) done();
+    ImGui::EndPopup();
+}
+
 } // namespace Menu

@@ -15,6 +15,7 @@
 #include "menu.h"
 #include "plot_commands.h"
 #include "term_out.h"
+#include "introns.h"
 #include "find_mismatches.hpp"
 #include "online/online_catalogue.h"
 #include "online/online_files.h"
@@ -2109,7 +2110,181 @@ static ImVec2 viewButton(Manager::GwPlot& plot, Frame&& frame) {
     return ImVec2(-1, -1);
 }
 
+static bam1_t* recordFrom(const std::string& line, sam_hdr_t* header) {
+    kstring_t text{0, 0, nullptr};
+    kputs(line.c_str(), &text);
+    bam1_t* record = bam_init1();
+    const int parsed = sam_parse1(&text, header, record);
+    assert(parsed >= 0);
+    (void)parsed;
+    free(text.s);
+    return record;
+}
+
+// Numeric modification codes, the strand of a minimap2 splice junction, and linked long reads
+static void testReadTags() {
+    const std::string headerText = "@SQ\tSN:chr1\tLN:10000\n";
+    sam_hdr_t* header = sam_hdr_parse(headerText.size(), headerText.c_str());
+    auto mods = [&](const std::string& code) {
+        Segs::Align a(recordFrom("r\t0\tchr1\t101\t60\t6M\t*\t0\t0\tACGTCG\tIIIIII\tMM:Z:C+" + code + ",0;\tML:B:C,250", header));
+        Segs::align_init(&a, 50, false);
+        assert(a.any_mods.size() == 1 && a.any_mods[0].n_mods == 1);
+        return a.any_mods[0].mods[0];
+    };
+    assert(mods("m") == 'm' && mods("27551") == 'm' && mods("76792") == 'h' && mods("12345") == '?');
+
+    auto strand = [&](int flag, const std::string& tags) {
+        Segs::Align a(recordFrom("r\t" + std::to_string(flag) + "\tchr1\t101\t60\t3M100N3M\t*\t0\t0\tACGTCG\tIIIIII" + tags, header));
+        Segs::align_init(&a, 0, false);
+        std::vector<Segs::RawIntron> found;
+        Intron::addReadIntrons(a, 0, 10000, found);
+        assert(found.size() == 1);
+        return (int)found[0].strand;
+    };
+    assert(strand(0, "") == 1 && strand(16, "") == 2);
+    assert(strand(0, "\tts:A:+") == 1 && strand(16, "\tts:A:-") == 1);  // one junction, reads both ways
+    assert(strand(0, "\tts:A:-") == 2 && strand(16, "\tts:A:+") == 2);
+    assert(strand(16, "\tts:i:43") == 2);  // another tool's ts
+    sam_hdr_destroy(header);
+    std::cout << "Modification codes and junction strand: ok\n";
+}
+
+// Label files hold the VCF's positions, older ones still load, and labels are not lost on closing
+static void testLabelFilesAndQuit() {
+    namespace fs = std::filesystem;
+    const auto stamp = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    const fs::path dir = fs::temp_directory_path() / ("gw-labels-" + stamp);
+    fs::create_directories(dir);
+    const std::string vcf = (dir / "calls.vcf").string(), saved = (dir / "saved.tsv").string(), old = (dir / "old.tsv").string();
+    std::ofstream(vcf) << "##fileformat=VCFv4.2\n##contig=<ID=chr1,length=100000>\n"
+        "##INFO=<ID=SU,Number=1,Type=Integer,Description=\"Support\">\n##FORMAT=<ID=SU,Number=1,Type=Integer,Description=\"Support\">\n"
+        "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\ts1\n"
+        "chr1\t1000\ta\tA\tG\t60\tPASS\tSU=9\tSU\t2\nchr1\t2000\tb\tA\tG\t60\tPASS\tSU=2\tSU\t9\nchr1\t3000\tc\tA\tG\t60\tPASS\tSU=2\tSU\t9\n";
+    std::ofstream(old) << "#chrom\tpos\tvariant_ID\tlabel\tvar_type\tlabelled_date\tvariant_filename\tcomment\talleles\n"
+        "chr1\t1999\tb\tFAIL\tSNP\t01-01-2025_00-00-00\tcalls.vcf\tolder\tA>G\n";
+    auto read = [](const std::string& path) { std::ifstream in(path); std::stringstream all; all << in.rdbuf(); return all.str(); };
+
+    Themes::IniOptions opts;
+    opts.theme = Themes::IgvTheme(); opts.theme.setAlphas();
+    std::vector<std::string> bams, tracks;
+    std::string locus = "chr1:900-1100";
+    std::vector<Utils::Region> regions{Utils::parseRegion(locus)};
+    Manager::GwPlot plot("", bams, opts, regions, tracks);
+    plot.terminalOutput = false;
+    plot.setImageSize(1000, 700);
+    plot.showUIOverlay = true;
+    plot.setScaling();
+    std::string path = vcf;
+    std::vector<std::string> choices{"PASS", "FAIL"};
+    plot.setLabelChoices(choices);
+    plot.addVariantTrack(path, 0, false, true);
+    plot.variantTracks[0].iterateToIndex(3);
+    plot.labelEditsSaved = Utils::labelEdits;
+    assert(!plot.labelsWouldBeLost());
+    auto& first = plot.variantTracks[0].multiLabels[0];
+    while (first.current() != "FAIL") first.next();
+    first.clicked = true;
+    assert(plot.labelsWouldBeLost());  // a label, and no file for it
+
+    ImGui::CreateContext();
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr; io.DisplaySize = {1000, 700}; io.DeltaTime = 1.0f / 60;
+    unsigned char* pixels; int w, h;
+    io.Fonts->GetTexDataAsRGBA32(&pixels, &w, &h);
+    auto frame = [&](ImGuiID activate = 0) {
+        ImGui::NewFrame();
+        if (activate) {
+            auto& context = *ImGui::GetCurrentContext();
+            context.NavActivateId = context.NavActivateDownId = activate;
+            context.NavActivateFlags = ImGuiActivateFlags_PreferInput;
+            context.NavInputSource = ImGuiInputSource_Keyboard;
+        }
+        bool redraw = false;
+        Menu::drawImGuiLabelTableDialog(&plot, redraw);
+        Menu::drawImGuiCircos(&plot, redraw);
+        Menu::drawImGuiQuitDialog(&plot, redraw);
+        ImGui::Render();
+    };
+    auto press = [&](const char* button) {
+        plot.quitPending = true;
+        frame(); frame();
+        auto* window = ImGui::FindWindowByName("Save labels?");
+        assert(window && window->Active);
+        const ImGuiID id = window->GetID(button);
+        frame(id); frame(); frame();
+    };
+    press("Cancel");
+    assert(!plot.quitPending && !plot.quitConfirmed && !plot.triggerClose);
+    press("Quit without saving");
+    assert(plot.quitConfirmed && plot.triggerClose && plot.outLabelFile.empty());
+    plot.quitConfirmed = plot.triggerClose = false;
+    press("Save and quit");
+    assert(plot.quitConfirmed && plot.triggerClose && plot.outLabelFile == vcf + ".labels.tsv");
+    assert(read(vcf + ".labels.tsv").find("chr1\t1000\ta\tFAIL\t") != std::string::npos);
+    plot.quitConfirmed = plot.triggerClose = false;
+
+    // The VCF's position, marked as such; an older file, one less, lands on the same variant
+    plot.setOutLabelFile(saved);
+    assert(!plot.labelsWouldBeLost());
+    plot.loadLabels(old);
+    assert(plot.saveLabels());
+    std::string text = read(saved);
+    assert(text.find("chr1\t1000\ta\tFAIL\t") != std::string::npos && text.find("\tA>G\t1-based\n") != std::string::npos);
+    assert(text.find("chr1\t2000\tb\tFAIL\t") != std::string::npos && text.find("1999") == std::string::npos);
+    plot.variantTracks[0].iterateToIndex(3);
+    assert(plot.variantTracks[0].multiLabels[1].current() == "FAIL" && plot.variantTracks[0].multiLabels[1].comment == "older");
+    // Read back and saved again it does not move
+    plot.loadLabels(saved);
+    plot.variantTracks[0].iterateToIndex(3);
+    assert(plot.variantTracks[0].multiLabels[0].pos == 999 && plot.variantTracks[0].multiLabels[0].current() == "FAIL");
+    assert(plot.saveLabels() && read(saved) == text);
+
+    // FORMAT.SU and INFO.SU are different fields
+    plot.labelTableDialogOpen = true; plot.circosOpen = true; plot.setAllDocked(true);
+    auto& circos = Menu::Circos::state();
+    for (int i = 0; i < 200 && !circos.scanDone; ++i) frame();
+    auto passing = [&](const char* expr) {
+        auto* window = ImGui::FindWindowByName("Variants");
+        assert(window);
+        frame(window->GetID("##vcf_expr"));
+        io.AddKeyEvent(ImGuiMod_Ctrl, true); io.AddKeyEvent(ImGuiKey_A, true); frame();
+        io.AddKeyEvent(ImGuiKey_A, false); io.AddKeyEvent(ImGuiMod_Ctrl, false);
+        io.AddInputCharactersUTF8(expr); frame();
+        io.AddKeyEvent(ImGuiKey_Enter, true); frame();
+        io.AddKeyEvent(ImGuiKey_Enter, false);
+        for (int i = 0; i < 100; ++i) frame();
+        assert(circos.filtered && circos.filterComplete);
+        return (int)circos.passCount;
+    };
+    assert(passing("FORMAT.SU > 5") == 2);
+    assert(passing("INFO.SU > 5") == 1);
+    assert(passing("SU > 5") == 1);
+    plot.circosOpen = false; frame();
+    Menu::Circos::reset();
+    ImGui::DestroyContext();
+
+    // A dropped FASTA is the reference, not a track
+    const std::string fasta = fs::absolute("test/test.fa").string();
+    const char* dropped[] = {fasta.c_str()};
+    plot.pathDrop(1, dropped);
+    assert(plot.reference == fasta && plot.fai && plot.tracks.empty());
+
+    // Sessions keep web addresses as they are and local files by their full path
+    std::string genome = "test/test.fa", none, session = (dir / "session.ini").string();
+    std::vector<std::string> bamPaths{"test/test.bam"}, trackPaths{"https://example.org/a.bigwig"}, commands;
+    std::vector<std::pair<std::string, int>> variants{{"https://example.org/calls.vcf.gz", 0}, {"test/test.vcf", 0}};
+    opts.saveCurrentSession(genome, none, bamPaths, trackPaths, regions, variants, commands, session, 0, 0, 0, 1, 1000, 700, 0, {});
+    text = read(session);
+    assert(text.find("https://example.org/calls.vcf.gz") != std::string::npos && text.find("/https:") == std::string::npos);
+    for (const char* file : {"test/test.fa", "test/test.bam", "test/test.vcf"})
+        assert(text.find(fs::absolute(file).string()) != std::string::npos);
+    fs::remove_all(dir);
+    std::cout << "Label files, closing with unsaved labels, FORMAT filters, dropped FASTA, session paths: ok\n";
+}
+
 int main() {
+    testReadTags();
+    testLabelFilesAndQuit();
     testCircosPlot();
     testCircosTraVisitAndTableFilter();
     testOnlineCatalogueAndValidation();
@@ -2776,7 +2951,7 @@ int main() {
     auto* details = table(2);
     assert(details);
     click(details->Columns[0].WorkMinX + 10, details->OuterRect.Min.y + ImGui::GetTextLineHeight()/2);
-    assert(clipboard == "chr1:" + std::to_string(label.pos));
+    assert(clipboard == "chr1:" + std::to_string(label.pos + 1));
     click(details->Columns[0].WorkMinX + 10, details->OuterRect.Min.y + ImGui::GetTextLineHeight()*1.5f + ImGui::GetStyle().CellPadding.y*2);
     assert(clipboard == "chr1:40");
     assert(ImGui::FindWindowByName("Variants")->ScrollMax.y == 0);

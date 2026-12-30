@@ -132,8 +132,9 @@ CLIOptions CLIInterface::parseArguments(int argc, char* argv[], Themes::IniOptio
             .default_value("png")
             .action([](const std::string& value) {
                 if (std::find(img_fmt.begin(), img_fmt.end(), value) != img_fmt.end()) { return value;}
-                return std::string{ "png" };
-            }).help("Output file format");
+                std::cerr << "Error: --fmt not in {png, pdf, svg}" << std::endl;
+                std::exit(1);
+            }).help("Output file format png|pdf|svg");
     program.add_argument("--track")
             .default_value(std::string{""}).append()
             .help("Track to display at bottom of window BED/VCF/GFF3/GTF/BEGBID/BIGWIG. Repeat for multiple files stacked vertically");
@@ -387,7 +388,7 @@ CLIOptions CLIInterface::parseArguments(int argc, char* argv[], Themes::IniOptio
     if (program.is_used("-n")) {
         iopts.no_show = program.get<bool>("-n");
     }
-    if (iopts.no_show && options.genome.empty() && !program.is_used("--images")) {
+    if (iopts.no_show && options.genome.empty() && !program.is_used("--images") && !program.is_used("--out-vcf")) {
         std::cerr << "Error: a reference genome is required with --no-show; provide a genome path or tag\n";
         std::exit(1);
     }

@@ -137,6 +137,8 @@ namespace Manager {
         std::string helpTopic;         // what the Help window should turn to: a command, "key" or "hotkeys"
         void openHelp(const std::string& topic) { helpTopic = topic; helpDialogOpen = true; }
         bool closeDialogOpen{false};
+        bool quitPending{false};    // asking what to do with unsaved labels before closing
+        bool quitConfirmed{false};
         bool trackManagerOpen{false};
         bool labelTableDialogOpen{false};
         bool labelTableDocked{true};
@@ -724,6 +726,7 @@ namespace Manager {
         void windowResize(int x, int y);
         void pathDrop(int count, const char** paths);
         bool commandProcessed();
+        int commandErrors{0};  // commands that failed; a run without a window then ends with an error
 
         // Adds a command's output to the Output window's history (kept to the last 64 KB) and
         // marks it as the newest output
@@ -826,6 +829,9 @@ namespace Manager {
         std::pair<const uint8_t*, size_t> encodeToJpeg(int quality=80);
         // Writes outLabelFile. False when there is none or it could not be written
         bool saveLabels();
+        // Saves the labels, and says whether some made in this session still have nowhere to go
+        bool labelsWouldBeLost();
+        unsigned long labelEditsSaved{0};  // Utils::labelEdits when the labels were last written
         void commitLabels();  // the labels of the open variant files into inputLabels, before a file is closed
         void reopenVariantTracks();
         void applyLabelChoices();  // opts.labels changed
@@ -958,11 +964,12 @@ namespace Manager {
 
     };
 
-    void imageToPng(sk_sp<SkImage> &img, std::filesystem::path &outdir);
+    // These say why on stderr, and return false, when the image could not be written
+    bool imageToPng(sk_sp<SkImage> &img, std::filesystem::path &outdir);
 
-    void imagePngToStdOut(sk_sp<SkImage> &img);
+    bool imagePngToStdOut(sk_sp<SkImage> &img);
 
-    void imagePngToFile(sk_sp<SkImage> &img, const std::string &path);
+    bool imagePngToFile(sk_sp<SkImage> &img, const std::string &path);
 
     void savePlotToPdfFile(Manager::GwPlot *plot, std::string path);
 

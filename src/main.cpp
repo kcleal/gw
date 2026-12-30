@@ -120,6 +120,19 @@ int main(int argc, char *argv[]) try {
     // All cli arguments and options, some parsing is deferred below
     argparse::ArgumentParser& program = options.program;
 
+    // Writing labels to a VCF needs neither a window nor a reference
+    if (program.is_used("--out-vcf")) {
+        const auto paths = program.is_used("--variants") ? program.get<std::vector<std::string>>("--variants") : std::vector<std::string>();
+        if (paths.size() != 1 || !program.is_used("--in-labels")) {
+            throw std::runtime_error("--out-vcf needs one variant file (-v) and the labels to write to it (--in-labels)");
+        }
+        std::string in_vcf = paths[0], in_labels = program.get<std::string>("--in-labels"), out_vcf = program.get<std::string>("--out-vcf");
+        HGW::saveVcf(in_vcf, out_vcf, in_labels);
+        std::cerr << "Labels written to " << out_vcf << "\n";
+        return EXIT_SUCCESS;
+    }
+    int failures = 0;  // without a window: images not written and commands that failed
+
     if (!iopts.no_show) {  // draw something to screen
         std::string previousSession;
         if (options.useSession) {
@@ -461,9 +474,6 @@ int main(int argc, char *argv[]) try {
                 std::cerr << "ERROR: Plot to screen returned " << res << std::endl;
                 std::exit(-1);
             }
-//            if (program.is_used("--out-vcf")) {
-//                HGW::saveVcf(plotter.vcf, program.get<std::string>("--out-vcf"), plotter.multiLabels);
-//            }
         } else if (program.is_used("--images")) {
 
             auto img = program.get<std::string>("-i");
@@ -513,6 +523,24 @@ int main(int argc, char *argv[]) try {
                 std::cerr << "Error: provide --file or --outdir, not both\n";
                 std::exit(-1);
             }
+            std::filesystem::path fname;
+            std::filesystem::path out_path;
+            std::string format_str = ".png";
+            if (program.is_used("--file")) {
+                fname = program.get<std::string>("--file");
+                format_str = fname.extension().generic_string();
+                std::transform(format_str.begin(), format_str.end(), format_str.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+                if (format_str.empty() && program.is_used("--fmt")) format_str = "." + program.get<std::string>("--fmt");
+                if (format_str != ".png" && format_str != ".pdf" && format_str != ".svg") {
+                    std::cerr << "Error: --file must end in .png, .pdf or .svg, or be used with --fmt: " << fname.string() << "\n";
+                    return EXIT_FAILURE;
+                }
+            } else if (program.is_used("--fmt") && program.get<std::string>("--fmt") != "png") {
+                format_str = "." + program.get<std::string>("--fmt");
+            }
+            // The image is written to standard output: anything GW prints there goes to stderr instead
+            if (format_str == ".png" && !program.is_used("--file") && options.outdir.empty()) std::cout.rdbuf(std::cerr.rdbuf());
+
             Manager::GwPlot plotter = Manager::GwPlot(options.genome, options.bamPaths, iopts, options.regions, options.tracks);
 
             for (auto &s: options.filters) {
@@ -523,16 +551,6 @@ int main(int argc, char *argv[]) try {
             }
 
             plotter.opts.theme.setAlphas();
-
-            std::filesystem::path fname;
-            std::filesystem::path out_path;
-            std::string format_str = ".png";
-            if (program.is_used("--file")) {
-                fname = program.get<std::string>("--file");
-                format_str = fname.extension().generic_string();
-            } else if (program.is_used("--fmt") && program.get<std::string>("--fmt") != "png") {
-                format_str = "." + program.get<std::string>("--fmt");
-            }
 
 #ifndef __EMSCRIPTEN__
             if (format_str != ".png") {
@@ -573,7 +591,10 @@ int main(int argc, char *argv[]) try {
                     Manager::drawImageCommands(plotter, canvas, options.extra_commands);
 
                     pdfDocument->close();
-                    buffer.writeToStream(&out);
+                    if (!buffer.writeToStream(&out)) {
+                        std::cerr << "Error: could not write " << out_path.string() << "\n";
+                        ++failures;
+                    }
                 } else {
 
                     plotter.setImageSize(iopts.dimensions.x, iopts.dimensions.y);
@@ -587,6 +608,7 @@ int main(int argc, char *argv[]) try {
                         picture->playback(svgCanvas.get());
                     };
                 }
+                failures += plotter.commandErrors;
 
             } else {
 #else
@@ -618,16 +640,17 @@ int main(int argc, char *argv[]) try {
                         std::string fpath;
                         if (program.is_used("--file")) {
                             fpath = program.get<std::string>("--file");
-                            Manager::imagePngToFile(img, fpath);
+                            if (!Manager::imagePngToFile(img, fpath)) ++failures;
                         } else {
-                            Manager::imagePngToStdOut(img);
+                            if (!Manager::imagePngToStdOut(img)) ++failures;
                         }
                     } else {
                         std::filesystem::path fname = Utils::makeFilenameFromRegions(options.regions);
                         std::filesystem::path out_path = options.outdir / fname;
-                        Manager::imageToPng(img, out_path);
+                        if (!Manager::imageToPng(img, out_path)) ++failures;
                     }
-                    return 0;
+                    failures += plotter.commandErrors;
+                    return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 
                 } else {  // chromosome plot
 
@@ -722,18 +745,22 @@ int main(int argc, char *argv[]) try {
                                                                    std::to_string(plt->regions[0].start) + "~" +
                                                                    std::to_string(plt->regions[0].end) + "~.png";
                                                   std::filesystem::path out_path = options.outdir / fname;
-                                                  Manager::imageToPng(img, out_path);
+                                                  if (!Manager::imageToPng(img, out_path)) {
+                                                      std::lock_guard<std::mutex> lock(mtx);
+                                                      ++failures;
+                                                  }
                                               }
                                           })
                             .wait();
 
                     for (auto &itm: managers) {
+                        failures += itm->commandErrors;
                         delete (itm);
                     }
                 }
             }
         // Save images of all variants to a folder .png format
-        } else if (program.is_used("--variants") && !program.is_used("--out-vcf")) {
+        } else if (program.is_used("--variants")) {
             if (options.outdir.empty()) {
                 std::cerr << "Error: please provide an output directory using --outdir\n";
                 std::exit(-1);
@@ -889,7 +916,10 @@ int main(int argc, char *argv[]) try {
                                                 sk_sp<SkImage> img(plt->rasterSurface->makeImageSnapshot());
                                                 std::filesystem::path fname = job.varType + "~" + job.chrom + "~" + std::to_string(job.start) + "~" + job.chrom2 + "~" + std::to_string(job.stop) + "~" + fileNameSafe(job.rid) + ".png";
                                                 std::filesystem::path full_path = options.outdir / fname;
-                                                Manager::imageToPng(img, full_path);
+                                                if (!Manager::imageToPng(img, full_path)) {
+                                                    std::lock_guard<std::mutex> lock(mtx);
+                                                    ++failures;
+                                                }
                                           }
                                       })
                         .wait();
@@ -897,28 +927,17 @@ int main(int argc, char *argv[]) try {
                 fLabels.close();
 
                 for (auto &itm : managers) {
+                    failures += itm->commandErrors;
                     delete(itm);
                 }
             }
 
-        } else if (program.is_used("--variants") && program.is_used("--out-vcf") && program.is_used("--in-labels")) {
-            auto variant_paths = program.get<std::vector<std::string>>("--variants");
-            if (variant_paths.size() != 1) {
-                std::cerr << "Error: please supply a single --variants file at a time here\n";
-                std::exit(1);
-            }
-            std::string in_vcf = variant_paths[0];
-            std::string in_labels = program.get<std::string>("--in-labels");
-            std::string out_vcf = program.get<std::string>("--out-vcf");
-            if (program.is_used("--out-vcf")) {
-                HGW::saveVcf(in_vcf, out_vcf, in_labels);
-            }
         }
     }
     if (!iopts.no_show) {
         std::cout << "\nGw finished\n";
     }
-    return EXIT_SUCCESS;
+    return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 } catch (const std::runtime_error& error) {
     // Some bundled Skia builds contain private std::exception RTTI. Catch the
     // input-error families explicitly so their diagnostics survive that boundary.

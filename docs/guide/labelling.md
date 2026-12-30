@@ -334,17 +334,23 @@ go. The other clauses are worked out once per variant, from that same pass throu
 
 Tab-separated columns:
 
-| chrom | pos | variant_ID | label | var_type | labelled_date | variant_filename | comment |
-|-------|-----|-----------|-------|----------|---------------|------------------|---------|
-| chr1 | 200000 | 27390 | PASS | DEL | | test.vcf | |
-| chr1 | 250000 | 2720 | FAIL | SNP | 14-10-2022 16-05-46 | test.vcf | |
+| chrom | pos | variant_ID | label | var_type | labelled_date | variant_filename | comment | alleles | coordinates |
+|-------|-----|-----------|-------|----------|---------------|------------------|---------|---------|-------------|
+| chr1 | 200000 | 27390 | PASS | DEL | | test.vcf | | N>&lt;DEL&gt; | 1-based |
+| chr1 | 250000 | 2720 | FAIL | SNP | 14-10-2022_16-05-46 | test.vcf | | A>T | 1-based |
+
+`pos` is the position in the VCF. Label files saved by earlier versions have no `coordinates`
+column, and their positions are one less than in the VCF. They still load, and are updated when
+saved again. Earlier versions of GW do not match the positions in the new files.
 
 `labelled_date` is only filled when a label was set by hand — blank means the variant was visited
-but kept the label parsed from the file. `--out-labels` auto-saves every minute.
+but kept the label parsed from the file. `--out-labels` auto-saves every minute. If you close GW with
+labels that have no file to go to, it asks where to save them.
 
 ## Writing labels to a VCF
 
-Writes the whole VCF to `--out-vcf`, with the final label in the `filter` column. Date and
+Writes the whole VCF to `--out-vcf`, with the final label in the `filter` column, without opening a
+window. No reference genome is needed. Date and
 previous filter are kept under `GW_DATE` and `GW_PREV`:
 
 ```shell

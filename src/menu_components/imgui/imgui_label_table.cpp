@@ -59,8 +59,8 @@ static bool labelOverlapsRegion(const std::vector<Utils::Region>& regions,
     if (regions.empty()) {
         return lbl.chrom == query.chrom &&
                Utils::isOverlapping(
-                   (uint32_t)lbl.pos,
-                   (uint32_t)lbl.pos,
+                   (uint32_t)lbl.pos + 1,
+                   (uint32_t)lbl.pos + 1,
                    (uint32_t)query.start,
                    (uint32_t)query.end);
     }
@@ -114,7 +114,7 @@ static std::vector<RowData> parseVariantDetailRows(HGW::GwVariantTrack& vt, Util
         };
 
         std::vector<RowData> rows;
-        rows.push_back(makeNavRow("Position", lbl.chrom + ":" + std::to_string(lbl.pos), lbl.chrom, lbl.pos));
+        rows.push_back(makeNavRow("Position", lbl.chrom + ":" + std::to_string(lbl.pos + 1), lbl.chrom, lbl.pos));
         if (!lbl.variantId.empty()) rows.push_back(makeRow("ID", lbl.variantId));
         if (!lbl.vartype.empty()) rows.push_back(makeRow("Type", lbl.vartype));
         rows.push_back(makeRow("Label", lbl.current()));  // filtered out in detail view
@@ -422,11 +422,19 @@ static ParsedExpr parseExpr(const std::string& expr) {
 // One record clause against the record's fields. A field the record does not have fails
 static bool clausePasses(const std::vector<RowData>& rows, const ExprClause& c) {
     std::string key = isLabelField(c.field) ? std::string("Label") : c.field;
-    if (key.size() > 5 && key.substr(0, 5) == "INFO.") key = key.substr(5);
-    else if (key.size() > 7 && key.substr(0, 7) == "FORMAT.") key = key.substr(7);
+    std::string section;  // INFO.SU and FORMAT.SU are different fields; SU alone is whichever comes first
+    if (key.size() > 5 && key.substr(0, 5) == "INFO.") section = "INFO";
+    else if (key.size() > 7 && key.substr(0, 7) == "FORMAT.") section = "FORMAT";
+    if (!section.empty()) key = key.substr(section.size() + 1);
     std::string rowVal;
     bool found = false;
-    for (const auto& rd : rows) {
+    size_t from = 0, to = rows.size();
+    if (!section.empty()) {
+        while (from < rows.size() && !(rows[from].isSection && rows[from].sectionKey == section)) ++from;
+        for (to = std::min(from + 1, rows.size()); to < rows.size() && !rows[to].isSection;) ++to;
+    }
+    for (size_t r = from; r < to; ++r) {
+        const auto& rd = rows[r];
         if (rd.isSection) continue;
         if (rd.label == key) { rowVal = rd.plainValue; found = true; break; }
     }
@@ -436,7 +444,7 @@ static bool clausePasses(const std::vector<RowData>& rows, const ExprClause& c) 
             return std::tolower((unsigned char)x) == std::tolower((unsigned char)y);
         });
     };
-    for (size_t r = 0; !found && r < rows.size(); ++r)
+    for (size_t r = from; !found && r < to; ++r)
         if (!rows[r].isSection && sameIgnoringCase(rows[r].label, key)) { rowVal = rows[r].plainValue; found = true; }
     if (!found) return false;
     // Numbers compare as numbers, anything else as text
@@ -1547,7 +1555,7 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
                     }
                     if (!keep && !filterLower.empty()) {
                         hay.clear();
-                        hay += lbl.chrom; hay += ':'; hay += std::to_string(lbl.pos); hay += ' ';
+                        hay += lbl.chrom; hay += ':'; hay += std::to_string(lbl.pos + 1); hay += ' ';
                         hay += lbl.variantId; hay += ' ';
                         if (!lbl.labels.empty()) hay += lbl.current();
                         hay += ' '; hay += lbl.comment; hay += ' '; hay += lbl.vartype;
@@ -2010,7 +2018,7 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
                             if (hov && !(showing && !canShowTiles)) ImGui::SetTooltip(showing ? "Back to tiles" : "Show in alignment view");
                             ImGui::SameLine(0, 2.0f);
                         }
-                        std::string location = lbl.chrom + ":" + Utils::formatNum(lbl.pos);
+                        std::string location = lbl.chrom + ":" + Utils::formatNum(lbl.pos + 1);
                         const bool chosen = chosenRows.count(i) > 0;
                         if (ImGui::Selectable(location.c_str(), isSelected || chosen,
                                               ImGuiSelectableFlags_None)) {
@@ -2177,7 +2185,7 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
                     ImGui::TextDisabled("Label: "); ImGui::SameLine();
                     ImGui::TextUnformatted(dLbl.labels.empty() ? "-" : dLbl.current().c_str());
                     ImGui::TextDisabled("Pos:   "); ImGui::SameLine();
-                    ImGui::TextUnformatted((dLbl.chrom + ":" + std::to_string(dLbl.pos)).c_str());
+                    ImGui::TextUnformatted((dLbl.chrom + ":" + std::to_string(dLbl.pos + 1)).c_str());
                     ImGui::Separator();
                     ImGui::TextUnformatted("Comment:");
                     ImGui::SetNextItemWidth(-FLT_MIN);

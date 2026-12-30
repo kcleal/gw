@@ -189,7 +189,7 @@ void drawImGuiVariantNav(Manager::GwPlot* plot, bool& redraw) {
             if (from <= lbl.genotypes.size()) details += " ...";
             details += "   ";
         }
-        details += lbl.chrom + ":" + Utils::formatNum(lbl.pos);
+        details += lbl.chrom + ":" + Utils::formatNum(lbl.pos + 1);
     }
     const float padX = full ? 12.0f : 8.0f, padY = full ? 5.0f : 3.0f, gap = 14.0f;
     const ImVec2 labelSize = ImGui::CalcTextSize(label.c_str());
