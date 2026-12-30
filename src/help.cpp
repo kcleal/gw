@@ -209,6 +209,7 @@ A group sorts every region shown. A position sorts the regions that contain it; 
 + supplementary | Supplementary alignments
 + duplicate | Duplicates
 + split | Reads with a supplementary alignment
++ pangenome | Haplotypes worked out by the Pangenome window, for reads without HP tags
 + none | Back to the usual order
 > sort pos              # the base at the centre line
 > sort hap
@@ -384,7 +385,7 @@ With an index, that file gets the given share of the height and the others divid
 > bam-height equal
 )"},
     {"dock", "", "on/off?", "Dock the side panels on the right, or float them", C::Layout, NoFlags, R"(
-This applies to Tools, the Variants table, the Circos plot and the info popups, for this session. The dock_windows setting is permanent.
+This applies to Tools, the Variants table, the Circos plot and the info popups, for this session, and to the Pangenome window, which docks under the reads. The dock_windows setting is permanent.
 > dock
 > dock on
 )"},
@@ -527,6 +528,32 @@ Zoom with the wheel or the magnifier buttons; the target button zooms to the reg
 )"},
     {"grid", "", "width x height", "Set how many variant images are shown at once", C::Variants, BasicMenu, R"(
 > grid 8x8     # 64 images
+)"},
+    {"pangenome", "", "on/off/file?", "Compare your haplotypes with a pangenome", C::Variants, NoFlags, R"(
+Opens a window with a row for each haplotype of the sample, its variants, and how much of a pangenome has them. The haplotypes come from HP tags or, without them, are the likeliest by the reads and the pangenome. Works for long and short reads.
+On each row are the assembly most like it, the share of SNVs and SVs the two have in common, and how many of its variants are not in the pangenome. Click a variant for its reads and the assemblies with it.
+The HPRC minigraph-cactus graph on the open genome (GRCh38 or CHM13) is streamed. Any other VCF with genotypes will do, compressed with bgzip and indexed with 'tabix -p vcf': from vg deconstruct, or a phased panel.
+> pangenome                    # open or close
+> pangenome graph.vcf.gz       # use this file or URL
+> pangenome default            # back to the HPRC graph
+> pangenome hap HG00438#1      # compare with this assembly; 'none' stops
+> pangenome colour type        # colour variants as in the reads
+> pangenome colour differences # colour what is not shared, as it starts
+> pangenome haplotypes 4       # draw up to so many, 2 to 8, for a polyploid without HP tags; needs long reads
+> pangenome next               # the dialog on the next variant; or 'prev'
+> pangenome dock off           # float the window; it starts docked under the reads
+> pangenome options on         # the row of options in the window
+Options changed in the window are kept for the next run; those set by a command are not. With the pangenome read, clicking an insertion in a read, or a variant of a VCF track, tells how many of the assemblies have it.
+# The graph
+> pangenome graph on           # under the haplotypes; 'only', without them
+> pangenome variants off       # hide the haplotypes and show the graph
+> pangenome support on         # count the reads on the paths at each site
+> pangenome paths haplotypes   # where reads have HP tags, the path most reads of each haplotype are on
+> pangenome paths all          # every path a read is on
+> pangenome alleles 4          # paths off the reference drawn at each site
+> pangenome ends both          # a curve at both ends of a path; or 'one'
+> pangenome min-support 2      # reads a path needs to count as supported; 'auto' is 1 in 20 of those across it
+> pangenome align              # the dialog on the largest path in view that reads are on; clicking a path does the same
 )"},
     {"tiles", "", "on/off?", "Switch between variant images and the alignment view", C::Variants, BasicMenu, R"(
 Needs a variant file opened as images, e.g. with 'load tiled variants.vcf'. TAB does the same.

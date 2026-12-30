@@ -887,12 +887,31 @@ static ImU32 baseColour(char b, const Themes::BaseTheme& t) {
     }
 }
 
+// How much of the pangenome has the insertion clicked: the length most of the reads have
+static std::string insPileFrequency(const Manager::GwPlot::ReadPopup& rp) {
+    if (rp.insPile.empty() || rp.insPilePos < 0) return "";
+    std::vector<int> lens;
+    for (const auto& r : rp.insPile) lens.insert(lens.end(), (size_t)std::max(1, r.reads), (int)r.seq.size());
+    std::sort(lens.begin(), lens.end());
+    for (const auto& r : rp.insPile)
+        if (r.clicked) return PangenomeView::frequencyOf(rp.chrom, rp.insPilePos, 'I', (int)r.seq.size(), r.seq);
+    return PangenomeView::frequencyOf(rp.chrom, rp.insPilePos, 'I', lens[lens.size() / 2], "");
+}
+
+static void pangenomeLine(const std::string& known) {
+    ImGui::TextDisabled("Pangenome");
+    ImGui::SameLine();
+    ImGui::TextUnformatted(known.c_str());
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("Assemblies of the pangenome that have it");
+}
+
 // Every loaded read's insertion at the clicked site, stacked and left-aligned, longest first
 static float insPileHeight(const Manager::GwPlot::ReadPopup& rp, float lineH) {
     if (rp.insPile.empty()) return 0.0f;
     const int shown = std::min<int>((int) rp.insPile.size(), 12);
     const float button = rp.insPilePos >= 0 ? ImGui::GetTextLineHeightWithSpacing() : 0.0f;  // "Open in view"
-    return ImGui::GetFrameHeightWithSpacing() + button + shown * lineH + ImGui::GetStyle().ScrollbarSize + 8.0f;
+    const float known = insPileFrequency(rp).empty() ? 0.0f : ImGui::GetTextLineHeightWithSpacing();
+    return ImGui::GetFrameHeightWithSpacing() + known + button + shown * lineH + ImGui::GetStyle().ScrollbarSize + 8.0f;
 }
 
 // ── Expanding insertions from the read popup ────────────────────────────────
@@ -1031,7 +1050,10 @@ static std::string drawInsertionPile(const Manager::GwPlot* plot, const Manager:
         std::snprintf(head, sizeof(head), "Insertions at %s: %d of %d reads, %zu-%zu bp###inspile", rp.insPileLocus.c_str(),
                       rp.insPileReads, std::max(rp.insPileSpanning, rp.insPileReads), minLen, maxLen);
     }
-    if (!ImGui::CollapsingHeader(head, ImGuiTreeNodeFlags_DefaultOpen)) return command;
+    const bool pileOpen = ImGui::CollapsingHeader(head, ImGuiTreeNodeFlags_DefaultOpen);
+    const std::string known = insPileFrequency(rp);
+    if (!known.empty()) pangenomeLine(known);
+    if (!pileOpen) return command;
     if (!plot->remoteCommand && rp.insPilePos >= 0 && !rp.chrom.empty()) {
         const bool open = insertionExpanded(plot, rp.chrom, rp.insPilePos);
         if (ImGui::SmallButton(open ? "Close in view##inspileexp" : "Open in view##inspileexp")) {
@@ -2433,6 +2455,20 @@ void drawImGuiInfoPopup(Manager::GwPlot* plot) {
         return needW;
     }
 
+// How much of the pangenome has the variant clicked: of the lines there, the nearest to the click
+static std::string trackFrequency(const Manager::GwPlot::TrackPopup& tp) {
+    std::string best;
+    long long least = LLONG_MAX;
+    std::istringstream in(tp.details);
+    for (std::string line; std::getline(in, line);) {
+        const size_t t = line.find('\t');
+        if (line.empty() || line[0] == '#' || t == std::string::npos) continue;
+        const long long off = std::llabs(std::atoll(line.c_str() + t + 1) - 1 - tp.clickPos);
+        if (off < least) { least = off; best = line; }
+    }
+    return best.empty() ? "" : PangenomeView::frequencyOfVcf(best);
+}
+
 void drawImGuiTrackPopup(Manager::GwPlot* plot) {
     popupTheme = &plot->opts.theme;
         if (plot->trackPopups.empty()) return;
@@ -2599,6 +2635,13 @@ void drawImGuiTrackPopup(Manager::GwPlot* plot) {
                     ImGui::PopStyleVar();
                 }
                 ImGui::EndTable();
+            }
+            if (tp.isVcf) {
+                const std::string known = trackFrequency(tp);
+                if (!known.empty()) {
+                    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + style.CellPadding.x);
+                    pangenomeLine(known);
+                }
             }
 
             float fitW = ImGui::GetWindowWidth();  // widened when feature data opens

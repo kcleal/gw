@@ -39,6 +39,7 @@
 #include "share.h"
 #include "menu_components/imgui/imgui_circos.h"
 #include "help.h"
+#include "menu_components/imgui/imgui_pangenome.h"
 #include "term_out.h"
 #include "themes.h"
 
@@ -3305,6 +3306,141 @@ namespace Commands {
     }
 
     // max-view [size | off]: beyond this region length, show sampled coverage and no reads
+    // pangenome [on|off]; pangenome <vcf.gz | url> | default; pangenome hap <name> | none;
+    // pangenome support [on|off]: count the loaded reads on each bubble's alleles;
+    // pangenome graph on|off|only: the graph under the haplotype rows, or without them;
+    // pangenome variants on|off: the haplotype rows; without them, the graph;
+    // pangenome colour differences|type: what stands out in the rows and the graph;
+    // pangenome paths all|haplotypes: in a phased BAM, every path or each haplotype's;
+    // pangenome alleles <n>; pangenome haplotypes <n>: rows for up to so many, without HP tags
+    Err pangenome_command(Plot* p, const std::vector<std::string>& parts, std::ostream& out) {
+        auto& s = Menu::PangenomeView::state();
+        Menu::PangenomeView::loadOptions(p);  // a command goes over what was kept, for this run
+        const std::string sub = parts.size() > 1 ? parts[1] : "";
+        if (sub.empty() || sub == "on" || sub == "off") {
+            p->pangenomeOpen = sub.empty() ? !p->pangenomeOpen : sub == "on";
+        } else if (sub == "hap") {
+            if (parts.size() < 3) {
+                out << termcolor::red << "Error:" << termcolor::reset << " expected a haplotype e.g. 'pangenome hap HG00438#1', or 'pangenome hap none'\n";
+                return Err::SILENT;
+            }
+            s.hap = -1;
+            s.hapWanted.clear();
+            if (parts[2] != "none") {
+                s.hapWanted = parts[2];
+                if (s.source && !s.job) {
+                    for (size_t h = 0; h < s.source->haplotypes.size(); ++h)
+                        if (s.source->haplotypes[h] == parts[2] || s.source->haplotypes[h] == parts[2] + "#1") { s.hap = (int)h; s.hapWanted.clear(); break; }
+                }
+            }
+            p->pangenomeOpen = true;
+        } else if (sub == "haplotypes") {
+            int n = 0;
+            try { n = std::stoi(parts.at(2)); } catch (...) {}
+            if (n < 2 || n > SampleHaplotypes::mostHaps) {
+                out << termcolor::red << "Error:" << termcolor::reset << " expected a number from 2 to " << SampleHaplotypes::mostHaps << " e.g. 'pangenome haplotypes 4'\n";
+                return Err::SILENT;
+            }
+            s.maxHaps = n;
+            p->pangenomeOpen = true;
+        } else if (sub == "support") {
+            const std::string v = parts.size() > 2 ? parts[2] : "";
+            if (!v.empty() && v != "on" && v != "off") {
+                out << termcolor::red << "Error:" << termcolor::reset << " expected 'pangenome support on' or 'off'\n";
+                return Err::SILENT;
+            }
+            s.showSupport = v.empty() ? !s.showSupport : v == "on";
+            p->pangenomeOpen = true;
+        } else if (sub == "paths") {
+            const std::string v = parts.size() > 2 ? parts[2] : "";
+            if (v != "all" && v != "haplotypes") {
+                out << termcolor::red << "Error:" << termcolor::reset << " expected 'pangenome paths all' or 'haplotypes'\n";
+                return Err::SILENT;
+            }
+            s.allPaths = v == "all";
+            p->pangenomeOpen = true;
+        } else if (sub == "min-support") {
+            try {
+                s.minSupport = parts.at(2) == "auto" ? 0 : std::clamp(std::stoi(parts.at(2)), 1, 20);
+            } catch (...) {
+                out << termcolor::red << "Error:" << termcolor::reset << " expected a number or 'auto' e.g. 'pangenome min-support 2'\n";
+                return Err::SILENT;
+            }
+            p->pangenomeOpen = true;
+        } else if (sub == "graph") {
+            const std::string v = parts.size() > 2 ? parts[2] : "";
+            if (!v.empty() && v != "on" && v != "off" && v != "only") {
+                out << termcolor::red << "Error:" << termcolor::reset << " expected 'pangenome graph on', 'off' or 'only'\n";
+                return Err::SILENT;
+            }
+            s.showGraph = v.empty() ? !s.showGraph : v != "off";
+            s.showRows = v != "only";
+            p->pangenomeOpen = true;
+        } else if (sub == "variants") {
+            const std::string v = parts.size() > 2 ? parts[2] : "";
+            if (!v.empty() && v != "on" && v != "off") {
+                out << termcolor::red << "Error:" << termcolor::reset << " expected 'pangenome variants on' or 'off'\n";
+                return Err::SILENT;
+            }
+            s.showRows = v.empty() ? !s.showRows : v == "on";
+            if (!s.showRows) s.showGraph = true;
+            p->pangenomeOpen = true;
+        } else if (sub == "colour" || sub == "color") {
+            const std::string v = parts.size() > 2 ? parts[2] : "";
+            if (v != "differences" && v != "type" && v != "shared") {  // 'shared': what 'type' was called
+                out << termcolor::red << "Error:" << termcolor::reset << " expected 'pangenome colour differences' or 'type'\n";
+                return Err::SILENT;
+            }
+            s.colourDiffs = v == "differences";
+            p->pangenomeOpen = true;
+        } else if (sub == "align") {
+            s.alignWanted = s.showGraph = true;
+            p->pangenomeOpen = true;
+        } else if (sub == "next" || sub == "prev") {
+            s.stepWanted = sub == "next" ? 1 : -1;
+            p->pangenomeOpen = true;
+        } else if (sub == "options") {
+            const std::string v = parts.size() > 2 ? parts[2] : "";
+            if (!v.empty() && v != "on" && v != "off") {
+                out << termcolor::red << "Error:" << termcolor::reset << " expected 'pangenome options on' or 'off'\n";
+                return Err::SILENT;
+            }
+            s.showOptions = v.empty() ? !s.showOptions : v == "on";
+            p->pangenomeOpen = true;
+        } else if (sub == "dock") {
+            const std::string v = parts.size() > 2 ? parts[2] : "";
+            if (!v.empty() && v != "on" && v != "off") {
+                out << termcolor::red << "Error:" << termcolor::reset << " expected 'pangenome dock on' or 'off'\n";
+                return Err::SILENT;
+            }
+            p->pangenomeDocked = v.empty() ? !(p->pangenomeOpen && p->pangenomeDocked) : v == "on";
+            p->pangenomePathsDocked = p->pangenomeDocked;
+            p->pangenomeOpen = true;
+        } else if (sub == "ends") {
+            const std::string v = parts.size() > 2 ? parts[2] : "";
+            if (v != "one" && v != "both") {
+                out << termcolor::red << "Error:" << termcolor::reset << " expected 'pangenome ends one' or 'both'\n";
+                return Err::SILENT;
+            }
+            s.bothEnds = v == "both";
+            p->pangenomeOpen = true;
+        } else if (sub == "alleles") {
+            try {
+                s.maxAlleles = std::clamp(std::stoi(parts.at(2)), 1, 12);
+            } catch (...) {
+                out << termcolor::red << "Error:" << termcolor::reset << " expected a number e.g. 'pangenome alleles 4'\n";
+                return Err::SILENT;
+            }
+            p->pangenomeOpen = true;
+        } else {
+            s.requested = sub == "default" ? "" : sub;
+            Menu::PangenomeView::reset();
+            p->pangenomeOpen = true;
+        }
+        p->redraw = true;
+        return Err::NONE;
+    }
+
     // circos [on|off]; circos chroms chr1,chr2 | all | main | autosomes | variants | default;
     // dock [on|off]: docks or floats Tools, Variants, Circos and the info popups, as the
     // 'dock_windows' setting does, for this session only
@@ -3727,6 +3863,11 @@ namespace Commands {
         if (group == Utils::SortType::NONE && (pos == -1 || parts.size() == 3)) {
             return Err::OPTION_NOT_SUPPORTED;
         }
+        if (group == Utils::SortType::PANGENOME &&
+            (p->mode == Manager::Show::TILED || !Menu::PangenomeView::computePaths(p))) {
+            out << termcolor::red << "Error:" << termcolor::reset << " " << Menu::PangenomeView::state().sortNote << "\n";
+            return Err::SILENT;
+        }
         if (p->mode == Manager::Show::TILED) {
             // Tiles take their regions from the variant file, so the sort is kept on the
             // plot and applied to each tile as it is drawn (the tile cache is cleared below)
@@ -4127,6 +4268,7 @@ namespace Commands {
                 {"center-line", PARAMS { return set_centre_line(p, parts, out); }},
                 {"max-view", PARAMS { return set_max_view(p, parts, out); }},
                 {"circos",   PARAMS { return circos_command(p, parts, out); }},
+                {"pangenome", PARAMS { return pangenome_command(p, parts, out); }},
                 {"dock",     PARAMS { return dock_command(p, parts, out); }},
                 {"track-labels", PARAMS { return set_track_labels(p, parts, out); }},
                 {"track-scroll", PARAMS { return set_track_scroll(p, parts, out); }},

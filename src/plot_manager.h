@@ -151,6 +151,12 @@ namespace Manager {
         bool circosOpen{false};
         bool circosDocked{true};
         bool circosCollapsed{false};
+        // Pangenome window: graph bubbles over the region in view (imgui_pangenome.cpp)
+        bool pangenomeOpen{false};
+        bool pangenomeDocked{true}, pangenomeCollapsed{false};  // docked above the chromosome bar
+        float pangenomeDockHeight{260.0f}, pangenomeTitleHeight{26.0f};  // logical pixels
+        // Its paths dialog, which shares the right-hand dock
+        bool pangenomePathsOpen{false}, pangenomePathsDocked{false}, pangenomePathsCollapsed{false};
         int lastDrawingWidth{0};
         std::string cachedTileLayout;
         // Info popups (Read info, coverage, Track info, Sequence, Amino acids). Docked, each kind
@@ -179,14 +185,22 @@ namespace Manager {
         }
         // Docks or floats Tools, Variants and every kind of info popup ('dock_windows' in .gw.ini)
         void setAllDocked(bool docked) {
-            toolsDocked = labelTableDocked = circosDocked = docked;
+            toolsDocked = labelTableDocked = circosDocked = pangenomeDocked = pangenomePathsDocked = docked;
             for (bool& d : popupDocked) d = docked;
         }
         bool rightDockOpen() const {
             return showUIOverlay && !drawToBackWindow &&
                    ((labelTableDialogOpen && labelTableDocked) || (commandDialogOpen && toolsDocked) ||
                     (circosOpen && circosDocked && !variantTracks.empty()) ||
+                    (pangenomeOpen && pangenomePathsOpen && pangenomePathsDocked) ||
                     dockedPopupsOpen());
+        }
+        // Framebuffer pixels the docked Pangenome window takes between the tracks and the chromosome
+        // bar: no more than leaves the rest of the view to the reads
+        float pangenomeDockSpace() const {
+            if (!pangenomeOpen || !pangenomeDocked || !showUIOverlay || drawToBackWindow || mode != Show::SINGLE) return 0;
+            const float h = (pangenomeCollapsed ? pangenomeTitleHeight : pangenomeDockHeight) * monitorScale;
+            return std::floor(std::min(h, (float)fb_height * 0.6f));
         }
         // Framebuffer width of the right-hand dock, 0 when nothing is docked
         int dockWidth() const {
@@ -663,6 +677,18 @@ namespace Manager {
         // Framebuffer pixels kept free between the tracks and the ideogram for the variant label
         // chip; part of sliderSpace, and 0 unless a variant is open in the alignment view
         float variantChipSpace{0};
+        // The same for the docked Pangenome window, below the chip, with room under it for the
+        // position written over the ideogram at the pointer
+        float pangenomeSpace{0};
+        float wantPangenomeSpace() const {
+            const float dock = pangenomeDockSpace();
+            return dock > 0 ? dock + sliderLabelRoom() : 0;
+        }
+        float sliderLabelRoom() const { return std::max(0.0f, fonts.overlayHeight * 2 - gap * 1.5f); }
+        // With that room there, the band under it is raised by half of it, to the middle of its space
+        float sliderLift() const { return pangenomeSpace > 0 ? std::floor(sliderLabelRoom() * 0.5f) : 0; }
+        // Top of the band with the ideogram and the chromosome names
+        float sliderTop() const { return (float)fb_height - commandBarSpace - gap * 4 - sliderLift(); }
         double uiWakeAt{0};
         unsigned lastScaledMouseEvent{0};
         bool uiHadInput{false};     // ImGui had input events this frame
@@ -693,6 +719,8 @@ namespace Manager {
 
         // State functions
         void fetchRefSeq(Utils::Region &rgn);
+        // Moves a region by a number of bases, loading reads as a drag over the reads does
+        void panRegionBy(int regionIdx, int bases);
         void fetchRefSeqs();
         void addFilter(std::string &filter_str);
         void setLabelChoices(std::vector<std::string> & labels);
@@ -716,6 +744,10 @@ namespace Manager {
 
         // Interactions
         void keyPress(int key, int scancode, int action, int mods);
+        void wheelZoom(bool in, bool byOneBase) {  // of the region selected, as the wheel does over the reads
+            ctrlPress = byOneBase;
+            keyPress(in ? opts.zoom_in : opts.zoom_out, 0, GLFW_PRESS, 0);
+        }
         void viewKey(int key, int mods);
         void mouseButton(int button, int action, int mods);
         void pointerEvent(const std::string& kind, double x, double y, int button, int mods, double dx, double dy);
@@ -728,6 +760,7 @@ namespace Manager {
         void pathDrop(int count, const char** paths);
         bool commandProcessed();
         int commandErrors{0};  // commands that failed; a run without a window then ends with an error
+        BS::thread_pool& threadPool() { return pool; }  // for work done within a frame, by parts of the menu
 
         // Adds a command's output to the Output window's history (kept to the last 64 KB) and
         // marks it as the newest output

@@ -41,7 +41,7 @@ void drawImGuiChromosomeList(Manager::GwPlot* plot, bool& redraw) {
     static std::vector<ChromEntry> entries;
     const float ms = plot->monitorScale;
     const float gap = plot->gap;
-    const float top = (plot->fb_height - plot->commandBarSpace - gap * 3) / ms;
+    const float top = (plot->sliderTop() + gap) / ms;
     const float height = (gap * 2) / ms;
 
     // One hit area per region, matching where drawChromLocation writes the name

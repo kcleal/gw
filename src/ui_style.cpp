@@ -131,8 +131,8 @@ namespace Themes {
             const ImVec4 bg = fromSk(theme.bgPaint.getColor());
             const ImVec4 menu = fromSk(theme.bgMenu.getColor());
             p.light = luma(bg) > 0.5f;
-            // Panels sit on the more extreme of the two backgrounds: near-black on dark themes
-            // (slate's menu background is black), near-white on light ones
+            // Panels sit on the more extreme of the two backgrounds: the darker on dark themes
+            // (slate's menu background is), the lighter on light ones
             const ImVec4 base = p.light ? (luma(menu) > luma(bg) ? menu : bg)
                                         : (luma(menu) < luma(bg) ? menu : bg);
             p.canvas = bg;
@@ -214,8 +214,8 @@ namespace Themes {
             c[ImGuiCol_WindowBg]             = p.panel;
             c[ImGuiCol_ChildBg]              = clear;
             c[ImGuiCol_PopupBg]              = p.popup;
-            // Window outlines need more weight than dividers to show on a light canvas
-            c[ImGuiCol_Border]               = p.light ? mix(p.border, p.text, 0.2f) : p.border;
+            // Window outlines need more weight than dividers, the more so on a light canvas
+            c[ImGuiCol_Border]               = mix(p.border, p.text, p.light ? 0.3f : 0.24f);
             c[ImGuiCol_BorderShadow]         = clear;
             c[ImGuiCol_FrameBg]              = p.card;
             c[ImGuiCol_FrameBgHovered]       = p.hover;

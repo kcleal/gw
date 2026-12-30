@@ -934,6 +934,8 @@ namespace Segs {
         return key;
     }
 
+    int (*pangenomePathOf)(const Align&) = nullptr;
+
     void setAlignSortCode(Align &a, Utils::SortType sort_state, int target_pos, char ref_base) {
         // The group of the read (strand, haplotype, ...) is stored in the first 6 bits (POS_MASK)
         // If the base is non-reference, then its number encoding is added after 6th bit
@@ -976,6 +978,9 @@ namespace Segs {
                 break;
             case Utils::SortType::SPLIT:
                 a.sort_tag = (a.has_SA || (flag & BAM_FSUPPLEMENTARY)) ? 1 : 0;
+                break;
+            case Utils::SortType::PANGENOME:
+                a.sort_tag = pangenomePathOf ? std::clamp(pangenomePathOf(a), 0, POS_MASK) : 0;
                 break;
             default:
                 break;
@@ -1192,7 +1197,8 @@ namespace Segs {
             return;
         }
         if (re_sort) {
-            orderSortLevels(rc, (rc.region->sortOption & Utils::SortType::HP) != 0);
+            orderSortLevels(rc, (rc.region->sortOption & Utils::SortType::HP) != 0 ||
+                                Utils::sortGroup(rc.region->sortOption) == Utils::SortType::PANGENOME);
         }
         if ((int)ls.size() != ylim + (vScroll * n_cats)) {
             ls.resize(ylim + (vScroll * n_cats), EMPTY_LEVEL_START);
@@ -1621,7 +1627,8 @@ namespace Segs {
                 if (std::find(rc.sortLevels.begin(), rc.sortLevels.end(), cat) == rc.sortLevels.end())
                     rc.sortLevels.push_back(cat);
             }
-            orderSortLevels(rc, (sortReadsBy & Utils::SortType::HP) != 0);
+            orderSortLevels(rc, (sortReadsBy & Utils::SortType::HP) != 0 ||
+                                Utils::sortGroup((Utils::SortType)sortReadsBy) == Utils::SortType::PANGENOME);
         }
         int categories = categorical ? std::max(1, (int)rc.sortLevels.size()) : 1;
         int hiddenRows = scroll * categories;
@@ -1722,7 +1729,8 @@ namespace Segs {
                 if (std::find(rc.sortLevels.begin(), rc.sortLevels.end(), cat) == rc.sortLevels.end())
                     rc.sortLevels.push_back(cat);
             }
-            orderSortLevels(rc, (sortReadsBy & Utils::SortType::HP) != 0);
+            orderSortLevels(rc, (sortReadsBy & Utils::SortType::HP) != 0 ||
+                                Utils::sortGroup((Utils::SortType)sortReadsBy) == Utils::SortType::PANGENOME);
         }
         const int categories = categorical ? std::max(1, (int)rc.sortLevels.size()) : 1;
         const int hiddenRows = scroll * categories;

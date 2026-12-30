@@ -137,10 +137,16 @@ namespace Utils {
         SUPPLEMENTARY = 64,
         DUP_FLAG = 80,       // not DUPLICATE: that is a macro in the Windows headers (nb30.h)
         SPLIT = 96,          // has an SA tag or is supplementary
+        PANGENOME = 112,     // path through the pangenome bubbles the read fits (Pangenome window)
     };
 
     inline SortType sortGroup(SortType s) { return static_cast<SortType>(s & ~POS); }
     inline SortType sortWithPos(SortType s) { return static_cast<SortType>(s | POS); }
+
+    // Groups of the PANGENOME sort that are the sample's haplotypes, up to eight from PATH_HAP_A,
+    // as the Pangenome window works them out, and not paths (which are numbered from 1). Groups go
+    // up to 63
+    constexpr int PATH_HAP_A = 55, PATH_HAP_NONE = 63;
 
     struct SortGroupInfo {
         SortType type;
