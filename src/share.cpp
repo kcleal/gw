@@ -351,8 +351,8 @@ namespace Share {
         }
         for (const auto& r : plot.regions) {
             if (r.sortOption == Utils::SortType::NONE || bams.empty()) continue;
-            const std::string words = Utils::sortWords(r.sortOption);
-            out.push_back("sort" + (words.empty() ? "" : " " + words) + (r.sortOption & Utils::SortType::POS ? " " + std::to_string(r.sortPos) : ""));
+            const std::string sort = Utils::sortForLink(r.sortOption, r.sortPos);
+            if (!sort.empty()) out.push_back(sort);
             break;
         }
         // Nothing in view: start on the first chromosome rather than an empty page

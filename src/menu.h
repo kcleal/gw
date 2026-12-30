@@ -42,6 +42,7 @@
 
 #include "menu_components/imgui/imgui_circos.h"  // drawImGuiCircos, visitVariantRow
 #include "menu_components/imgui/imgui_variant_queue.h"
+#include "menu_components/imgui/imgui_pangenome.h"  // drawImGuiPangenome
 
 
 namespace Manager { class GwPlot; }  // forward declaration

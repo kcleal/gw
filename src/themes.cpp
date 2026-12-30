@@ -546,7 +546,7 @@ namespace Themes {
         fcTrack.setARGB(220, 227, 232, 255);
         bgPaint.setARGB(255, 45, 45, 48);
         bgPaintTiled.setARGB(255, 25, 25, 28);
-        bgMenu.setARGB(255, 0, 0, 0);
+        bgMenu.setARGB(255, 31, 31, 34);
         fcNormal.setARGB(255, 93, 92, 99);
         fcDel.setARGB(255, 185, 25, 25);
         fcIns.setARGB(255, 128, 91, 240);

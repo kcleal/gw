@@ -5,6 +5,9 @@
 #include <cstring>
 #include "htslib/bgzf.h"
 #include "htslib/faidx.h"
+#include "htslib/tbx.h"
+#include <random>
+#include <thread>
 #include <fstream>
 #include <filesystem>
 #include <chrono>
@@ -14,6 +17,7 @@
 #include <set>
 #include "plot_manager.h"
 #include "menu.h"
+#include "menu_components/imgui/imgui_pangenome.h"
 #include "plot_commands.h"
 #include "term_out.h"
 #include "base_counts.h"
@@ -3200,6 +3204,14 @@ static void testWebLink() {
     run("sort tag RG 1500");
     link = WebLink::make(plot);
     assert(has("cmd=sort tag RG 1500"));
+    // Pangenome paths need its window, so a link has the position alone. The two sorts are not taken for each other
+    plot.regions[0].sortOption = Utils::sortWithPos(Utils::SortType::PANGENOME);
+    assert(!Utils::isTagSort(plot.regions[0].sortOption) && Utils::sortWords(plot.regions[0].sortOption) == "pangenome");
+    assert(Utils::sortGroup(Utils::sortByTag("RG")) != Utils::SortType::PANGENOME && Utils::sortWords(Utils::sortByTag("RG")) == "tag RG");
+    link = WebLink::make(plot);
+    assert(has("cmd=sort 1500"));
+    run("sort tag RG 1500");
+    link = WebLink::make(plot);
     text = run("web-link");
     assert(text.find(link.url) == 0 + text.find("https://") && text.find("hunter2") == std::string::npos && text.find("Signature") == std::string::npos);
     // A variant file moves the view when it opens, so the place follows it
@@ -3219,6 +3231,484 @@ static void testWebLink() {
     std::cout << "Web link: ok\n";
 }
 
+// The Pangenome window over a small graph: two bubbles, and reads on the reference, on an
+// alternative path, and with a sequence the graph does not have
+static void testPangenomePaths() {
+    namespace PV = Menu::PangenomeView;
+    const std::string base = (std::filesystem::temp_directory_path() /
+        ("gw-pangenome-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))).string();
+    const std::string fa = base + ".fa", bam = base + ".bam", vcf = base + ".vcf.gz";
+    std::mt19937 rng(7);
+    auto random = [&](int n) { std::string s; for (int i = 0; i < n; ++i) s += "ACGT"[rng() % 4]; return s; };
+    const std::string ref = random(4000), alt = random(200), alt2 = random(60), novel = random(300);
+    // Alleles one base from those: one read has the first, as an error would give; two the second
+    std::string altErr = alt, alt2Kept = alt2;
+    altErr[100] = altErr[100] == 'A' ? 'C' : 'A';
+    alt2Kept[30] = alt2Kept[30] == 'A' ? 'C' : 'A';
+    // and two reads halfway between that and another allele, two bases from the commonest
+    std::string alt2Third = alt2, alt2Both = alt2Kept;
+    alt2Third[10] = alt2Both[10] = alt2[10] == 'A' ? 'C' : 'A';
+    std::ofstream(fa) << ">chr1\n" << ref << "\n";
+    assert(fai_build(fa.c_str()) == 0);
+    {   // 100 bases at 1000 replaced by 200, or deleted; and 60 bases inserted at 1600
+        BGZF* f = bgzf_open(vcf.c_str(), "w");
+        std::string text = "##fileformat=VCFv4.2\n##contig=<ID=chr1,length=4000>\n##INFO=<ID=AT,Number=R,Type=String,Description=\"Walks\">\n"
+            "##INFO=<ID=LV,Number=1,Type=Integer,Description=\"Level\">\n##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Genotype\">\n"
+            "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS1\tS2\tS3\n";
+        text += "chr1\t1000\t>1>4\t" + ref.substr(999, 101) + "\t" + ref[999] + alt + "," + ref[999] + "," + ref[999] + altErr + "\t60\t.\tAT=>1>2>4,>1>3>4,>1>4,>1>8>4;LV=0\tGT\t0|1\t0|0\t2|3\n";
+        text += "chr1\t1600\t>5>7\t" + ref.substr(1599, 1) + "\t" + ref[1599] + alt2 + "," + ref[1599] + alt2Kept + "," + ref[1599] + alt2Third + "\t60\t.\tAT=>5>7,>5>6>7,>5>9>7,>5>10>7;LV=0\tGT\t0|1\t0|3\t0|2\n";
+        assert(bgzf_write(f, text.data(), text.size()) == (ssize_t)text.size() && bgzf_close(f) == 0);
+        assert(tbx_index_build(vcf.c_str(), 0, &tbx_conf_vcf) == 0);
+    }
+    {
+        auto* out = sam_open(bam.c_str(), "wb");
+        const std::string head = "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:4000\n";
+        auto* hdr = sam_hdr_parse(head.size(), head.c_str());
+        assert(out && hdr && sam_hdr_write(out, hdr) >= 0);
+        for (int i = 0; i < 30; ++i) {  // enough that reads are listed only under the paths opened
+            const int kind = i < 16 ? 0 : i < 26 ? 1 : 2;
+            const std::string seq = kind == 0 ? ref.substr(500, 1500) : kind == 1 ? ref.substr(500, 500) + (i == 25 ? altErr : alt) + ref.substr(1100, 500) + (i < 18 ? alt2Kept : i < 20 ? alt2Both : alt2) + ref.substr(1600, 400)
+                                                                                  : ref.substr(500, 600) + novel + ref.substr(1100, 900);
+            const std::string cigar = kind == 0 ? "1500M" : kind == 1 ? "600M100I500M60I400M" : "600M300I900M";
+            const std::string text = "r" + std::to_string(i) + "\t0\tchr1\t501\t60\t" + cigar + "\t*\t0\t0\t" + seq + "\t" + std::string(seq.size(), 'I') + "\tHP:i:" + (kind == 0 ? "1" : "2");
+            kstring_t line{0, 0, nullptr};
+            kputs(text.c_str(), &line);
+            auto* rec = bam_init1();
+            assert(sam_parse1(&line, hdr, rec) >= 0 && sam_write1(out, hdr, rec) >= 0);
+            bam_destroy1(rec);
+            free(line.s);
+        }
+        sam_hdr_destroy(hdr);
+        assert(sam_close(out) == 0 && sam_index_build(bam.c_str(), 0) == 0);
+    }
+    Themes::IniOptions options;
+    options.threads = 1;
+    options.ylim = 40;
+    std::vector<std::string> paths{bam}, tracks;
+    std::vector<Utils::Region> regions{Utils::Region("chr1", 800, 1900)};
+    std::string faPath = fa;
+    Manager::GwPlot plot(faPath, paths, options, regions, tracks);
+    plot.terminalOutput = false;
+    plot.setImageSize(1200, 800);
+    plot.makeRasterSurface();
+    plot.monitorScale = 1;
+    plot.processed = false;
+    plot.drawScreen();
+    PV::State& s = PV::state();
+    s.requested = vcf;
+    s.allPaths = true;  // path by path first, then by haplotype
+    s.showRows = false;  // the graph by itself; the haplotype rows are further on
+    // It starts docked, whatever dock_windows is, and its dialog does not
+    assert(!options.dock_windows && plot.pangenomeDocked && !plot.pangenomePathsDocked && !plot.toolsDocked);
+    plot.pangenomeDocked = false;  // floating first
+    plot.pangenomeOpen = true;
+
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = {1200, 800};
+    io.DeltaTime = 0.1f;
+    unsigned char* px; int w, h;
+    io.Fonts->GetTexDataAsRGBA32(&px, &w, &h);
+    auto frame = [&]() {
+        bool redraw = false;
+        ImGui::NewFrame();
+        Menu::drawImGuiPangenome(&plot, redraw);
+        ImGui::Render();
+        if (redraw || plot.redraw) { plot.processed = false; plot.drawScreen(); plot.redraw = false; }
+    };
+    auto move = [&](float x, float y) { io.AddMousePosEvent(x, y); frame(); frame(); };
+    auto click = [&](float x, float y) {
+        move(x, y);
+        for (int k = 0; k < 6; ++k) frame();  // apart from the click before, not a double-click
+        io.AddMouseButtonEvent(0, true); frame();
+        io.AddMouseButtonEvent(0, false); frame(); frame();
+    };
+    for (int i = 0; i < 500 && !(s.window && !s.support.empty()); ++i) { frame(); std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+    assert(s.error.empty() && s.window && s.window->bubbles.size() == 2);
+    frame();
+    const PV::Support& sp = s.support.at(0);
+    assert(sp.counted && sp.spanning == 30 && sp.reads == (std::vector<int>{16, 10, 0, 0}) && sp.unexplained == 4);
+    assert(!s.align.open);  // only on a click
+    // A lone read a base closer to another allele goes where the rest are; reads alike keep theirs
+    assert(s.support.at(1).reads == (std::vector<int>{20, 6, 4, 0}));
+
+    auto item = [&](int bubble, int allele) {
+        for (auto it = s.items.rbegin(); it != s.items.rend(); ++it)
+            if (it->bubble == bubble && it->allele == allele) return ImVec2((it->min.x + it->max.x) * 0.5f, (it->min.y + it->max.y) * 0.5f);
+        assert(false);
+        return ImVec2();
+    };
+    auto marked = [&]() { int n = 0; for (auto& cl : plot.collections) for (auto& r : cl.readQueue) n += (r.edge_type & Segs::EDGE_PATH) != 0; return n; };
+    // The control of the dialog with this label, found by pointing along its top row
+    auto press = [&](const char* label) {
+        ImGuiWindow* win = ImGui::FindWindowByName("Pangenome paths###pangenome_paths");
+        assert(win);
+        const ImGuiID id = win->GetID(label);
+        const float y = win->InnerRect.Min.y + win->WindowPadding.y + ImGui::GetFrameHeight() * 0.5f;
+        for (float x = win->Pos.x + 4; x < win->Pos.x + win->Size.x; x += 6) {
+            move(x, y);
+            if (ImGui::GetCurrentContext()->HoveredId == id) { click(x, y); return; }
+        }
+        assert(false && "control not found");
+    };
+    // A click on an allele opens the dialog on it: paths numbered by reads, HP counts, its reads marked
+    ImVec2 p = item(0, 1);
+    click(p.x, p.y);
+    assert(s.align.open && s.align.bi == 0 && s.align.allele == 1 && s.align.paths.size() == 4);
+    assert(s.align.paths[0].number == 1 && s.align.paths[0].allele == 0 && s.align.paths[0].reads.size() == 16 && s.align.paths[0].hp1 == 16);
+    assert(s.align.paths[1].number == 2 && s.align.paths[1].allele == 1 && s.align.paths[1].reads.size() == 10 && s.align.paths[1].hp2 == 10);
+    assert(s.align.paths[1].moved == 1 && s.align.paths[1].reads.back().qname == "r25" && s.align.paths[1].reads.back().closest == 3 && s.align.paths[1].reads.back().over == 1);
+    assert(s.align.paths[2].number == 0 && s.align.unlike.size() == 4 && s.align.unlike[0].length == 400);
+    assert(marked() == 10);
+    plot.processed = false; plot.drawScreen();  // reads loaded again keep their marks
+    assert(marked() == 10);
+    // It opens clear of its bubble
+    ImGuiWindow* dialog = ImGui::FindWindowByName("Pangenome paths###pangenome_paths");
+    assert(p.x < dialog->Pos.x || p.x > dialog->Pos.x + dialog->Size.x);
+    // A read listed is laid against its path, which it matches throughout
+    for (float y = dialog->Pos.y + 80; y < dialog->Pos.y + dialog->Size.y && s.align.qname.empty(); y += 8) click(dialog->Pos.x + 120, y);
+    assert(!s.align.qname.empty() && s.align.mismatches == 0 && s.align.insertedBases == 0 && s.align.deletedBases == 0);
+    // The reads in the listed order, those not in the graph in no group
+    press("Sort reads by these paths");
+    assert(s.sortSite && plot.regions[0].sortOption == Utils::SortType::PANGENOME);
+    for (auto& cl : plot.collections)
+        for (auto& r : cl.readQueue) {
+            const int i = std::stoi(bam_get_qname(r.delegate) + 1);
+            assert(Segs::pangenomePathOf(r) == (i < 16 ? 1 : i < 26 ? 2 : 0));
+        }
+    // On to the next bubble, the sort with it, and back
+    press("##next_bubble");
+    frame(); frame();
+    assert(s.align.bi == 1 && s.align.allele == 1 && s.sortSite && marked() == 6 && s.align.unlike.empty());
+    for (auto& cl : plot.collections)
+        for (auto& r : cl.readQueue) {
+            const int i = std::stoi(bam_get_qname(r.delegate) + 1);
+            assert(Segs::pangenomePathOf(r) == (i < 16 || i >= 26 ? 1 : i < 20 ? 3 : 2));
+        }
+    press("##prev_bubble");
+    frame();
+    assert(s.align.bi == 0);
+    // The reads on no path are chosen from their count in the graph
+    p = item(0, -1);
+    click(p.x, p.y);
+    assert(s.align.allele == -1 && marked() == 4);
+    // Chosen again it is let go of: no marks, and none at the next bubble either
+    p = item(0, -1);
+    click(p.x, p.y);
+    assert(s.align.open && s.align.allele == PV::noAllele && marked() == 0);
+    press("##next_bubble");
+    frame();
+    assert(s.align.bi == 1 && s.align.allele == PV::noAllele && marked() == 0);
+    p = item(0, 1);
+    click(p.x, p.y);
+    assert(s.align.allele == 1 && marked() == 10);
+    // A click off the alleles lets go as well
+    click(s.canvasMax.x - 5, s.canvasMax.y - 5);
+    assert(s.align.open && s.align.allele == PV::noAllele && marked() == 0);
+    // The reads an allele needs go up with the depth, unless a number is given
+    assert(s.minSupport == 0 && PV::leastReads(10) == 1 && PV::leastReads(30) == 2 && PV::leastReads(300) == 15);
+    s.minSupport = 12;
+    frame();
+    assert(s.support.at(0).reads == (std::vector<int>{16, 0, 0, 0}));
+    s.minSupport = 0;
+    frame();
+    assert(s.support.at(0).reads == (std::vector<int>{16, 10, 0, 0}));
+    // The reads have HP tags: one path for each haplotype, the one most of its reads are on
+    {
+        s.allPaths = false;
+        frame(); frame();
+        const PV::Support& a = s.support.at(0), & b = s.support.at(1);
+        assert(s.phased && a.hap[0].allele == 0 && a.hap[0].on == 16 && a.hap[0].of == 16 && a.hap[0].second == -2);
+        assert(a.hap[1].allele == 1 && a.hap[1].on == 10 && a.hap[1].of == 14 && a.hap[1].second == -2);  // 4 in 14 are too few
+        assert(a.reads == (std::vector<int>{16, 10, 0, 0}));
+        assert(b.hap[1].allele == 1 && b.hap[1].on == 6 && b.reads == (std::vector<int>{20, 6, 0, 0}));  // not the third path
+        // Its label is clicked: the reads of HP 2 that are on it are marked, and no others
+        p = item(0, 1);
+        click(p.x, p.y);
+        assert(s.align.open && s.align.allele == 1 && marked() == 10);
+        assert(s.align.hap[1].allele == 1 && s.align.hapReads[0].empty() && s.align.hapReads[1].size() == 16 && s.align.hapReads[2].size() == 14);
+        assert(s.align.hapReads[2][9].allele == 1 && s.align.hapReads[2][10].allele == -1);  // those off the path are last
+        // One of those is laid against its haplotype's path, and it stays chosen
+        plot.selectedAlign = "r27\t";
+        frame(); frame();
+        assert(s.align.qname == "r27" && s.align.allele == 1 && s.align.against == 1 && s.align.insertedBases > 0 && marked() == 10);
+        // A path neither haplotype takes can still be looked at
+        press("##next_bubble");
+        frame();
+        assert(s.align.bi == 1 && s.align.allele == 1 && marked() == 6);
+        p = item(1, 2);
+        click(p.x, p.y);
+        assert(s.align.allele == 2 && marked() == 4);
+        // Sorted by haplotype, as listed
+        press("Sort reads by haplotype");
+        frame();
+        assert(Utils::sortGroup(plot.regions[0].sortOption) == Utils::SortType::HP);
+        // Reads without a tag are given the haplotype whose path they are closest to. The tags come
+        // off just before the dialog lists the reads, since they are back once those are loaded again
+        press("##prev_bubble");
+        click(s.canvasMax.x - 5, s.canvasMax.y - 5);
+        assert(s.align.allele == PV::noAllele);
+        p = item(0, 1);
+        move(p.x, p.y);
+        for (int k = 0; k < 6; ++k) frame();
+        for (auto& cl : plot.collections)
+            for (auto& r : cl.readQueue) {
+                const std::string q = bam_get_qname(r.delegate);
+                if (q == "r0" || q == "r20" || q == "r27") bam_aux_del(r.delegate, bam_aux_get(r.delegate, "HP"));
+            }
+        click(p.x, p.y);
+        const auto& loose = s.align.hapReads[0];
+        assert(s.align.allele == 1 && loose.size() == 3 && loose[0].qname == "r0" && loose[0].fits == 1 && loose[1].qname == "r20" && loose[1].fits == 2);
+        assert(loose[2].qname == "r27" && loose[2].allele == -1 && loose[2].fits == -1);
+        assert(s.align.hap[0].of == 15 && s.align.hap[1].on == 9 && s.align.hap[1].of == 12);
+        click(s.canvasMax.x - 5, s.canvasMax.y - 5);
+        s.supportKey.clear();
+        s.support.clear();
+        s.allPaths = true;
+        frame(); frame();
+        assert(s.support.at(1).reads == (std::vector<int>{20, 6, 4, 0}));
+    }
+    // Docked, the window is a strip between the reads and the chromosome bar, which stays; the
+    // paths take the right-hand dock
+    {
+        plot.showUIOverlay = true;
+        plot.drawToBackWindow = false;
+        plot.setScaling();
+        const float barTop = plot.sliderTop(), slider = plot.sliderSpace;
+        const int width = plot.drawingWidth();
+        assert(plot.pangenomeDockSpace() == 0);
+        plot.setAllDocked(true);
+        frame();
+        plot.setScaling();
+        frame();
+        ImGuiWindow* win = ImGui::FindWindowByName("Pangenome");
+        dialog = ImGui::FindWindowByName("Pangenome paths###pangenome_paths");
+        assert(plot.pangenomeDockSpace() == plot.pangenomeDockHeight);
+        // The chromosome bar is in the middle of what is left under it, and clicked where it is drawn
+        assert(plot.sliderTop() == barTop - plot.sliderLift() && std::fabs(plot.sliderLift() * 2 - plot.sliderLabelRoom()) <= 2);
+        assert(plot.sliderSpace == slider + plot.pangenomeDockHeight + plot.sliderLabelRoom() && plot.drawingWidth() < width);
+        assert(win->Pos.x == 0 && win->Size.x == plot.drawingWidth() && win->Size.y == plot.pangenomeDockHeight);
+        assert(win->Pos.y >= io.DisplaySize.y - plot.sliderSpace - 1 && win->Pos.y + win->Size.y <= barTop + 1);
+        assert(dialog->Pos.x == plot.drawingWidth() && dialog->Pos.x + dialog->Size.x == io.DisplaySize.x);
+        // It is as high as what it shows needs, until its top edge is dragged to resize it
+        const float needed = plot.pangenomeDockHeight;
+        assert(s.autoHeight && needed > 80);
+        move(300, win->Pos.y + 2);
+        io.AddMouseButtonEvent(0, true); frame();
+        io.AddMousePosEvent(300, win->Pos.y + 2 - 40); frame(); frame();
+        io.AddMouseButtonEvent(0, false); frame();
+        assert(!s.autoHeight && std::abs(plot.pangenomeDockHeight - needed - 40) < 1.5f);
+        // A double-click there goes back
+        move(300, win->Pos.y + 2);
+        for (int k = 0; k < 6; ++k) frame();
+        for (int k = 0; k < 2; ++k) {
+            io.AddMouseButtonEvent(0, true); frame();
+            io.AddMouseButtonEvent(0, false); frame();
+        }
+        frame(); frame();
+        assert(s.autoHeight && std::abs(plot.pangenomeDockHeight - needed) < 1.5f);
+        plot.setAllDocked(false);
+        frame(); frame();
+        assert(plot.pangenomeDockSpace() == 0 && plot.drawingWidth() == width && std::abs(ImGui::FindWindowByName("Pangenome")->Size.y - needed) < 8);
+        plot.showUIOverlay = false;
+        plot.setScaling();
+        frame(); frame();
+    }
+    // The sample's haplotypes: a row each, HP 1 as the reference and HP 2 with its insertions
+    {
+        namespace SH = SampleHaplotypes;
+        PV::RowsView& v = s.rows;
+        s.align.open = false;
+        s.showRows = true;
+        frame();
+        for (int i = 0; i < 500 && !v.result; ++i) { frame(); std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+        frame(); frame();
+        assert(v.result && v.result->tagged && v.result->split && v.result->rows[0].reads == 16 && v.result->rows[1].reads == 14);
+        assert(v.result->rows[0].variants.empty() && v.result->assemblies == 6);
+        auto insertion = [&](const SH::Row& row) {
+            for (size_t i = 0; i < row.variants.size(); ++i) if (row.variants[i].kind == 'I' && row.variants[i].len == 60) return (int)i;
+            return -1;
+        };
+        const int ins = insertion(v.result->rows[1]);
+        assert(ins >= 0);
+        const SH::Variant& x = v.result->rows[1].variants[(size_t)ins];
+        assert(x.n == 10 && x.of == 14 && x.same == 3 && x.called == 6 && !x.both && !x.missing());
+        assert(s.items.empty() || !s.showGraph);  // the graph is not drawn with them, until asked for
+        auto mark = [&]() {
+            for (const auto& it : v.items) if (it.row == 1 && it.variant == ins) return ImVec2(it.x, it.max.y - 3.0f);
+            assert(false);
+            return ImVec2();
+        };
+        // A click opens the dialog and outlines the reads with it; another lets go of them
+        ImVec2 at = mark();
+        click(at.x, at.y);
+        assert(v.open && v.row == 1 && v.variant == ins && !s.align.open && plot.pangenomePathsOpen && marked() == 10);
+        plot.processed = false; plot.drawScreen();
+        assert(marked() == 10);
+        at = mark();
+        click(at.x, at.y);
+        assert(v.open && !v.marked && marked() == 0);
+        click(at.x, at.y);
+        assert(marked() == 10);
+        click(v.max.x - 5, v.min.y + 3);  // and one off the variants
+        assert(v.open && marked() == 0);
+        // Compared with an assembly that has it: HP 1 lacks it, which is a bar under its line. A
+        // click on that keeps the comparison; one off everything ends it
+        {
+            for (size_t h = 0; h < x.has.size() && s.hap < 0; ++h) if (x.has[h] == SH::Same) s.hap = (int)h;
+            assert(s.hap >= 0 && s.colourDiffs);
+            frame(); frame();
+            const PV::RowItem* low = nullptr;
+            for (const auto& it : v.under) {
+                assert(it.variant < (int)v.result->rows[(size_t)it.row].extras.size());
+                const SH::Extra& e = v.result->rows[(size_t)it.row].extras[(size_t)it.variant];
+                assert(e.who[(size_t)s.hap] && e.which[(size_t)s.hap] < e.changes.size());
+                const SH::Extra::Change& c = e.changes[e.which[(size_t)s.hap]];
+                if (it.row == 0 && c.refLen == 0 && c.len == 60) {
+                    assert(c.named && c.have == 3 && c.called == 6 && c.reads > 0 && c.reads <= 16);
+                    low = &it;
+                }
+            }
+            assert(low);
+            const int was = s.hap;
+            const ImVec2 u(low->x, low->max.y - 2.0f);
+            click(u.x, u.y);
+            assert(s.hap == was);
+            s.colourDiffs = false;
+            frame(); frame();
+            assert(!v.under.empty());
+            s.colourDiffs = true;
+            click(v.max.x - 5, v.min.y + 3);
+            assert(s.hap < 0);
+            frame();
+            assert(v.under.empty());
+        }
+        // Zoomed in, the same reads: the result there is still serves
+        const auto before = v.result;
+        plot.regions[0].start = 1200; plot.regions[0].end = 1800;
+        plot.fetchRefSeqs(); plot.processed = false; plot.drawScreen();
+        for (int i = 0; i < 20; ++i) { frame(); std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+        assert(v.result == before && !v.job);
+        plot.regions[0].start = 800; plot.regions[0].end = 1900;
+        plot.fetchRefSeqs(); plot.processed = false; plot.drawScreen();
+        frame(); frame();
+        // The graph under them, and either one's dialog closes the other's
+        s.showGraph = true;
+        for (int k = 0; k < 4; ++k) frame();
+        assert(!s.items.empty() && s.canvasMin.y >= v.max.y - 1 && !v.items.empty());
+        at = mark();
+        click(at.x, at.y);
+        assert(v.open);
+        p = item(0, 1);
+        click(p.x, p.y);
+        assert(s.align.open && !v.open && marked() == 10);
+        s.showGraph = false;
+        frame(); frame();
+        assert(!s.align.open && marked() == 0);
+        // How much of the pangenome has a variant: one of the sample's, one that is not, and none
+        assert(PV::frequencyOf("chr1", 1600, 'I', 60, "") == "3 of 6 (50%)");
+        assert(PV::frequencyOf("chr1", 1000, 'D', 100, "") == "1 of 6 (17%), by size");
+        assert(PV::frequencyOf("chr1", 1300, 'S', 1, "A") == "not found" && PV::frequencyOf("chr2", 1300, 'S', 1, "A").empty());
+        assert(PV::frequencyOfVcf("chr1\t1600\t.\t" + ref.substr(1599, 1) + "\t" + ref[1599] + alt2 + "\t.\t.\t.") == "3 of 6 (50%)");
+        assert(PV::frequencyOfVcf("chr1\t1000\t.\tN\t<DEL>\t.\t.\tSVTYPE=DEL;SVLEN=-100") == "1 of 6 (17%), by size");
+        assert(PV::frequencyOfVcf("chr1\t1000\t.\tN\tN[chr2:50[\t.\t.\t.").empty() && PV::frequencyOfVcf("chr1\tx").empty());
+        // 'Show variants' unticked brings the graph, and both are kept for the next run; what was
+        // not changed by hand is not
+        {
+            std::filesystem::path folder = std::filesystem::temp_directory_path(), none, ini = std::filesystem::path(base).filename().string() + ".ini";
+            plot.opts.ini_path = Themes::IniOptions::writeDefaultIni(folder, none, ini).string();
+            assert(mINI::INIFile(plot.opts.ini_path).read(plot.opts.myIni));
+            s.showOptions = true;
+            s.maxAlleles = 7;  // as by a command
+            frame(); frame();
+            const ImGuiWindow* win = ImGui::FindWindowByName("Pangenome");
+            const ImVec2 box(win->DC.CursorStartPos.x + 8, win->DC.CursorStartPos.y + ImGui::GetFrameHeight() * 0.5f);
+            click(box.x, box.y);
+            assert(!s.showRows && s.showGraph && s.optionsChanged.empty());
+            mINI::INIStructure kept;
+            assert(mINI::INIFile(plot.opts.ini_path).read(kept));
+            assert(kept["pangenome"]["variants"] == "false" && kept["pangenome"]["graph"] == "true" && !kept["pangenome"].has("alleles"));
+            s.showRows = true; s.showGraph = false; s.optionsLoaded = false;
+            PV::loadOptions(&plot);
+            assert(!s.showRows && s.showGraph);
+            std::filesystem::remove(plot.opts.ini_path);
+            plot.opts.ini_path.clear();
+            plot.opts.myIni.clear();
+            s.showRows = true; s.showGraph = s.showOptions = false; s.maxAlleles = 4;
+            frame(); frame();
+        }
+        // The wheel over the rows zooms the region, as it does over the reads
+        {
+            const int start = plot.regions[0].start, end = plot.regions[0].end;
+            move((v.min.x + v.max.x) * 0.5f, (v.min.y + v.max.y) * 0.5f);
+            io.AddMouseWheelEvent(0, 1); frame(); frame();
+            const int in0 = plot.regions[0].start, in1 = plot.regions[0].end;
+            assert(in0 > start && in1 < end);
+            io.AddMouseWheelEvent(0, -1); frame(); frame();
+            assert(plot.regions[0].start < in0 && plot.regions[0].end > in1);
+            plot.regions[0].start = start; plot.regions[0].end = end;
+            plot.processed = false;
+            plot.drawScreen();
+            move(1, 1);
+        }
+        // Without the tags the reads part the same way, and the rows are named otherwise
+        SH::Input in;
+        in.chrom = "chr1";
+        in.lo = 800; in.hi = 1900;
+        in.ref = ref;
+        in.window = s.window;
+        in.ignoreTags = true;
+        for (const auto& cl : plot.collections)
+            for (const auto& r : cl.readQueue) {
+                SH::Read out;
+                if (SH::readOf(r.delegate, in.ref, 0, in.lo, in.hi, "chr1", out)) in.reads.push_back(out);
+            }
+        const auto res = SH::compute(in);
+        assert(res && !res->tagged && res->split && (insertion(res->rows[0]) >= 0) != (insertion(res->rows[1]) >= 0));
+        const int with = insertion(res->rows[0]) >= 0 ? 1 : 2;
+        // How far each assembly is from a row, which the 'Compare with' menu marks them by
+        for (const auto& row : res->rows) {
+            std::vector<int> differ;
+            const SH::Closest c = SH::closestTo(row, 800, 1900, s.source->haplotypes.size(), -1, &differ);
+            assert(c.best >= 0 && differ.size() == s.source->haplotypes.size());
+            assert(std::count(differ.begin(), differ.end(), 0) == c.exact);
+            for (const int d : differ) assert(d < 0 || d >= differ[(size_t)c.best]);
+        }
+        for (int i = 0; i < 26; ++i) {
+            const auto it = res->sideOf.find("r" + std::to_string(i));
+            assert(it != res->sideOf.end() && it->second == (i < 16 ? 3 - with : with));
+        }
+        assert(Utils::sortGroupLabel(Utils::SortType::PANGENOME, Utils::PATH_HAP_A + 1) == "Hap B");
+        assert(Utils::sortGroupLabel(Utils::SortType::PANGENOME, Utils::PATH_HAP_NONE) == "Unassigned");
+        // More than two allowed, there are still two
+        in.maxHaps = 4;
+        const auto four = SH::compute(in);
+        assert(four && four->split && four->haps == 2 && !four->twoAtMost);
+        // A short read among them does not make them short reads; all of them being so does
+        in.reads[0].bases = ref.substr((size_t)in.reads[0].start, 500);
+        assert(!SH::compute(in)->twoAtMost);
+        for (auto& r : in.reads) r.bases = ref.substr((size_t)r.start, 500);
+        assert(SH::compute(in)->twoAtMost);
+        s.showRows = false;
+        frame(); frame();
+    }
+    // The window closed, the dialog goes with it, and the marks
+    p = item(0, 1);
+    click(p.x, p.y);
+    assert(s.align.open && marked() == 10);
+    plot.pangenomeOpen = false;
+    frame(); frame();
+    assert(!s.align.open && !plot.pangenomePathsOpen && marked() == 0);
+    PV::reset();
+    s.requested.clear();
+    s.align = PV::AlignView();
+    s.sortSite = s.allPaths = false;
+    s.showRows = true;
+    ImGui::DestroyContext();
+    for (const std::string& f : {fa, fa + ".fai", bam, bam + ".bai", vcf, vcf + ".tbi"}) std::filesystem::remove(f);
+}
+
 int main() {
     testMissingIndex();
     testGeneNames();
@@ -3232,6 +3722,7 @@ int main() {
     testShareWindow();
     testReadTags();
     testLabelFilesAndQuit();
+    testPangenomePaths();
     testCircosPlot();
     testCircosTraVisitAndTableFilter();
     testOnlineCatalogueAndValidation();

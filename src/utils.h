@@ -137,7 +137,8 @@ namespace Utils {
         SUPPLEMENTARY = 64,
         DUP_FLAG = 80,       // not DUPLICATE: that is a macro in the Windows headers (nb30.h)
         SPLIT = 96,          // has an SA tag or is supplementary
-        TAG = 112,           // the value of a SAM tag, whose two characters are in the bits above (sortByTag)
+        PANGENOME = 112,     // path through the pangenome bubbles the read fits (Pangenome window)
+        TAG = 128,           // the value of a SAM tag, whose two characters are in the bits above (sortByTag)
     };
 
     inline SortType sortGroup(SortType s) { return static_cast<SortType>(s & ~POS); }
@@ -145,10 +146,17 @@ namespace Utils {
     // The name of the tag travels in the option, so it is kept wherever a sort is: sessions, undo, tiles
     EXPORT bool isTagName(const std::string& s);
     inline SortType sortByTag(const std::string& tag) { return static_cast<SortType>(TAG | tag[0] << 8 | tag[1] << 15); }
-    inline bool isTagSort(SortType s) { return (s & TAG) == TAG; }
+    inline bool isTagSort(SortType s) { return (s & TAG) != 0; }
     EXPORT std::string sortTag(SortType s);  // "RG", or "" for other sorts
     // What follows 'sort' for a grouping: "strand", "tag RG", or "" for none
     EXPORT std::string sortWords(SortType s);
+    // The command that sorts so in someone else's GW, for links, or "". Pangenome paths are left out: they need its window
+    EXPORT std::string sortForLink(SortType s, int pos);
+
+    // Groups of the PANGENOME sort that are the sample's haplotypes, up to eight from PATH_HAP_A,
+    // as the Pangenome window works them out, and not paths (which are numbered from 1). Groups go
+    // up to 63
+    constexpr int PATH_HAP_A = 55, PATH_HAP_NONE = 63;
 
     struct SortGroupInfo {
         SortType type;

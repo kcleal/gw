@@ -227,9 +227,9 @@ static void pushDockTitleColors() {
 }
 
 // Windows sharing the right-hand dock, top to bottom: Tools, a window per kind of info
-// popup (in Manager::GwPlot::PopupKind order), then Variants and the Circos plot
+// popup (in Manager::GwPlot::PopupKind order), then Variants, the Circos plot and Pangenome paths
 enum DockSlotId { DockTools = 0, DockRead, DockCoverage, DockTrack, DockSequence, DockAminoAcid,
-                  DockVariants, DockCircos, DockSlotCount };
+                  DockVariants, DockCircos, DockPangenome, DockSlotCount };
 
 struct DockSlotRect { float y{0}, h{0}; };
 
@@ -254,6 +254,9 @@ static DockSlotRect dockSlot(const Manager::GwPlot* plot, int id) {
     collapsed[DockCircos] = plot->circosCollapsed;
     want[DockCircos] = Menu::Circos::state().dockWant > 0 ? Menu::Circos::state().dockWant
                      : (float)plot->dockWidth() / std::max(plot->monitorScale, 0.01f) + titleH * 2.5f;
+    present[DockPangenome] = plot->pangenomeOpen && plot->pangenomePathsOpen && plot->pangenomePathsDocked;
+    collapsed[DockPangenome] = plot->pangenomePathsCollapsed;
+    want[DockPangenome] = flexible;
     for (int k = 0; k < Manager::GwPlot::PopupKindCount; ++k) {
         const int s = DockRead + k;
         present[s] = plot->popupDocked[k] && plot->hasPopups(k);

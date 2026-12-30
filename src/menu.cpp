@@ -82,4 +82,6 @@ static bool closeOnEscape(bool* open = nullptr) {
 #include "menu_components/imgui/imgui_label_table.cpp"
 #include "menu_components/imgui/imgui_variant_queue.cpp"
 #include "menu_components/imgui/imgui_circos.cpp"
+#include "menu_components/imgui/imgui_pangenome.cpp"
+#include "menu_components/imgui/imgui_pangenome_rows.cpp"
 #include "menu_components/imgui/imgui_command_bar.cpp"

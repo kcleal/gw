@@ -269,6 +269,7 @@ namespace Utils {
             {SUPPLEMENTARY, "supplementary", "Supplementary"},
             {DUP_FLAG, "duplicate", "Duplicate"},
             {SPLIT, "split", "Split read"},
+            {PANGENOME, "pangenome", "Pangenome path"},
         };
         return groups;
     }
@@ -289,6 +290,13 @@ namespace Utils {
         return "";
     }
 
+    std::string sortForLink(SortType s, int pos) {
+        const std::string words = sortGroup(s) == PANGENOME ? "" : sortWords(s);
+        std::string command = words.empty() ? "sort" : "sort " + words;
+        if (s & POS) command += " " + std::to_string(pos);
+        return command == "sort" ? "" : command;
+    }
+
     std::string sortGroupLabel(SortType group, int category) {
         switch (sortGroup(group)) {
             case STRAND: return category == 0 ? "Forward" : "Reverse";
@@ -303,6 +311,9 @@ namespace Utils {
             case SUPPLEMENTARY: return category == 0 ? "Not supplementary" : "Supplementary";
             case DUP_FLAG: return category == 0 ? "Not duplicate" : "Duplicate";
             case SPLIT: return category == 0 ? "Not split" : "Split";
+            case PANGENOME:
+                if (category >= PATH_HAP_A) return category >= PATH_HAP_NONE ? "Unassigned" : std::string("Hap ") + (char)('A' + category - PATH_HAP_A);
+                return category == 0 ? "No path" : "Path " + std::to_string(category);
             default: return "";
         }
     }

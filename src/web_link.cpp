@@ -319,10 +319,8 @@ namespace WebLink {
             if (plot.opts.link_op == 1) after.push_back("link sv");
             else if (plot.opts.link_op == 2) after.push_back("link all");
             if (sorted) {
-                const std::string words = Utils::sortWords(sorted->sortOption);
-                std::string sort = words.empty() ? "sort" : "sort " + words;
-                if (sorted->sortOption & Utils::SortType::POS) sort += " " + std::to_string(sorted->sortPos);
-                if (sort != "sort") after.push_back(sort);
+                const std::string sort = Utils::sortForLink(sorted->sortOption, sorted->sortPos);
+                if (!sort.empty()) after.push_back(sort);
             }
         }
         if (nVariants > 0 && plot.labelTableDocked) after.push_back("dock on");

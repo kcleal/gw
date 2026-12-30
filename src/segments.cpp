@@ -934,6 +934,8 @@ namespace Segs {
         return key;
     }
 
+    int (*pangenomePathOf)(const Align&) = nullptr;
+
     void setAlignSortCode(Align &a, Utils::SortType sort_state, int target_pos, char ref_base) {
         // The group of the read (strand, haplotype, ...) is stored in the first 6 bits (POS_MASK)
         // If the base is non-reference, then its number encoding is added after 6th bit
@@ -976,6 +978,9 @@ namespace Segs {
                 break;
             case Utils::SortType::SPLIT:
                 a.sort_tag = (a.has_SA || (flag & BAM_FSUPPLEMENTARY)) ? 1 : 0;
+                break;
+            case Utils::SortType::PANGENOME:
+                a.sort_tag = pangenomePathOf ? std::clamp(pangenomePathOf(a), 0, POS_MASK) : 0;
                 break;
             default:
                 break;
@@ -1167,7 +1172,9 @@ namespace Segs {
                       [&rc](int a, int b) { return rc.tagGroups.rank(a) < rc.tagGroups.rank(b); });
             return;
         }
-        const bool haplotypes = (sortReadsBy & Utils::SortType::HP) != 0;
+        // Haplotypes and pangenome paths: the reads without one come last
+        const bool haplotypes = (sortReadsBy & Utils::SortType::HP) != 0 ||
+                                Utils::sortGroup(static_cast<Utils::SortType>(sortReadsBy)) == Utils::SortType::PANGENOME;
         std::sort(rc.sortLevels.begin(), rc.sortLevels.end(), [haplotypes](int a, int b) {
             if (haplotypes && (a == 0 || b == 0)) return a != 0 && b == 0;
             return a < b;
