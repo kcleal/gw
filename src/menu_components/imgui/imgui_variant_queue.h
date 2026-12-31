@@ -26,7 +26,7 @@ namespace Menu {
     bool stepInVariantOrder(Manager::GwPlot* plot, int delta);
     bool goToNextUnlabelled(Manager::GwPlot* plot);
     const std::string& variantQueueMessage();
-    // What the buttons and N do: the 'next-unlabelled' command, with its answer over the plot only.
+    // What the button and N do: the 'next-unlabelled' command, with its answer over the plot only.
     // It does not open the output window, nor become the command that CTRL + R repeats
     void pressNextUnlabelled(Manager::GwPlot* plot, bool& redraw);
 

@@ -47,7 +47,6 @@ and three controls tie it to the variant list:
 | Control | What it does |
 |---------|--------------|
 | **Step arrows** | The triangles at the left and right edges of the plot go to the previous and next variant. So does `Cmd`/`Ctrl` + `←`/`→` |
-| **Next unlabelled** | The button beside the label chip, or `N`, goes to the next variant you have not labelled |
 | **Label chip** | The pill below the tracks, in its own strip above the ideogram, shows the variant's label, type, genotype and position. Click it to cycle the label |
 | **Number keys** | `1` sets the first label, `2` the second, and so on |
 
@@ -78,7 +77,7 @@ Above the list, a count such as "12 of 340 labelled" and a thin bar show how far
 variants listed. GW reads the file as you go, so the count reads "12 labelled so far" until all of it has
 been read.
 
-**Next unlabelled** (also `N`, or the `next-unlabelled` command) goes down the list from the variant in view
+The **Next unlabelled** button there (also `N`, or the `next-unlabelled` command) goes down the list from the variant in view
 to the next one without a label, then once more from the top, and says when all are done. In the
 tile view it turns to the page with that variant and marks its tile. A variant counts as labelled once you
 have set its label, even to the label it already had, or when the label file you loaded has a
