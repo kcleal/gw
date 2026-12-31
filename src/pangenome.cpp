@@ -17,6 +17,7 @@
 #include "htslib/vcf.h"
 
 #include "online/online_files.h"
+#include "utils.h"
 
 namespace Pangenome {
 
@@ -38,11 +39,17 @@ namespace Pangenome {
         std::lock_guard<std::mutex> lock(mutex);
         path = p;
         h = new Handles();
-        h->fp = hts_open(p.c_str(), "r");
+        std::string file = p;  // what is read; the same as p, except in the browser
+#ifdef __EMSCRIPTEN__
+        // The browser's HTSlib cannot open web addresses: GW streams the file, and its index, itself
+        file = resolve_genome_path(p);
+        if (file.empty()) { error = "could not stream " + p; return false; }
+#endif
+        h->fp = hts_open(file.c_str(), "r");
         if (!h->fp) { error = "could not open " + p; return false; }
         h->hdr = bcf_hdr_read(h->fp);
         if (!h->hdr) { error = "not a VCF: " + p; return false; }
-        if (p.find("://") != std::string::npos && !cacheDir.empty()) {
+        if (file.find("://") != std::string::npos && !cacheDir.empty()) {
             // A remote file's index is fetched once and kept in the GW downloads folder, not
             // dropped into whichever folder GW was started from
             std::string base = p.substr(p.find_last_of('/') + 1);
@@ -57,7 +64,7 @@ namespace Pangenome {
                 }
             }
         } else {
-            h->tbx = tbx_index_load2(p.c_str(), Online::indexPath(p));
+            h->tbx = tbx_index_load2(file.c_str(), Online::indexPath(file));
         }
         if (!h->tbx) { error = "needs a VCF compressed with bgzip and indexed with 'tabix -p vcf'"; return false; }
         hasLevels = bcf_hdr_id2int(h->hdr, BCF_DT_ID, "LV") >= 0;
