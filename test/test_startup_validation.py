@@ -6,9 +6,13 @@ All fixtures and renders live in a temporary directory. Run from any directory:
 """
 import gzip
 import json
+import os
 import pathlib
+import pty
 import shutil
 import signal
+import socket
+import ssl
 import subprocess
 import tempfile
 import unittest
@@ -242,6 +246,69 @@ class StartupValidation(unittest.TestCase):
         self.assertNotEqual(images['none'], images['sv'])
         self.assertEqual(images['sv'], images['all'])
 
+    def test_routes_from_ssh(self):
+        """The link has the address SSH was used with, and there is a way round a firewall"""
+        def lines(ssh, *args, **env):
+            clean = {k: v for k, v in os.environ.items() if k not in ('SSH_CONNECTION', 'SLURM_SUBMIT_HOST', 'PBS_O_HOST', 'SGE_O_HOST', 'LSB_SUB_HOST')}
+            gw = subprocess.Popen([str(GW), str(self.root / '1.fa'), *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                  env=dict(clean, USER='me', **({'SSH_CONNECTION': ssh} if ssh else {}), **env))
+            out = []
+            for line in gw.stdout:
+                out.append(line.strip())
+                if line.startswith('Press'):
+                    gw.send_signal(signal.SIGINT)
+            errors = gw.communicate(timeout=10)[1]
+            if 'without the web version' in errors:
+                self.skipTest("this gw has no web version: run 'make viewer' and 'make'")
+            links = [l for l in out if l.startswith('http')]
+            return links, next((l for l in out if l.startswith('ssh ')), None)
+        links, tunnel = lines('', '--serve-network')
+        self.assertEqual((len(links), tunnel), (1, None))
+        own, port = links[0].split('/')[2].split(':')
+        if own.startswith('127.'):
+            self.skipTest('this computer has no network')
+        for reached in (own, '::ffff:' + own, '127.0.0.1', 'fe80::1%eth0'):
+            with self.subTest(reached=reached):
+                links, tunnel = lines(f'192.0.2.9 5000 {reached} 22', '--serve-network')
+                scheme, host, path = links[0].split(':')[0], links[0].split('/')[2], links[0].split('/s/')[1]
+                self.assertEqual(host.split(':')[0], own)
+                p = host.split(':')[1]
+                self.assertEqual(tunnel, f'ssh -N -L {p}:localhost:{p} me@{own}')
+                self.assertEqual(links[1:], [f'{scheme}://localhost:{p}/s/{path}'])
+        # A job started from a login node, which SSH was used to reach
+        for ssh, env, login in (('192.0.2.9 5000 192.0.2.77 22', {}, '192.0.2.77'), ('', {'SLURM_SUBMIT_HOST': 'login1'}, 'login1'),
+                                ('192.0.2.9 5000 192.0.2.77 22', {'SLURM_SUBMIT_HOST': 'login1'}, '192.0.2.77')):
+            with self.subTest(login=login, ssh=ssh):
+                links, tunnel = lines(ssh, '--serve-network', **env)
+                host, p = links[0].split('/')[2].split(':')
+                self.assertEqual((host, tunnel), (own, f'ssh -N -L {p}:{own}:{p} me@{login}'))
+                links, tunnel = lines(ssh, '--serve-local', **env)
+                p = links[0].split('/')[2].split(':')[1]
+                self.assertEqual(tunnel, f'ssh -N -L {p}:localhost:{p} -J me@{login} me@{own}')
+        self.assertIsNone(lines('', '--serve-network', SLURM_SUBMIT_HOST=socket.gethostname())[1])
+
+    def test_no_image_to_a_terminal(self):
+        def run(*args):
+            master, slave = pty.openpty()
+            r = subprocess.run([str(GW), str(self.root / '1.fa'), '-r', '1:440-500', '-n', *args], stdout=slave, stderr=subprocess.PIPE, text=True, timeout=30)
+            os.close(slave)
+            os.set_blocking(master, False)
+            try:
+                written = os.read(master, 100)
+            except OSError:
+                written = b''
+            os.close(master)
+            return r.returncode, r.stderr, written
+        code, errors, written = run()
+        self.assertEqual((code != 0, written), (True, b''))
+        self.assertIn('--serve-network', errors)
+        code, errors, written = run('-c', 'ylim 30')  # the commands were still of use
+        self.assertEqual((code, written), (0, b''))
+        self.assertIn('-f view.png', errors)
+        self.assertEqual(run('-f', str(self.root / 'tty.png'))[:2], (0, ''))
+        piped = subprocess.run([str(GW), str(self.root / '1.fa'), '-r', '1:440-500', '-n'], capture_output=True, timeout=30)
+        self.assertEqual(piped.stdout[:4], b'\x89PNG')
+
     def test_serve(self):
         data = self.root / 'served'
         data.mkdir()
@@ -281,15 +348,24 @@ class StartupValidation(unittest.TestCase):
                 with self.subTest(url=url):
                     self.assertEqual(get(url)[0], 404)
             # Another share takes the next port, also when something else has the usual one
-            other = subprocess.Popen([str(GW), '1.fa', '--serve-local'], cwd=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            try:
-                second = next((line.strip() for line in other.stdout if line.startswith('http')), '')
-                self.assertRegex(second, r'^http://localhost:[0-9]+/s/')
-                self.assertNotEqual(second[:second.index('/s/')], host)
-                self.assertEqual(get(second + 'view')[0], 200)
-            finally:
-                other.send_signal(signal.SIGINT)
-                other.communicate(timeout=10)
+            untrusting = ssl.create_default_context()
+            untrusting.check_hostname = False
+            untrusting.verify_mode = ssl.CERT_NONE
+            encrypts = 'OpenSSL 3' not in subprocess.run(['make', '-n'], cwd=GW.parent, capture_output=True, text=True).stdout
+            for where, off, scheme in ((['--serve-local'], '', 'http'), (['--serve-network'], '0', 'https' if encrypts else 'http'),
+                                       (['-n', '--serve-network'], '1', 'http')):
+                with self.subTest(where=where, off=off):
+                    other = subprocess.Popen([str(GW), '1.fa', *where], cwd=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                             env=dict(os.environ, GW_NO_ENCRYPTION=off))
+                    try:
+                        second = next((line.strip() for line in other.stdout if line.startswith('http')), '')
+                        self.assertRegex(second, '^' + scheme + r'://[a-z0-9.]+:[0-9]+/s/')
+                        self.assertNotEqual(second.split('/')[2].split(':')[1], host.split(':')[2])
+                        with urllib.request.urlopen(second + 'view', timeout=10, context=untrusting) as reply:
+                            self.assertIn('load genome', reply.read().decode())
+                    finally:
+                        other.send_signal(signal.SIGINT)
+                        other.communicate(timeout=10)
             get(link + 'here?id=a')
             self.assertEqual(next(line.strip() for line in gw.stdout if 'viewing' in line), '1 person viewing')
         finally:

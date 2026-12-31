@@ -10,7 +10,7 @@
 FROM ubuntu:24.04 AS build
 RUN apt-get update && apt-get install -y --no-install-recommends \
         g++ make pkg-config curl ca-certificates \
-        libhts-dev libglfw3-dev libcurl4-gnutls-dev libncurses-dev libfontconfig-dev libfreetype-dev \
+        libhts-dev libglfw3-dev libcurl4-gnutls-dev libssl-dev libncurses-dev libfontconfig-dev libfreetype-dev \
         libjpeg-dev libpng-dev uuid-dev zlib1g-dev libgl-dev libegl-dev libgles-dev \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /gw
@@ -27,7 +27,7 @@ RUN make -j"$JOBS" && strip gw
 FROM ubuntu:24.04
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates fonts-dejavu-core samtools tabix \
-        libhts3t64 libglfw3 libcurl3t64-gnutls libncurses6 libfontconfig1 libfreetype6 \
+        libhts3t64 libglfw3 libcurl3t64-gnutls libssl3t64 libncurses6 libfontconfig1 libfreetype6 \
         libjpeg-turbo8 libpng16-16t64 libuuid1 zlib1g libx11-6 libgl1 libegl1 libgles2 \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home gw && chmod 1777 /home/gw

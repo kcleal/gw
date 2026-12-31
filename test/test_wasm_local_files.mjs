@@ -31,3 +31,5 @@ assert.match(commands.at(-1),/^load track .*calls.vcf$/);
 await loader.accept([vcf],{track:false,tiles:true});
 assert.match(commands.at(-1),/^load tiled .*calls.vcf$/);
 console.log('PASS: local VCF can open as a track, tiles, or both');
+await loader.accept([{...file,name:'my view.gw.zip',size:300}]);
+assert.match(commands.at(-1),/^load \/local\/\d+\/my_view.gw.zip$/);

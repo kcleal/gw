@@ -893,8 +893,10 @@ namespace Utils {
     }
 
     static RemoteSettings g_remote;
+#if !defined(__EMSCRIPTEN__)
     static std::chrono::steady_clock::time_point g_gcsTokenTime;
     static bool g_gcsTokenFromCommand = false;
+#endif
 
     static void setEnv(const char* key, const std::string& value, bool overwrite) {
         if (value.empty()) return;

@@ -34,6 +34,7 @@ struct CLIOptions {
     bool showBanner;
     bool useSession;
     std::string outdir;
+    std::string bundle;  // a .gw.zip file to open, given where the genome goes
 
 };
 

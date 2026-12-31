@@ -36,6 +36,7 @@
 #include "parser.h"
 #include "plot_commands.h"
 #include "plot_manager.h"
+#include "bundle.h"
 #include "share.h"
 #include "web_link.h"
 #include "menu_components/imgui/imgui_circos.h"
@@ -690,14 +691,16 @@ namespace Commands {
         return Err::NONE;
     }
 
-    // 'share' opens the Share window; 'share network|local|stop' does it from the command line
+    // 'share' opens the Share window; 'share network|local|stop' does it from the command line, and
+    // 'share network no-encryption' gives a plain http link
     Err share(Plot* p, const std::vector<std::string>& parts, std::ostream& out) {
 #ifdef __EMSCRIPTEN__
         return problem(out, "sharing needs the desktop GW");
 #else
         const std::string what = parts.size() > 1 ? parts[1] : "";
-        if (parts.size() > 2 || (!what.empty() && what != "local" && what != "network" && what != "stop")) {
-            return problem(out, "usage 'share', 'share network', 'share local' or 'share stop'");
+        const bool plain = parts.size() == 3 && what == "network" && parts[2] == "no-encryption";
+        if ((parts.size() > 2 && !plain) || (!what.empty() && what != "local" && what != "network" && what != "stop")) {
+            return problem(out, "usage 'share', 'share network', 'share network no-encryption', 'share local' or 'share stop'");
         }
         if (!p->window) return problem(out, "use 'gw --serve-network' to share without a window");
         if (what.empty()) {
@@ -707,13 +710,52 @@ namespace Commands {
             Share::stop();
         } else {
             std::string error;
-            if (!Share::start(*p, what == "network", 0, error)) return problem(out, error);
+            if (!Share::start(*p, what == "network", !plain && Share::encryptByDefault(), 0, error)) return problem(out, error);
             glfwSetClipboardString(p->window, Share::link().c_str());
             out << "Sharing. The link was copied to the clipboard\n" << Share::link() << "\n";
+            if (Share::encrypted()) out << Share::ENCRYPTED_NOTE << "\n";
         }
         p->redraw = true;
         return Err::NONE;
 #endif
+    }
+
+    // 'export-bundle' opens its window; 'export-bundle FILE [all] [pad=N] [no-mates]' writes the bundle
+    Err export_bundle(Plot* p, const std::string& command, const std::vector<std::string>& parts, std::ostream& out) {
+        if (parts.size() == 1) {
+            if (!p->window) return problem(out, "give a name for the file, for example 'export-bundle view.gw.zip'");
+            p->bundleDialogOpen = true;
+            p->redraw = true;
+            return Err::NONE;
+        }
+        Bundle::Options options;
+        size_t end = parts.size();  // the name may have spaces, so the options are taken from the end
+        for (; end > 2; --end) {
+            const std::string& o = parts[end - 1];
+            if (o == "all") options.allVariants = true;
+            else if (o == "no-mates") options.mates = false;
+            else if (o.rfind("pad=", 0) == 0) {
+                const std::string n = o.substr(4);
+                if (n.empty() || n.size() > 7 || n.find_first_not_of("0123456789") != std::string::npos) return problem(out, "pad needs a number of bases, for example pad=2000");
+                options.pad = std::stoi(n);
+            } else break;
+        }
+        std::string name = parts[1];
+        for (size_t i = 2; i < end; ++i) name += " " + parts[i];
+        if (name.size() > 1 && (name[0] == '"' || name[0] == '\'') && name.back() == name[0]) name = name.substr(1, name.size() - 2);
+        const auto job = Bundle::prepare(*p, Parse::tilde_to_home(name), options);
+        if (p->window) {
+            const std::string why = Bundle::current().start(job);
+            if (!why.empty()) return problem(out, why);
+            p->bundleDialogOpen = true;
+            p->redraw = true;
+            return Err::NONE;
+        }
+        const Bundle::Result done = Bundle::write(*job);
+        if (!done.error.empty()) return problem(out, done.error);
+        out << "Saved " << job->target << ", " << Bundle::sizeText(done.bytes) << "\n";
+        for (const auto& note : done.notes) out << note << "\n";
+        return Err::NONE;
     }
 
     // 'sync-regions' toggles moving all regions together; 'sync-regions on|off' sets it
@@ -2105,6 +2147,8 @@ namespace Commands {
             }
         } else if (Utils::endsWith(command, ".png") || Utils::endsWith(command, ".pdf") || Utils::endsWith(command, ".svg")) {
             return snapshot(p, parts, out);
+        } else if (Bundle::isBundle(parts.back())) {
+            return export_bundle(p, command, parts, out);
         } else if (Utils::endsWith(parts.back(), ".ini")) {
             const std::string path = Parse::tilde_to_home(parts.back());
             p->saveSession(path);
@@ -4372,6 +4416,7 @@ namespace Commands {
                 {"log2-cov",  PARAMS { return log2_cov(p); }},
                 {"expand-tracks", PARAMS { return expand_tracks(p); }},
                 {"colour-by", PARAMS { return colour_by(p, parts, out); }},
+                {"export-bundle", PARAMS { return export_bundle(p, command, parts, out); }},
                 {"share", PARAMS { return share(p, parts, out); }},
                 {"view-command", PARAMS { return view_command(p, out); }},
                 {"web-link", PARAMS { return web_link(p, out); }},

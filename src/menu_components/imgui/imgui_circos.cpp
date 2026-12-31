@@ -1261,7 +1261,6 @@ struct Legend {
 static float legendFontSize() { return ImGui::GetFontSize() * 0.85f; }
 
 static Legend planLegend(ImVec2 mn, ImVec2 mx) {
-    const State& s = state();
     Legend lg;
     const float fs = legendFontSize(), sw = fs * 0.75f, rowH = fs + 3.0f;
     ImFont* font = ImGui::GetFont();
@@ -1293,7 +1292,6 @@ static Legend planLegend(ImVec2 mn, ImVec2 mx) {
 }
 
 static void drawLegend(ImDrawList* dl, const Themes::BaseTheme& theme, ImVec2 mn, ImVec2 mx, const Legend& lg) {
-    const State& s = state();
     const float fs = legendFontSize();
     ImFont* font = ImGui::GetFont();
     const float sw = fs * 0.75f, rowH = fs + 3.0f;

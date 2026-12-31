@@ -1,6 +1,7 @@
 #include "include/core/SkPathBuilder.h"
 #include "online/online_files.h"
 #include "online/downloads.h"
+#include "bundle.h"
 
 #include <algorithm>
 #include <iomanip>
@@ -457,11 +458,11 @@ namespace Manager {
         // where one point is one pixel. High resolution screens don't need it, and over 'ssh -X/-Y'
         // (see below) it would only slow down the software renderer
         {
-            float sx = 1, sy = 1;
+            float sx = 1;
 #ifdef __EMSCRIPTEN__
             sx = (float)EM_ASM_DOUBLE({ return window.devicePixelRatio || 1; });
 #else
-            if (GLFWmonitor* m = glfwGetPrimaryMonitor()) glfwGetMonitorContentScale(m, &sx, &sy);
+            if (GLFWmonitor* m = glfwGetPrimaryMonitor()) glfwGetMonitorContentScale(m, &sx, nullptr);
 #endif
             multisample = sx < 1.75f;
             glfwWindowHint(GLFW_SAMPLES, multisample ? 4 : 0);
@@ -546,7 +547,6 @@ namespace Manager {
         }
     };
     useGLX(forceGL);
-    const bool triedGLX = forceGL;
     // #ifdef USE_GL
     //     // Use OpenGL 4.1 context
     //     glfwWindowHint(GLFW_CLIENT_API, GLFW_OPENGL_API);
@@ -614,9 +614,9 @@ namespace Manager {
             // Over 'ssh -X/-Y' the X server (e.g. XQuartz with indirect GLX off) may offer no GLX
             // at all, while EGL still works there with Mesa's software renderer; and a Wayland
             // session without EGL may still have GLX through XWayland. Try the other one.
-            std::cerr << "GW: could not create an OpenGL window with " << (triedGLX ? "GLX" : "EGL")
-                      << ", trying " << (triedGLX ? "EGL" : "GLX") << std::endl;
-            useGLX(!triedGLX);
+            std::cerr << "GW: could not create an OpenGL window with " << (forceGL ? "GLX" : "EGL")
+                      << ", trying " << (forceGL ? "EGL" : "GLX") << std::endl;
+            useGLX(!forceGL);
             window = glfwCreateWindow(width, height, "GW", NULL, NULL);
         }
 #endif
@@ -1724,10 +1724,7 @@ namespace Manager {
         return Utils::labelEdits != labelEditsSaved && !saveLabels();
     }
 
-    bool GwPlot::saveLabels() {
-        if (outLabelFile.empty()) {
-            return false;
-        }
+    std::string GwPlot::labelText() {
         std::string dateStr = Utils::dateTime();
         std::ostringstream f;
         f << Utils::LABEL_FILE_HEADER;
@@ -1782,7 +1779,12 @@ namespace Manager {
             }
         }
 
-        const std::string content = f.str(), path = Parse::tilde_to_home(outLabelFile);
+        return f.str();
+    }
+
+    bool GwPlot::saveLabels() {
+        if (outLabelFile.empty()) return false;
+        const std::string content = labelText(), path = Parse::tilde_to_home(outLabelFile);
         std::error_code ec;
         const bool exists = std::filesystem::exists(path, ec);
         if (exists && labelsSaved == path + "\n" + content) {
@@ -1980,6 +1982,14 @@ namespace Manager {
     // Why a session can not be opened, or "" when it can
     std::string GwPlot::sessionProblem(mINI::INIStructure &s) {
         if (!s.has("data") || !s.has("show")) return "session file is missing 'data' or 'show' headings";
+        if (s["show"].has("bundle") && s["show"].has("bundle_folder")) {
+            std::map<std::string, std::string> files;
+            for (const auto &item : s["data"]) files[item.first] = item.second;
+            std::string folder = s["show"]["bundle_folder"];
+            Bundle::restore(files, s["show"]["bundle"], folder);
+            s["show"]["bundle_folder"] = folder;
+            for (const auto &item : files) s["data"][item.first] = item.second;
+        }
         const std::string genome = s["data"].has("genome_path") ? s["data"]["genome_path"] : "";
         if (!genome.empty() && !Utils::isRemote(genome) && !std::filesystem::exists(genome)) {
             return "the session's reference genome was not found: " + genome;
@@ -1998,6 +2008,7 @@ namespace Manager {
         opts.seshIni = s;
         opts.getOptionsFromSessionIni(opts.seshIni);
         opts.theme.setAlphas();
+        Themes::applyImGuiTheme(opts.theme);
         loadSession();
         fetchRefSeqs();
     }
@@ -2008,6 +2019,8 @@ namespace Manager {
         file.read(opts.seshIni);
         const std::string problem = sessionProblem(opts.seshIni);
         if (!problem.empty()) throw std::runtime_error(problem);
+        bundlePath = opts.seshIni["show"].has("bundle") ? opts.seshIni["show"]["bundle"] : "";
+        bundleFolder = opts.seshIni["show"].has("bundle_folder") ? opts.seshIni["show"]["bundle_folder"] : "";
         commitLabels();  // of the files closed below: they are still saved
         if (undo) undo->clear();
         reference = opts.seshIni["data"]["genome_path"];
@@ -2262,7 +2275,7 @@ namespace Manager {
         processed = false;
         if (opts.seshIni["general"].has("window_position")) {
             Utils::Dims pos = Utils::parseDimensions(opts.seshIni["general"]["window_position"]);
-            glfwSetWindowPos(window, pos.x, pos.y);
+            if (window) glfwSetWindowPos(window, pos.x, pos.y);
         }
 //        glfwSetWindowSize(window, opts.dimensions.x, opts.dimensions.y);
 //        windowResize(opts.dimensions.x, opts.dimensions.y);
@@ -2346,11 +2359,18 @@ namespace Manager {
             variant_paths_info.push_back({item.path, item.blockStart});
         }
         std::vector<std::string> commands = sessionCommands();
-        int xpos, ypos;
-        glfwGetWindowPos(window, &xpos, &ypos);
-
-        int windX, windY;
-        glfwGetWindowSize(window, &windX, &windY);
+        int xpos = 0, ypos = 0, windX = opts.dimensions.x, windY = opts.dimensions.y;
+        if (window) {
+            glfwGetWindowPos(window, &xpos, &ypos);
+            glfwGetWindowSize(window, &windX, &windY);
+        }
+        // Files unpacked from a bundle are gone once GW closes
+        const auto unpacked = [this](const std::string &path) { return !bundleFolder.empty() && Utils::startsWith(path, bundleFolder); };
+        if (unpacked(reference) || std::any_of(bam_paths.begin(), bam_paths.end(), unpacked) || std::any_of(track_paths.begin(), track_paths.end(), unpacked)
+            || std::any_of(variantTracks.begin(), variantTracks.end(), [&](const HGW::GwVariantTrack &v) { return unpacked(v.path); })) {
+            extraShow.emplace_back("bundle", bundlePath);
+            extraShow.emplace_back("bundle_folder", bundleFolder);
+        }
         opts.saveCurrentSession(reference, ideogram_path, bam_paths, track_paths, regions, variant_paths_info,
                                 commands, output_session, (int)shownMode, xpos, ypos, monitorScale, windX, windY, 0,  // todo sortReadBy
                                 extraShow);
@@ -4495,6 +4515,7 @@ namespace Manager {
         redraw_before = redraw;
         Menu::drawImGuiCloseDialog(this, &closeDialogOpen, redraw);
         Menu::drawImGuiQuitDialog(this, redraw);
+        Menu::drawImGuiBundleDialog(this, &bundleDialogOpen);
 #ifndef __EMSCRIPTEN__
         Menu::drawImGuiShareDialog(this, &shareDialogOpen);
         Share::update(*this);
@@ -5389,6 +5410,10 @@ namespace Manager {
 #endif
         if (!png) { std::cerr << "Error: Png creation failed\n"; return false; }
         FILE* fout = stdout;
+        if (isatty(fileno(fout))) {  // it would fill the terminal with nonsense
+            std::cerr << NO_IMAGE;
+            return true;
+        }
 #if defined(_WIN32) || defined(_WIN64)
         HANDLE h = (HANDLE) _get_osfhandle(_fileno(fout));
         DWORD t = GetFileType(h);

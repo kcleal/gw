@@ -144,6 +144,9 @@ namespace Manager {
         void openHelp(const std::string& topic) { helpTopic = topic; helpDialogOpen = true; }
         bool closeDialogOpen{false};
         bool shareDialogOpen{false};
+        bool bundleDialogOpen{false};
+        // The bundle these files came from, and where they were unpacked, see bundle.h
+        std::string bundlePath, bundleFolder;
         // Messages shown over the plot, see notices.h. Any thread may call notify(): what went wrong, the
         // file it is about, and a button that runs a command. It does not write to the terminal
         Notices::Queue notices;
@@ -894,6 +897,7 @@ namespace Manager {
         std::pair<const uint8_t*, size_t> encodeToJpeg(int quality=80);
         // Writes outLabelFile. False when there is none or it could not be written
         bool saveLabels();
+        std::string labelText();  // what saveLabels() writes
         // Saves the labels, and says whether some made in this session still have nowhere to go
         bool labelsWouldBeLost();
         unsigned long labelEditsSaved{0};  // Utils::labelEdits when the labels were last written
@@ -1032,7 +1036,11 @@ namespace Manager {
     // These say why on stderr, and return false, when the image could not be written
     bool imageToPng(sk_sp<SkImage> &img, std::filesystem::path &outdir);
 
-    bool imagePngToStdOut(sk_sp<SkImage> &img);
+    bool imagePngToStdOut(sk_sp<SkImage> &img);  // nothing is written to a terminal, only NO_IMAGE
+
+    // For people who ran 'gw -n' to use GW without a screen, and those who forgot to name a file
+    constexpr const char* NO_IMAGE = "No image was saved: add '-f view.png' to save one.\n"
+                                     "To look at the files in a web browser instead, use --serve-network\n";
 
     bool imagePngToFile(sk_sp<SkImage> &img, const std::string &path);
 

@@ -26,7 +26,7 @@ static std::string peopleViewing() {
 
 void drawImGuiShareDialog(Manager::GwPlot* plot, bool* p_open) {
     if (!p_open || !*p_open) return;
-    static bool network = true;
+    static bool network = true, encrypt = Share::encryptByDefault();
     static std::string error, copied;
     static double copiedAt = -10;
     static std::vector<Share::File> files;
@@ -81,12 +81,22 @@ void drawImGuiShareDialog(Manager::GwPlot* plot, bool* p_open) {
         Themes::UI::sectionHeading("Who can connect");
         if (ImGui::RadioButton("Computers on my network", network)) network = true;
         if (ImGui::RadioButton("This computer only", !network)) network = false;
-        if (network) ImGui::TextDisabled("The link is not encrypted. Use it on a network you trust, such as at work or over a VPN.");
+        const bool encrypting = network && encrypt && Share::canEncrypt();
+        if (network) {
+            ImGui::Spacing();
+            bool tick = encrypting;
+            ImGui::BeginDisabled(!Share::canEncrypt());
+            if (ImGui::Checkbox("Encrypt the link", &tick)) encrypt = tick;
+            ImGui::EndDisabled();
+            ImGui::TextDisabled("%s", !Share::canEncrypt() ? "This GW was built without encryption. Use the link on a network you trust."
+                                      : tick ? Share::ENCRYPTED_NOTE
+                                      : "Others on the network could read the data, so use one you trust. GW is slow in Safari this way.");
+        }
         ImGui::Spacing();
         ImGui::BeginDisabled(ticked == 0);
         if (Themes::UI::primaryButton("Start sharing")) {
             error.clear();
-            if (Share::start(*plot, network, 0, error)) {
+            if (Share::start(*plot, network, encrypting, 0, error)) {
                 for (const auto& path : left) Share::setShared(path, false);
                 Share::update(*plot);
             }
@@ -106,6 +116,7 @@ void drawImGuiShareDialog(Manager::GwPlot* plot, bool* p_open) {
         }
         ImGui::TextDisabled("%s", Share::onNetwork() ? "Works for computers on your network while GW is open."
                                                       : "Works on this computer only, or through an SSH tunnel to it.");
+        if (Share::encrypted()) ImGui::TextDisabled("%s", Share::ENCRYPTED_NOTE);
         ImGui::Spacing();
         ImGui::TextUnformatted(peopleViewing().c_str());
         ImGui::Spacing();

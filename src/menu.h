@@ -106,6 +106,7 @@ namespace Menu {
 
     // Close-file dialog: lists open BAM/CRAM, track, and variant files for removal.
     void drawImGuiCloseDialog(Manager::GwPlot* plot, bool* p_open, bool& redraw);
+    void drawImGuiBundleDialog(Manager::GwPlot* plot, bool* p_open);
     void drawImGuiShareDialog(Manager::GwPlot* plot, bool* p_open);
     // Asks whether to make the index of files that have none, and shows how far it is
     void drawImGuiIndexDialog(Manager::GwPlot* plot, bool& redraw);

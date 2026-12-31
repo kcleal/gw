@@ -48,6 +48,7 @@ jobs:
            libwebp:p 
            libjpeg-turbo:p 
            icu:p 
+           openssl:p 
            pkg-config:p
      - name: build env
        run: |
@@ -92,7 +93,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          brew install imagemagick graphicsmagick dylibbundler glfw fontconfig
+          brew install imagemagick graphicsmagick dylibbundler glfw fontconfig openssl@3
           brew list | grep python@
           which python
           python --version

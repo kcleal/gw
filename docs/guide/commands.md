@@ -470,6 +470,24 @@ Here are some example filtering commands:
 
 <br>
 
+- ## export-bundle
+
+Save the view and the data in it as one `.gw.zip` file, for someone to open in GW or in a web browser. On its
+own it opens the Export bundle window. See
+[Send a view as a file]({{ site.baseurl }}/guide/sharing.html#send-a-view-as-a-file).
+
+- all: the places of every variant in the open variant files, rather than the view
+- pad=N: also this many bases on each side (1000 unless given)
+- no-mates: leave out mates and split parts that are somewhere else
+
+```shell
+export-bundle view.gw.zip
+export-bundle calls.gw.zip all pad=500
+load view.gw.zip
+```
+
+<br>
+
 - ## find, f
 
 Find a read with target name.
@@ -946,6 +964,7 @@ Let people open your files in their web browser, through a link.
     share local      # share only with this computer
     share stop
 
+A network link opens only for computers that can reach yours, such as those on the same wifi or VPN.
 See [Sharing]({{ site.baseurl }}/guide/sharing.html).
 
 <br>

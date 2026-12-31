@@ -6,6 +6,10 @@
 #include "share.h"
 #include "utils.h"
 #include "httplib.h"
+#ifdef CPPHTTPLIB_OPENSSL_SUPPORT
+#include <openssl/bio.h>
+#include <openssl/pem.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -200,6 +204,65 @@ namespace Share {
         return address;
     }
 
+    // Whether this computer has an address, found by asking for a port on it
+    static bool isOurs(const std::string& address) {
+        sockaddr_in self{};
+        self.sin_family = AF_INET;
+        if (::inet_pton(AF_INET, address.c_str(), &self.sin_addr) != 1) return false;
+        const socket_t sock = ::socket(AF_INET, SOCK_DGRAM, 0);
+        if (sock == INVALID_SOCKET) return false;
+        const bool ours = ::bind(sock, (const sockaddr*)&self, sizeof(self)) == 0;
+#ifdef _WIN32
+        ::closesocket(sock);
+#else
+        ::close(sock);
+#endif
+        return ours;
+    }
+
+    static std::string hostName() {
+        char name[256] = "";
+        return ::gethostname(name, sizeof(name) - 1) == 0 ? name : "";
+    }
+
+    // How people's own computers can get here
+    struct Route {
+        std::string address;  // of this computer
+        std::string login;    // of the computer they came through, when this is a node of a cluster behind it
+        bool ssh{false};
+    };
+
+    static Route route() {
+        Route r;
+        std::string reached;
+        if (const char* ssh = std::getenv("SSH_CONNECTION")) {  // their address and port, then the ones they connected to
+            std::istringstream parts(ssh);
+            std::string from, port;
+            parts >> from >> port >> reached;
+            r.ssh = !reached.empty();
+            if (Utils::startsWith(reached, "::ffff:")) reached = reached.substr(7);
+        }
+        // Not one that only means something on this computer: a tunnel's, or one named by a network card
+        if (Utils::startsWith(reached, "127.") || reached == "::1" || reached.find('%') != std::string::npos) reached.clear();
+        if (isOurs(reached)) {  // they got here with it, which can not be said of the others this computer has
+            r.address = reached;
+            return r;
+        }
+        r.address = networkAddress();
+        // Jobs of a cluster are given the environment of the computer they were sent from
+        const std::string here = hostName();
+        for (const char* v : {"SLURM_SUBMIT_HOST", "PBS_O_HOST", "SGE_O_HOST", "LSB_SUB_HOST"}) {
+            const char* host = std::getenv(v);
+            if (!host || !*host) continue;
+            const std::string from = host;
+            if (from.substr(0, from.find('.')) == here.substr(0, here.find('.'))) return r;  // it runs where it was sent from
+            r.login = from;
+            break;
+        }
+        if (reached.find('.') != std::string::npos) r.login = reached;  // known to work from outside the cluster
+        return r;
+    }
+
     static std::string jsonString(const std::string& s) {
         std::string out = "\"";
         char hex[8];
@@ -223,11 +286,11 @@ namespace Share {
 
     // Everything the server's threads share with GW, behind one lock
     struct Server {
-        httplib::Server http;
+        std::unique_ptr<httplib::Server> http;
         std::thread thread;
         std::string token, address;
         int port{0};
-        bool network{false};
+        bool network{false}, encrypted{false};
 
         std::mutex lock;
         std::unordered_map<std::string, std::string> served;       // name in the link -> file on disk
@@ -397,6 +460,115 @@ namespace Share {
         publish(plot, *server);
     }
 
+    bool canEncrypt() {
+#ifdef CPPHTTPLIB_OPENSSL_SUPPORT
+        return true;
+#else
+        return false;
+#endif
+    }
+
+    static bool encryptionOff() {
+        const char* off = std::getenv("GW_NO_ENCRYPTION");
+        return off && *off && std::string(off) != "0";
+    }
+
+    bool encryptByDefault() { return canEncrypt() && !encryptionOff(); }
+
+#ifdef CPPHTTPLIB_OPENSSL_SUPPORT
+    struct Identity { std::string certificate, key; };
+
+    static std::string pemText(BIO* b) {
+        char* data = nullptr;
+        const long n = BIO_get_mem_data(b, &data);
+        return n > 0 ? std::string(data, (size_t)n) : "";
+    }
+
+    // One made earlier for this address, which browsers that accepted it still know
+    static bool stillGood(const std::string& pem, const std::string& address) {
+        std::unique_ptr<BIO, int (*)(BIO*)> in(BIO_new_mem_buf(pem.data(), (int)pem.size()), BIO_free);
+        std::unique_ptr<X509, void (*)(X509*)> cert(in ? PEM_read_bio_X509(in.get(), nullptr, nullptr, nullptr) : nullptr, X509_free);
+        std::unique_ptr<EVP_PKEY, void (*)(EVP_PKEY*)> key(cert ? PEM_read_bio_PrivateKey(in.get(), nullptr, nullptr, nullptr) : nullptr, EVP_PKEY_free);
+        time_t soon = time(nullptr) + 7 * 24 * 3600;
+        const bool good = key && X509_check_private_key(cert.get(), key.get()) == 1 && X509_cmp_time(X509_get0_notAfter(cert.get()), &soon) > 0
+                          && X509_check_ip_asc(cert.get(), address.c_str(), 0) == 1;
+        ERR_clear_error();
+        return good;
+    }
+
+    // Signed by itself, as no authority can vouch for an address on a private network
+    static std::string makeIdentity(const std::string& address) {
+        std::unique_ptr<EVP_PKEY, void (*)(EVP_PKEY*)> key(EVP_EC_gen("P-256"), EVP_PKEY_free);
+        std::unique_ptr<X509, void (*)(X509*)> cert(X509_new(), X509_free);
+        std::unique_ptr<BIO, int (*)(BIO*)> out(BIO_new(BIO_s_mem()), BIO_free);
+        if (!key || !cert || !out) return "";
+        unsigned char serial[16];
+        if (RAND_bytes(serial, sizeof(serial)) != 1) return "";
+        serial[0] = (serial[0] & 0x7f) | 1;  // positive, and not zero
+        std::unique_ptr<BIGNUM, void (*)(BIGNUM*)> number(BN_bin2bn(serial, sizeof(serial), nullptr), BN_free);
+        X509_set_version(cert.get(), X509_VERSION_3);
+        BN_to_ASN1_INTEGER(number.get(), X509_get_serialNumber(cert.get()));
+        X509_gmtime_adj(X509_getm_notBefore(cert.get()), -24L * 3600);  // other computers' clocks may be behind
+        X509_gmtime_adj(X509_getm_notAfter(cert.get()), 397L * 24 * 3600);  // browsers refuse much longer ones
+        X509_set_pubkey(cert.get(), key.get());
+        X509_NAME* name = X509_get_subject_name(cert.get());
+        X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, (const unsigned char*)"GW sharing", -1, -1, 0);
+        X509_set_issuer_name(cert.get(), name);
+        const std::string names = "DNS:localhost,IP:127.0.0.1" + (address == "127.0.0.1" ? std::string() : ",IP:" + address);
+        for (const auto& e : {std::make_pair(NID_subject_alt_name, names.c_str()), std::make_pair(NID_basic_constraints, "critical,CA:FALSE"),
+                              std::make_pair(NID_key_usage, "critical,digitalSignature"), std::make_pair(NID_ext_key_usage, "serverAuth")}) {
+            std::unique_ptr<X509_EXTENSION, void (*)(X509_EXTENSION*)> ext(X509V3_EXT_conf_nid(nullptr, nullptr, e.first, e.second), X509_EXTENSION_free);
+            if (!ext || X509_add_ext(cert.get(), ext.get(), -1) != 1) return "";
+        }
+        if (!X509_sign(cert.get(), key.get(), EVP_sha256()) || PEM_write_bio_X509(out.get(), cert.get()) != 1
+            || PEM_write_bio_PrivateKey(out.get(), key.get(), nullptr, nullptr, 0, nullptr, nullptr) != 1) return "";
+        return pemText(out.get());
+    }
+
+    // The certificate and its key. Kept beside the settings, so that people who told their browser to trust
+    // it are not asked again every time
+    static std::string identity(const std::string& settings, const std::string& address) {
+        std::error_code ec;
+        const fs::path file = settings.empty() ? fs::path() : fs::path(settings).parent_path() / ".gw_share.pem";
+        if (!file.empty()) {
+            std::ifstream in(file, std::ios::binary);
+            const std::string pem((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            if (!pem.empty() && stillGood(pem, address)) return pem;
+        }
+        const std::string pem = makeIdentity(address);
+        if (pem.empty() || file.empty()) return pem;
+        const fs::path part = file.string() + ".part";
+        fs::remove(part, ec);
+        { std::ofstream made(part, std::ios::binary); }
+        fs::permissions(part, fs::perms::owner_read | fs::perms::owner_write, ec);  // before the key is in it
+        if (!ec) {
+            { std::ofstream out(part, std::ios::binary | std::ios::trunc); out << pem; if (!out.flush()) ec = std::make_error_code(std::errc::io_error); }
+            if (!ec) fs::rename(part, file, ec);
+        }
+        if (ec) fs::remove(part, ec);  // used this once
+        return pem;
+    }
+#endif
+
+    // Whether a program on this computer already answers on a port. Except on Windows, one GW sharing with the
+    // network and another with this computer only could otherwise both have it, and 'localhost' reach the wrong one
+    static bool answers(int port) {
+#ifdef _WIN32
+        (void)port;
+        return false;
+#else
+        const socket_t sock = ::socket(AF_INET, SOCK_STREAM, 0);
+        if (sock == INVALID_SOCKET) return false;
+        sockaddr_in to{};
+        to.sin_family = AF_INET;
+        to.sin_port = htons((uint16_t)port);
+        to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        const bool taken = ::connect(sock, (const sockaddr*)&to, sizeof(to)) == 0;
+        ::close(sock);
+        return taken;
+#endif
+    }
+
     bool isShared(const std::string& path) { return server && server->shared.count(path) > 0; }
 
     void setShared(const std::string& path, bool on) {
@@ -406,7 +578,7 @@ namespace Share {
         server->paths.clear();  // the next update() works out what is served
     }
 
-    bool start(Manager::GwPlot& plot, bool network, int port, std::string& error) {
+    bool start(Manager::GwPlot& plot, bool network, bool encrypt, int port, std::string& error) {
         if (server) stop();
         if (!available()) {
             error = "this GW was built without the web version, which sharing needs. Run 'make prep' or 'make viewer', then 'make'";
@@ -422,9 +594,25 @@ namespace Share {
         }
         s->network = network;
         s->token = randomToken();
-        s->http.set_payload_max_length(1024);
+        s->address = network ? route().address : "localhost";
+        s->encrypted = encrypt && network;  // a link to this computer sends nothing over the network
+        if (s->encrypted) {
+#ifdef CPPHTTPLIB_OPENSSL_SUPPORT
+            const std::string pem = identity(plot.opts.ini_path, s->address);
+            httplib::SSLServer::PemMemory both{pem.data(), pem.size(), pem.data(), pem.size(), nullptr, 0, nullptr};
+            if (!pem.empty()) s->http = std::make_unique<httplib::SSLServer>(both);
+            if (!s->http || !s->http->is_valid()) {
+                error = "could not make a certificate to encrypt the link with";
+                return false;
+            }
+#else
+            error = "this GW was built without encryption, which needs OpenSSL 3";
+            return false;
+#endif
+        } else s->http = std::make_unique<httplib::Server>();
+        s->http->set_payload_max_length(1024);
         // Two GWs must not end up on the same port, as httplib's own choice (SO_REUSEPORT) allows
-        s->http.set_socket_options([](socket_t sock) {
+        s->http->set_socket_options([](socket_t sock) {
             const int on = 1;
 #ifdef _WIN32
             ::setsockopt(sock, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char*)&on, sizeof(on));
@@ -433,29 +621,29 @@ namespace Share {
 #endif
         });
         Server* raw = s.get();
-        s->http.Get(".*", [raw](const httplib::Request& req, httplib::Response& res) { handle(*raw, req, res); });
+        s->http->Get(".*", [raw](const httplib::Request& req, httplib::Response& res) { handle(*raw, req, res); });
         const std::string host = network ? "0.0.0.0" : "127.0.0.1";
         const int first = port > 0 ? port : DEFAULT_PORT, last = port > 0 ? port : DEFAULT_PORT + 99;
         for (int p = first; p <= last && !s->port; ++p) {
-            if (s->http.bind_to_port(host, p)) s->port = p;
-            else s->http.stop();  // after a port that is in use, httplib refuses every other until this
+            if (answers(p)) continue;
+            if (s->http->bind_to_port(host, p)) s->port = p;
+            else s->http->stop();  // after a port that is in use, httplib refuses every other until this
         }
         if (!s->port) {
             error = port > 0 ? "port " + std::to_string(port) + " is in use or not allowed" : "no free port was found";
             return false;
         }
-        s->address = network ? networkAddress() : "localhost";
         server = s.release();
         refresh(plot, *server);
         publish(plot, *server);
-        server->thread = std::thread([raw] { raw->http.listen_after_bind(); });
-        server->http.wait_until_ready();
+        server->thread = std::thread([raw] { raw->http->listen_after_bind(); });
+        server->http->wait_until_ready();
         return true;
     }
 
     void stop() {
         if (!server) return;
-        server->http.stop();
+        server->http->stop();
         if (server->thread.joinable()) server->thread.join();
         delete server;
         server = nullptr;
@@ -464,9 +652,10 @@ namespace Share {
     bool running() { return server != nullptr; }
     int port() { return server ? server->port : 0; }
     bool onNetwork() { return server && server->network; }
+    bool encrypted() { return server && server->encrypted; }
 
     std::string link() {
-        return server ? "http://" + server->address + ":" + std::to_string(server->port) + "/s/" + server->token + "/" : "";
+        return server ? (server->encrypted ? "https://" : "http://") + server->address + ":" + std::to_string(server->port) + "/s/" + server->token + "/" : "";
     }
 
     int viewers() {
@@ -484,7 +673,8 @@ namespace Share {
         for (const auto& f : openFiles(plot)) {
             if (!f.problem.empty()) std::cerr << "Warning: not sharing " << f.path << ". " << f.problem << "\n";
         }
-        if (!start(plot, network, port, error)) {
+        if (network && !canEncrypt() && !encryptionOff()) std::cerr << "Warning: this GW was built without OpenSSL 3, so the link is not encrypted\n";
+        if (!start(plot, network, encryptByDefault(), port, error)) {
             std::cerr << "Error: " << error << "\n";
             return EXIT_FAILURE;
         }
@@ -500,15 +690,26 @@ namespace Share {
         } else if (container) std::cout << "Works only inside this container. For a link that can be opened from outside it, use --serve-network\n\n";
         else if (network) std::cout << "Works from other computers on your network\n\n";
         else std::cout << "Works on this computer only. For a link that other computers on your network can open, use --serve-network\n\n";
-        const char *ssh = std::getenv("SSH_CONNECTION"), *user = std::getenv("USER");
-        if (ssh && !network) {
-            std::istringstream parts(ssh);
-            std::string from, fromPort, here;
-            parts >> from >> fromPort >> here;
-            if (here.find('%') != std::string::npos) here = networkAddress();  // named by a network card of this computer
-            const std::string p = std::to_string(server->port);
-            std::cout << "Or, to open the link above on the computer you are connected from, first run this there:\n  ssh -N -L " << p << ":localhost:" << p << " "
-                      << (user ? std::string(user) + "@" : "") << here << "\n\n";
+        if (server->encrypted) std::cout << ENCRYPTED_NOTE << "\n\n";
+        else if (network) std::cout << "The link is not encrypted: use it on a network you trust. GW is slow in Safari through it\n\n";
+        const Route way = route();
+        if (!container && (way.ssh || !way.login.empty())) {
+            const char* name = std::getenv("USER");
+            const std::string user = name && *name ? std::string(name) + "@" : "", p = std::to_string(server->port);
+            std::string tunnel = "ssh -N -L " + p + ":";
+            if (way.login.empty()) tunnel += "localhost:" + p + " " + user + way.address;
+            else if (network) tunnel += way.address + ":" + p + " " + user + way.login;  // needs no SSH access to this node
+            else tunnel += "localhost:" + p + " -J " + user + way.login + " " + user + way.address;
+            if (network) {
+                const std::string l = link();
+                std::cout << "If it does not open, a firewall may be in the way. Run this on your own computer and leave it running:\n  " << tunnel
+                          << "\nand open this there instead:\n  " << (server->encrypted ? "https" : "http") << "://localhost:" << p << l.substr(l.find("/s/")) << "\n\n";
+            } else {
+                std::cout << "Or, to open the link above on your own computer, first run this there and leave it running:\n  " << tunnel << "\n";
+                if (!way.login.empty()) std::cout << "If you can not use SSH to reach this node, share with --serve-network instead\n";
+                std::cout << "\n";
+            }
+            std::cout << "If that computer already uses port " << p << ", change the first " << p << " of the command and the one in the link\n\n";
         }
         std::cout << "Press Ctrl+C to stop" << std::endl;
         std::signal(SIGINT, [](int) { interrupted = true; });

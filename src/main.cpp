@@ -9,7 +9,9 @@
 #include <iostream>
 #include <mutex>
 #include <string>
+#include <unistd.h>
 #include "argparse.h"
+#include "bundle.h"
 #include "BS_thread_pool.h"
 #include "cli_interface.h"
 #include "glob_cpp.hpp"
@@ -151,11 +153,19 @@ int main(int argc, char *argv[]) try {
         }
         if (!Index::buildAll(paths, iopts.threads)) return EXIT_FAILURE;
     }
+    // 'gw view.gw.zip' without a window
+    const auto openBundle = [&](Manager::GwPlot &plotter) {
+        if (options.bundle.empty()) return true;
+        const std::string why = Bundle::open(plotter, options.bundle);
+        if (!why.empty()) std::cerr << "Error: could not open " << options.bundle << ": " << why << "\n";
+        return why.empty();
+    };
     int failures = 0;  // without a window: images not written and commands that failed
 
 #ifndef __EMSCRIPTEN__
     if (program.is_used("--serve-network") || program.is_used("--serve-local")) {
         Manager::GwPlot plotter = Manager::GwPlot(options.genome, options.bamPaths, iopts, options.regions, options.tracks);
+        if (!openBundle(plotter)) return EXIT_FAILURE;
         for (auto &s: options.filters) plotter.addFilter(s);
         if (program.is_used("--variants")) {
             for (auto &v : program.get<std::vector<std::string>>("--variants")) plotter.addVariantTrack(v, iopts.start_index, false, false);
@@ -195,7 +205,8 @@ int main(int argc, char *argv[]) try {
         // --wait: an empty window that waits for a server or another program to drive it
         const bool waitForInput = program.get<bool>("--wait");
         plotter.startupHints = !waitForInput;
-        bool chooseGenome = !waitForInput && plotter.reference.empty() && !options.useSession && !program.is_used("--images");
+        bool chooseGenome = !waitForInput && plotter.reference.empty() && !options.useSession && !program.is_used("--images") && options.bundle.empty();
+        if (!options.bundle.empty()) options.extra_commands.insert(options.extra_commands.begin(), "load \"" + options.bundle + "\"");
 #ifdef __EMSCRIPTEN__
         g_wasm_plot = &plotter;
         previousSession.clear();
@@ -588,10 +599,17 @@ int main(int argc, char *argv[]) try {
             } else if (program.is_used("--fmt") && program.get<std::string>("--fmt") != "png") {
                 format_str = "." + program.get<std::string>("--fmt");
             }
+            const bool toTerminal = !program.is_used("--file") && options.outdir.empty() && isatty(fileno(stdout));
+            if (toTerminal && format_str == ".png" && options.extra_commands.empty() && (!options.regions.empty() || !options.bundle.empty())) {
+                std::cerr << Manager::NO_IMAGE;
+                return EXIT_FAILURE;
+            }
             // The image is written to standard output: anything GW prints there goes to stderr instead
             if (format_str == ".png" && !program.is_used("--file") && options.outdir.empty()) std::cout.rdbuf(std::cerr.rdbuf());
 
             Manager::GwPlot plotter = Manager::GwPlot(options.genome, options.bamPaths, iopts, options.regions, options.tracks);
+            if (!openBundle(plotter)) return EXIT_FAILURE;
+            if (!options.bundle.empty()) options.regions = plotter.regions;
 
             for (auto &s: options.filters) {
                 plotter.addFilter(s);
@@ -713,6 +731,7 @@ int main(int argc, char *argv[]) try {
                         return -1;
                     }
                     std::cerr << "Plotting chromosomes\n";
+                    if (toTerminal) std::cerr << "The images go in this folder. To look at the files in a web browser instead, use --serve-network\n";
 
                     // Each thread draws whole chromosomes, so its own reading needs only the one
                     const int nThreads = iopts.threads;
@@ -812,7 +831,7 @@ int main(int argc, char *argv[]) try {
         // Save images of all variants to a folder .png format
         } else if (program.is_used("--variants")) {
             if (options.outdir.empty()) {
-                std::cerr << "Error: please provide an output directory using --outdir\n";
+                std::cerr << "Error: please provide an output directory using --outdir, or --serve-network to look at the variants in a web browser\n";
                 std::exit(-1);
             }
             auto variant_paths = program.get<std::vector<std::string>>("--variants");

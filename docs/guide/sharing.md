@@ -26,6 +26,18 @@ An [AI agent]({{ site.baseurl }}/guide/agents.html) with a web browser can use t
 {:toc}
 </details>
 
+## Which way to share
+
+| You want to | Use |
+| --- | --- |
+| Show someone on the same network or VPN | [The Share window](#from-the-gw-window), with **Main menu → Share** |
+| See data on a server or cluster in your own browser | [`--serve-network`](#data-on-a-server-or-cluster) on the server |
+| Send a view to someone anywhere, or keep a copy | [A bundle](#send-a-view-as-a-file), with **Main menu → Export bundle** |
+| Link to files that are already on the web | [`web-link`](#a-link-to-data-on-the-web) |
+
+A Share link works only while GW is running, and only for people whose computers can
+[reach yours](#who-can-reach-the-link). A bundle has neither limit, but holds only the places you choose.
+
 ## From the GW window
 
 1. Open your files as usual, and go to the place people should start at.
@@ -35,6 +47,9 @@ An [AI agent]({{ site.baseurl }}/guide/agents.html) with a web browser can use t
 
 ![The Share window while sharing]({{ site.baseurl }}/assets/images/v2/share_window.png){: width="456" }
 
+The first time someone opens a link for the network, [their browser shows a warning](#the-browser-warning).
+Tell them to expect it.
+
 While you are sharing, an icon in the top bar opens this window again, to see how many people are viewing,
 tick or untick files, or stop. Closing GW stops sharing too.
 
@@ -43,15 +58,104 @@ The same from the command bar:
 ```shell
 share            # open the Share window
 share network    # share every open file with computers on your network
+share network no-encryption    # the same, with a plain http link
 share local      # share only with this computer
 share stop
 ```
 
+## Who can reach the link
+
+A link for your network leads straight to the computer running GW, and nothing is uploaded to a website. The other
+computer must therefore be able to connect to it:
+
+| GW is running on | The link opens for |
+| --- | --- |
+| A computer on your home wifi | Computers on the same wifi |
+| A computer at a university or company | Computers on that network, or connected to its VPN |
+| A server that allows only SSH | People with an account there, through an [SSH tunnel](#data-on-a-server-or-cluster) |
+
+It is the computer opening the link that needs the VPN. If you are at home and connected to your university's
+VPN, a link from a university server opens for you, but not for another computer on your wifi that is not connected.
+
+Guest and public wifi often stops computers from reaching each other. For anyone who cannot reach your
+computer, send [a bundle](#send-a-view-as-a-file) instead.
+
+## The browser warning
+
+Links for your network start with `https://`, so the data is encrypted on its way. Browsers trust such links
+when an authority vouches for the address, and none can do that for a computer on a private network. The
+first time, each browser therefore says that the connection is not private, or that it cannot check who runs
+the link:
+
+| Browser | To continue |
+| --- | --- |
+| Safari | **Show Details**, then **visit this website** |
+| Chrome, Edge | **Advanced**, then **Proceed** or **Continue** |
+| Firefox | **Advanced**, then **Accept the Risk and Continue** |
+
+Browsers usually remember the answer for that address and port. GW keeps its certificate for about a year,
+in `.gw_share.pem` beside your settings file. Delete it and GW makes a new one.
+
+If a browser managed by your workplace does not let people continue, untick **Encrypt the link**, or set
+`GW_NO_ENCRYPTION=1` in the environment before starting GW:
+
+```shell
+GW_NO_ENCRYPTION=1 gw hg38 -b your.bam --serve-network
+```
+
+Others on the network could then read the data. GW is also many times slower in Safari through such a link, as
+Safari turns off fast code on pages that are not encrypted. An SSH tunnel with
+[`--serve-local`](#for-yourself-only) has neither problem, and no warning.
+
+## Send a view as a file
+
+A bundle is one file with the view you have open and the data in it. The person you send it to needs none of
+your files, and you do not have to keep GW open.
+
+1. Go to the place you want to show, and set it up as you like.
+2. Choose **Main menu → Export bundle**.
+3. Untick any files to leave out, and press **Export**.
+4. Send the `.gw.zip` file.
+
+To see it, drop the file on a GW window, or on the [web version of GW]({{ site.baseurl }}/app/). In a web
+browser the file is read on that computer and not uploaded. Keep it zipped. Safari unpacks zip files as it
+downloads them: if you have a folder instead, choose **Compress** in Finder and use the zip that makes.
+
+From a terminal:
+
+```shell
+gw view.gw.zip                    # open it
+gw view.gw.zip -n -f view.png     # or draw it, without a window
+```
+
+A bundle has the reads, variants, tracks, reference sequence and labels of the places in view, and 1000 bases
+more on each side, along with the theme, filters, sorting and other settings. It also has the mates and split
+parts of those reads, wherever they are, so split alignments can be followed. Other places are empty,
+and their reference is N.
+
+Choose **Every variant in the open variant files** to send a list of calls for someone to look through
+and label.
+
+From the command bar, or in a script:
+
+```shell
+export-bundle view.gw.zip
+export-bundle calls.gw.zip all pad=500
+gw hg38 -b your.bam -r chr1:15000-17000 -n -f view.png -c 'export-bundle view.gw.zip'
+```
+
+A bundle can cover up to 50 Mb in all, 20,000 variants and 4 GB. It is a zip file of ordinary BAM, VCF, BED and FASTA
+files, so other programs can read them too. A session you save from a bundle needs the `.gw.zip` file to stay where it is.
+
+{: .warning }
+**Anyone with the file can read the data in it**, with the names of the samples. Command lines and comments are
+taken out of BAM headers, as they often hold names and folders. VCF headers are kept as they are.
+
 ## A link to data on the web
 
 When the files you have open came from `https://` addresses, there is nothing to share from your
-computer. **Main menu → Copy web link**, or the `web-link` command, copies a link that opens the same
-view in the [online GW]({{ site.baseurl }}/app/). It keeps working after you close GW.
+computer. The `web-link` command copies a link that opens the same view in the
+[online GW]({{ site.baseurl }}/app/). It keeps working after you close GW.
 
 The link has the genome, files, regions, theme, filters, sorting and track scales. A reference on your
 computer that GW recognises as hg38, hg19 or T2T (hs1) is replaced by the online copy, so a genome and a
@@ -79,6 +183,8 @@ GW prints the link, then the number of people viewing as it changes, and waits u
 Ctrl+C. Regions, tracks, filters, `--theme` and commands given with `-c` set the view people start
 with. With no region or variant file, they start on the first chromosome.
 
+No `-n` is needed, though adding it does no harm. On its own, `-n` saves an image and does not share anything.
+
 | Option | Who can open the link |
 | --- | --- |
 | `--serve-network` | Any computer on your network or VPN |
@@ -87,28 +193,54 @@ with. With no region or variant file, they start on the first chromosome.
 
 ## Data on a server or cluster
 
-If you reach the data by SSH, you can view it in the browser on your own computer. The connection is
-encrypted, and nobody else on the network can open the link.
+If you reach the data by SSH, you can view it in the browser on your own computer. Nothing is drawn on the
+server, so it needs no screen, and you need no X11.
 
-On the server:
+On the server, start GW with `--serve-network` and open the link it prints:
 
 ```shell
-gw hg38 -b your.bam --serve-local
+gw hg38 -b your.bam --serve-network
 ```
 
-GW prints the command to run next, on your own computer. It looks like this:
+The link has the address you used to reach the server. If it does not open, a firewall probably allows only
+SSH. GW also prints a command for that case, to run on your own computer, and the link to open once it is
+running. They look like this:
 
 ```shell
 ssh -N -L 8080:localhost:8080 username@server
 ```
 
-Leave it running, and open the link GW printed.
-
-On a cluster, GW usually runs on a compute node, which is reached through the login node:
+On a compute node of a cluster, the command goes through the login node instead:
 
 ```shell
-ssh -N -L 8080:localhost:8080 -J username@login-node username@compute-node
+ssh -N -L 8080:compute-node:8080 username@login-node
 ```
+
+### Before you rely on it
+
+- **Keep GW running.** It stops when your SSH session ends or drops. Start it in `tmux` or `screen` to keep it going.
+- **Links do not last.** Each time GW starts, the link is different, and old ones stop working.
+- **On a cluster, run it in a job**, not on the login node. The link ends with the job.
+- **Copy the whole link.** The long part after `/s/` is what lets you in.
+- **Choose the files at the start.** To add one, stop GW and start it again with the new file.
+- **Labels are not saved on the server.** They stay in the browser of the person who made them.
+- **Check the rules.** Some institutions do not allow programs on their servers to accept connections, or limit
+  who may see the data. With `--serve-local`, nothing is opened to the network.
+
+### For yourself only
+
+With `--serve-local` nobody else on the network can connect, and there is no
+[browser warning](#the-browser-warning), as SSH does the encryption. You always need the `ssh` command GW prints:
+
+```shell
+gw hg38 -b your.bam --serve-local
+```
+
+On a compute node this needs SSH access to the node, as `ssh -N -L 8080:localhost:8080 -J username@login-node
+username@compute-node`. Where that is not allowed, use `--serve-network`.
+
+{: .warning }
+Other people who are signed in to the same server could open the link too, if they had it. Keep it private.
 
 {: .note }
 If port 8080 is already used on your own computer, change the first number, for example
@@ -171,8 +303,8 @@ computer does the drawing.
 - Viewers can read only the ticked files and their indexes. They cannot change them, or see your other files.
 - Each link has a long random part that cannot be guessed. It stops working when you stop sharing, and the
   next one is different.
-- The connection is not encrypted, so use `--serve-network` only on a network you trust, such as at work or
-  over a VPN. Through an SSH tunnel it is encrypted.
+- Links for your network are encrypted, unless you turn that off. Links for this computer only are not, as
+  nothing is sent over the network.
 - Labels and other changes that viewers make stay in their own browser.
 
 ## If the link does not open
@@ -180,7 +312,12 @@ computer does the drawing.
 | Problem | Try |
 | --- | --- |
 | It opens for you, but not for others | It must not start with `http://localhost`: share with your network, and check they are on the same network or VPN |
-| It still does not open for others | A firewall may be blocking GW. Allow it when your computer asks, or use an SSH tunnel |
+| It still does not open for others | A firewall may be blocking GW. Allow it when your computer asks, use an SSH tunnel, or send [a bundle](#send-a-view-as-a-file) |
+| It stopped opening, and used to work | Check that GW is still running, and that the computer opening the link is still on the VPN. A restarted GW has a new link |
+| The tunnel is running, but the link does not open | Use the link that starts with `localhost`, with the same port as the first number in the `ssh` command |
+| The `ssh` command says "Address already in use" | Another program on your computer has that port: change the first number in the command, and the one in the link |
+| The browser says the connection is not private | This is expected the first time: see [the browser warning](#the-browser-warning) |
+| GW is slow in Safari | The link starts with `http://` and an address. Share again with **Encrypt the link** ticked |
 | "port 8080 is in use or not allowed" | Leave out `--port`, or choose another number above 1024 |
 | "Sharing has stopped" | GW was closed or stopped sharing. Ask for a new link |
 | "built without the web version" | When building GW yourself, run `make prep` (or `make viewer`) and then `make` |

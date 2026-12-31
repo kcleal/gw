@@ -71,6 +71,7 @@ screenshot straight after. `gw.run('count')` counts the reads in view.
 | `sort tag RG` | group reads by read group, or by the value of any other tag |
 | `TP53` | go to a gene (hg38, hg19 and T2T-CHM13; no track needed) |
 | `track-scale all shared` | the same scale for all signal tracks, so heights can be compared |
+| `export-bundle view.gw.zip` | save the view and its data as one file, to open with `gw view.gw.zip`. Only when asked: it holds their data |
 | `next-unlabelled` | with a VCF open, the next variant that has no label |
 | `filter mapq >= 20`, `filter ~dup`, `filter pattern == del` | show only matching reads. `refresh` removes filters |
 | `link sv` | join split reads and discordant pairs |

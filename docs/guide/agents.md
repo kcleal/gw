@@ -146,6 +146,7 @@ await gw.run('sort tag RG')              // group the reads by read group, or by
 await gw.run('track-scale all shared')   // one scale for all the signal tracks
 await gw.run('next-unlabelled')          // the next variant with no label yet
 (await gw.run('web-link')).output        // a link to this view, for files that are on the web
+await gw.run('export-bundle')            // opens the window that saves the view and its data as one file
 ```
 
 If you [embed GW]({{ site.baseurl }}/api/) in your own page with `createViewer`, `viewer.command(text)` gives the same

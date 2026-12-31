@@ -25,6 +25,7 @@
 #include "undo.h"
 #include "introns.h"
 #include "share.h"
+#include "bundle.h"
 #include "gene_names.h"
 #include "undo.h"
 #include "web_link.h"
@@ -2521,7 +2522,8 @@ static void testShareWindow() {
     assert(!Share::running());
     press("Start sharing");
     assert(Share::running() && Share::onNetwork() && Share::viewers() == 0);
-    assert(Share::link().find("http://") == 0 && Share::isShared("test/test.fa") && Share::isShared("test/test.bam"));
+    assert(Share::encrypted() == Share::canEncrypt() && Share::link().find(Share::encrypted() ? "https://" : "http://") == 0);
+    assert(Share::isShared("test/test.fa") && Share::isShared("test/test.bam"));
     Share::setShared("test/test.bam", false);
     frame();
     assert(!Share::isShared("test/test.bam") && Share::isShared("test/test.fa"));
@@ -2533,10 +2535,81 @@ static void testShareWindow() {
     press("Stop sharing");
     assert(!Share::running() && Share::link().empty());
     std::string error;
-    assert(Share::start(plot, false, 0, error) && Share::link() != link);  // a new link each time
+    assert(Share::start(plot, false, true, 0, error) && Share::link() != link);  // a new link each time
+    assert(!Share::encrypted() && Share::link().find("http://localhost") == 0);
     Share::stop();
     ImGui::DestroyContext();
     std::cout << "Share window: ok\n";
+}
+
+// The Export bundle window, and the file it makes opened in place of something else
+static void testBundleWindow() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / ("gw-bundle-ui-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(dir);
+    Themes::IniOptions opts;
+    opts.theme = Themes::IgvTheme(); opts.theme.setAlphas(); opts.theme_str = "igv";
+    std::vector<std::string> bams{"test/test.bam"}, tracks{"test/server_demo.bed"};
+    std::vector<Utils::Region> regions{Utils::Region("chr1", 10400, 10560), Utils::Region("chr1", 19000, 21000)};
+    Manager::GwPlot plot("test/test.fa", bams, opts, regions, tracks);
+    plot.terminalOutput = false;
+    plot.setImageSize(1000, 700); plot.showUIOverlay = true; plot.setScaling();
+    plot.addVariantTrack(*std::make_unique<std::string>("test/demo_variants.vcf"), 0, false, false);
+    plot.mode = Manager::Show::SINGLE;
+    ImGui::CreateContext();
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr; io.DisplaySize = {1000, 700}; io.DeltaTime = 1.0f / 60;
+    unsigned char* pixels; int w, h;
+    io.Fonts->GetTexDataAsRGBA32(&pixels, &w, &h);
+    auto frame = [&]() {
+        ImGui::NewFrame();
+        Menu::drawImGuiBundleDialog(&plot, &plot.bundleDialogOpen);
+        ImGui::Render();
+        for (auto* window : ImGui::GetCurrentContext()->Windows) if (std::string(window->Name) == "Export bundle" && window->Active) return true;
+        return false;
+    };
+    assert(!frame());
+    plot.bundleDialogOpen = true;
+    assert(frame() && frame());
+
+    auto& job = Bundle::current();
+    Bundle::Options options;
+    options.leave.insert("test/server_demo.bed");
+    const std::string file = (dir / "view").string();
+    assert(job.start(Bundle::prepare(plot, file, options)).empty() && job.target() == file + ".gw.zip");
+    assert(!job.active() || !job.start(Bundle::prepare(plot, file, options)).empty());  // one at a time
+    while (job.active()) { assert(frame()); std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+    assert(job.result() && job.result()->error.empty() && job.result()->reads > 0 && frame());
+    job.clear();
+    // Stopping leaves nothing behind
+    const auto stopped = Bundle::write(*Bundle::prepare(plot, (dir / "stopped").string(), options), [](float f) { return f < 0.3f; });
+    assert(stopped.error == "stopped" && std::distance(fs::directory_iterator(dir), fs::directory_iterator()) == 1);
+
+    // Refused: nothing changes
+    { std::ofstream(dir / "bad.gw.zip") << "not a zip"; }
+    std::string bad = (dir / "bad.gw.zip").string();
+    assert(!plot.addTrack(bad, false, true, true) && plot.bam_paths[0] == "test/test.bam" && plot.tracks.size() == 1);
+    // Dropped on another view
+    std::vector<std::string> none;
+    std::vector<Utils::Region> elsewhere{Utils::Region("chr1", 1000, 2000)};
+    Themes::IniOptions other;
+    other.theme = Themes::DarkTheme(); other.theme.setAlphas();
+    fs::path folder;
+    {
+        Manager::GwPlot viewer("test/test.fa", none, other, elsewhere, none);
+        viewer.terminalOutput = false;
+        std::string path = file + ".gw.zip";
+        assert(viewer.addTrack(path, false, true, true));
+        folder = viewer.bundleFolder;
+        assert(viewer.regions.size() == 2 && viewer.regions[0].start == 10400 && viewer.regions[1].end == 21000);
+        assert(viewer.bam_paths.size() == 1 && viewer.bam_paths[0].find(folder.string()) == 0 && viewer.tracks.empty() && viewer.opts.theme_str == "igv");
+        assert(viewer.variantTracks.size() == 1 && fs::exists(viewer.bam_paths[0]) && viewer.bamLabel(0) == "test.bam");
+        // The next one replaces it, with its files
+        assert(viewer.addTrack(path, false, true, true) && !fs::exists(folder) && fs::exists(viewer.bundleFolder));
+    }
+    ImGui::DestroyContext();
+    fs::remove_all(dir);
+    std::cout << "Export bundle window: ok\n";
 }
 
 static void testMissingIndex() {
@@ -3720,6 +3793,7 @@ int main() {
     testTagSort();
     testBufferedScrolling(false, Utils::sortByTag("RG"));
     testShareWindow();
+    testBundleWindow();
     testReadTags();
     testLabelFilesAndQuit();
     testPangenomePaths();

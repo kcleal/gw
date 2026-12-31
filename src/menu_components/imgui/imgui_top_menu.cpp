@@ -17,7 +17,6 @@
 #include <emscripten.h>
 #endif
 
-#include "../../web_link.h"
 
 namespace Menu {
 
@@ -472,13 +471,8 @@ void drawImGuiTopMenu(Manager::GwPlot* plot, float gap, float overlayHeight, boo
             plot->shareDialogOpen = !plot->shareDialogOpen;
         }
 #endif
-        if (!plot->remoteCommand) {
-            const bool possible = !WebLink::make(*plot).url.empty();
-            if (ImGui::MenuItem("Copy web link", nullptr, false, possible)) execCommand(plot, "web-link", redraw);
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort | ImGuiHoveredFlags_AllowWhenDisabled)) {
-                ImGui::SetTooltip(possible ? "Copy a link that opens this view in the online GW"
-                                           : "Needs files that are on the web, or an online genome and a region");
-            }
+        if (!plot->remoteCommand && ImGui::MenuItem("Export bundle", nullptr, plot->bundleDialogOpen)) {
+            plot->bundleDialogOpen = !plot->bundleDialogOpen;
         }
         if (ImGui::MenuItem("Settings")) {
             if (plot->mode != Manager::Show::SETTINGS) {

@@ -227,7 +227,7 @@ void drawQueueMessage(Manager::GwPlot* plot) {
     ImGui::SetNextWindowBgAlpha(1.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, pad);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(1, 1));
-    ImGui::Begin("##variant_queue_message", nullptr, overlayFlags & ~ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoInputs);
+    ImGui::Begin("##variant_queue_message", nullptr, (overlayFlags & ~ImGuiWindowFlags_NoBackground) | ImGuiWindowFlags_NoInputs);
     ImGui::PushTextWrapPos(pad.x + wrap);
     ImGui::TextUnformatted(queueMessage.c_str());
     ImGui::PopTextWrapPos();

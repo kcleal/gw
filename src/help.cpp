@@ -605,6 +605,7 @@ The type is worked out from the file name unless given. Without a file, one can 
 > load repeats.bed
 > load variants.vcf
 > load session.ini             # a saved session
+> load view.gw.zip                # a bundle, see 'export-bundle'
 # Give the type
 > load bam a.bam
 > load track a.bed
@@ -642,6 +643,7 @@ The file name's ending chooses what is saved.
 - .png .pdf .svg | An image of the view, as 'snapshot'
 - .ini | The session, to open again later
 - .tsv .txt | The variant labels
+- .gw.zip | A bundle of the view and its data, see 'export-bundle'
 > save reads.bam
 > save reads.bam [0, 1]        # first file, second region
 > save view.pdf
@@ -660,20 +662,38 @@ With a VCF or BCF open and one variant in view, fields in curly brackets are fil
 > snapshot {format[samp1].SU}.png
 CTRL + R repeats the last command, to save typing it for each variant.
 )"},
-    {"share", "", "network/local/stop?", "Let people open your files in their web browser, with a link", C::Files, RunsNow, R"(
+    {"share", "", "network/local/stop? no-encryption?", "Let people open your files in their web browser, with a link", C::Files, RunsNow, R"(
 On its own it opens the Share window, also in the main menu, where you choose the files and who can connect. Viewers need only a browser: each gets a GW of their own that reads the parts of the files it needs from yours, and starts at the view you have open. The files are read only.
 + network | Share every open file with other computers on your network
++ network no-encryption | The same with a plain http link: no warning in the browser, but others on the network could read the data, and GW is slow in Safari
 + local | Share only with this computer
 + stop | Stop sharing. The link no longer works
+A link for the network is encrypted. The first time, each browser warns that it can not check who runs the link, as no authority can vouch for a computer on a private network. Choose Advanced or Show Details, then continue.
+
 Anyone with the link can see and copy the data. On a server, share without a window:
-- gw hg38 -b your.bam --serve-network | Print a link for other computers on your network, and wait
+- gw hg38 -b your.bam --serve-network | Print a link for other computers on your network, and wait. Over SSH, it also prints what to do if a firewall is in the way
 - gw hg38 -b your.bam --serve-local | Only this computer can connect, or yours through an SSH tunnel
 - --port 8090 | Use this port
+With GW_NO_ENCRYPTION=1 in the environment, network links are plain http.
+)"},
+    {"export-bundle", "", "file? all? pad=N? no-mates?", "Save the view and the data in it as one file, to send to someone", C::Files, BasicMenu, R"(
+On its own it opens the Export bundle window, also in the main menu, where you choose the files. The other person drops the .gw.zip file on GW, or on the web version of GW at kcleal.github.io/gw/app, and sees what you see. In a browser the file stays on their computer.
++ all | The places of every variant in the open variant files, rather than the view
++ pad=N | Also this many bases on each side. The usual is 1000
++ no-mates | Leave out mates and split parts of the reads that are somewhere else
+> export-bundle view.gw.zip
+> export-bundle calls.gw.zip all pad=500
+> load view.gw.zip
+The bundle has the reads, variants, tracks, reference and labels of these places, and the regions, theme, filters and other settings of the view. Moving elsewhere shows nothing, and N for the reference.
+
+It is a zip file of ordinary BAM, VCF, BED and FASTA files, so other programs can read them too.
+
+Anyone who has the file can read the data, with the names of the samples. Command lines and comments are taken out of BAM headers.
 )"},
     {"web-link", "", "", "Copy a link that opens this view in the online GW", C::Files, RunsNow, R"(
-For data that is already on the web, at https:// addresses. The link has the genome, files, regions, theme, filters, sorting and track scales, and opens in any web browser. Also in the main menu.
+For data that is already on the web, at https:// addresses. The link has the genome, files, regions, theme, filters, sorting and track scales, and opens in any web browser.
 
-Files on your computer are left out; use 'share' for those. So is any file whose address has a password, a key or a private Share link in it, as anyone with the link could read it. GW lists what was left out.
+Files on your computer are left out; use 'share' or 'export-bundle' for those. So is any file whose address has a password, a key or a private Share link in it, as anyone with the link could read it. GW lists what was left out.
 
 The website a file is on has to let web pages read it (CORS). GW can not check that, so try the link before you send it.
 )"},

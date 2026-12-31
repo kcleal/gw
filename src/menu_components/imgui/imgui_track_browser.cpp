@@ -300,8 +300,8 @@ void pollTrackJobs(Manager::GwPlot* plot, TrackBrowserState& s, bool& redraw) {
 #endif
 }
 
-void startSearch(TrackBrowserState& s, const std::string& assembly) {
 #ifndef __EMSCRIPTEN__
+void startSearch(TrackBrowserState& s, const std::string& assembly) {
     try {
         const auto url = Online::ucscSearchURL(assembly, s.search);
         s.searchedAssembly = assembly;
@@ -315,10 +315,8 @@ void startSearch(TrackBrowserState& s, const std::string& assembly) {
     } catch (const std::exception& ex) {
         s.searchError = ex.what();
     }
-#else
-    (void)s; (void)assembly;
-#endif
 }
+#endif
 
 std::string sizeHint(Manager::GwPlot* plot, const Online::Entry& e) {
     if (unresolved(e)) return "";

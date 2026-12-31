@@ -13,6 +13,7 @@
 #include <string>
 #include "argparse.h"
 #include "BS_thread_pool.h"
+#include "bundle.h"
 #include "cli_interface.h"
 #include "glob_cpp.hpp"
 #include "hts_funcs.h"
@@ -111,7 +112,7 @@ CLIOptions CLIInterface::parseArguments(int argc, char* argv[], Themes::IniOptio
             .help("Ideogram bed file (uncompressed). Any bed file should work");
     program.add_argument("-n", "--no-show")
             .default_value(false).implicit_value(true)
-            .help("Don't display images to screen");
+            .help("No window: save an image, with -f. To use GW without a screen, see --serve-network");
     program.add_argument("-d", "--dims")
             .default_value(iopts.dimensions_str).append()
             .help("Image dimensions (px)");
@@ -320,6 +321,15 @@ CLIOptions CLIInterface::parseArguments(int argc, char* argv[], Themes::IniOptio
     // With no genome GW opens its window and the reference is chosen there (or matched to the
     // data); only a run without a window still needs one up front.
     const bool windowed = !program.is_used("--no-show") && !program.is_used("--serve-network") && !program.is_used("--serve-local");
+    if (Bundle::isBundle(genome)) {
+        for (const char* other : {"--session", "--variants", "--images", "--bam", "--track", "--region"}) {
+            if (!program.is_used(other)) continue;
+            std::cerr << "Error: a bundle has its own files and regions, so it can not be opened with " << other << "\n";
+            std::exit(1);
+        }
+        options.bundle = genome;
+        genome.clear();
+    }
     if (Utils::endsWith(genome, ".bam") || Utils::endsWith(genome, ".cram")) {
         const std::string alignmentPath = genome;
         HGW::guessRefGenomeFromBam(genome, iopts, bamPaths, regions);
@@ -414,7 +424,7 @@ CLIOptions CLIInterface::parseArguments(int argc, char* argv[], Themes::IniOptio
             std::cerr << "Error: sharing works with a genome, alignments (-b), tracks (--track) and variants (-v), not with --images, --session, --file or --outdir\n";
             std::exit(1);
         }
-        if (options.genome.empty()) {
+        if (options.genome.empty() && options.bundle.empty()) {
             std::cerr << "Error: sharing needs a reference genome; provide a genome path or tag\n";
             std::exit(1);
         }
@@ -422,7 +432,7 @@ CLIOptions CLIInterface::parseArguments(int argc, char* argv[], Themes::IniOptio
         std::cerr << "Error: --port goes with --serve-network or --serve-local\n";
         std::exit(1);
     }
-    if (iopts.no_show && options.genome.empty() && !program.is_used("--images") && !program.is_used("--out-vcf")) {
+    if (iopts.no_show && options.genome.empty() && options.bundle.empty() && !program.is_used("--images") && !program.is_used("--out-vcf")) {
         std::cerr << "Error: a reference genome is required with --no-show; provide a genome path or tag\n";
         std::exit(1);
     }

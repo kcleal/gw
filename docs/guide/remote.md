@@ -9,7 +9,9 @@ description: Remote data access, online genomes and embedding GW
 # Remote access and online data
 {: .no_toc }
 
-To let other people view your data, see [Sharing]({{ site.baseurl }}/guide/sharing.html).
+To let other people view your data, see [Sharing]({{ site.baseurl }}/guide/sharing.html). To see data on a server
+in the browser on your own computer, without X11, see
+[Data on a server or cluster]({{ site.baseurl }}/guide/sharing.html#data-on-a-server-or-cluster).
 
 ## Online genomes and files
 
@@ -87,6 +89,19 @@ Environment variables already set in your shell (`GW_SSH_KEY`, `AWS_PROFILE`, `G
 
 For data behind SSH authentication:
 
+### In your own browser
+
+Usually the simplest: GW runs on the server without a window, and prints a link to open on your own computer.
+There is nothing to install there and no X11, and your computer does the drawing.
+
+```shell
+gw ref.fa -b your.bam --serve-network    # on the server
+```
+
+If a firewall blocks the link, GW also prints an `ssh` command to get round it. See
+[Data on a server or cluster]({{ site.baseurl }}/guide/sharing.html#data-on-a-server-or-cluster) for how it works
+and what to watch out for.
+
 ### SSHFS mount
 
 Mount the remote directory locally so GW sees remote files as local.
@@ -137,6 +152,7 @@ Full remote desktop (e.g. TigerVNC). Requires administrator setup on the server.
 
 | Method | Performance | Setup | Best for |
 |--------|-------------|-------|----------|
+| Browser link | Good | Low | Looking at data on a server or cluster, and showing it to others |
 | SSHFS | Good | Low | Direct file access |
 | X11 | Fair | Low | Quick access, Linux-to-Linux |
 | Xpra | Excellent | Medium | Regular remote usage |

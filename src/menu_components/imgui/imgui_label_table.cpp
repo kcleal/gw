@@ -1910,12 +1910,10 @@ void drawImGuiLabelTableDialog(Manager::GwPlot* plot, bool& redraw) {
             ImGui::SetNextItemAllowOverlap();
             // Info icon at the right of the header: file and label statistics, VCF header
             static bool fileInfoOpen = false;
-            float infoIconX = 0;
             {
                 const float side = ImGui::GetFrameHeight();
                 ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - side * 2 - 2);
                 const ImVec2 p0 = ImGui::GetCursorScreenPos();
-                infoIconX = p0.x;
                 if (ImGui::InvisibleButton("##variant_file_info_btn", ImVec2(side, side))) fileInfoOpen = !fileInfoOpen;
                 const bool hov = ImGui::IsItemHovered();
                 ImDrawList* dl = ImGui::GetWindowDrawList();

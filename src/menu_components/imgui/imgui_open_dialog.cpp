@@ -39,6 +39,7 @@ static const std::vector<std::string>& knownFileTypes()
         ".paf",
         ".fa", ".fasta", ".fa.gz", ".fasta.gz", ".fa.bgz", ".fasta.bgz",
         ".png",
+        ".zip",
     };
     return types;
 }

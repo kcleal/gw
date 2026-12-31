@@ -134,6 +134,16 @@ else ifeq ($(PLATFORM),"Windows")  # Targets an msys2 build environment
     CPPFLAGS += $(SKIA_CFLAGS) $(NCURSES_CFLAGS)
     LDLIBS += $(SKIA_LIBS) -lhts -lharfbuzz-subset -lglfw3 -lcurl -lws2_32 $(NCURSES_LIBS)
 endif
+# Encrypts what 'gw --serve-network' and the Share window send. Left out when OpenSSL 3 is not installed
+ifndef EMSCRIPTEN
+OPENSSL ?= $(shell echo | $(CXX) $(CPPFLAGS) -include openssl/opensslv.h -dM -E -x c++ - 2>/dev/null | grep -cE "define OPENSSL_VERSION_MAJOR +[3-9]")
+ifeq ($(OPENSSL),1)
+    LDLIBS += -lssl -lcrypto $(if $(filter "Windows",$(PLATFORM)),-lcrypt32) $(if $(filter "MacOS",$(TARGET_OS)),-framework Security -framework CFNetwork -framework CoreFoundation)
+    ./src/share.o: CPPFLAGS += -DCPPHTTPLIB_OPENSSL_SUPPORT
+else
+    $(info   OpenSSL 3 was not found: shared links will not be encrypted)
+endif
+endif
 ifdef EMSCRIPTEN
 include deps/wasm/flags.mk
 endif

@@ -25,6 +25,7 @@
 #include "plot_manager.h"
 #include "drawing.h"
 #include "plot_commands.h"
+#include "bundle.h"
 #include "menu.h"
 #include "help.h"
 #include "imgui.h"
@@ -1950,6 +1951,19 @@ namespace Manager {
                 out << termcolor::magenta << "\nFile        " << termcolor::reset
                     << variantTracks[variantFileSelection].path << "\n";
             }
+        } else if (Bundle::isBundle(path)) {
+            std::string file = path;
+#ifdef __EMSCRIPTEN__
+            if (Utils::startsWith(path, "http://") || Utils::startsWith(path, "https://")) file = resolve_genome_path(path);
+#endif
+            const std::string why = file.empty() ? "it could not be read" : Bundle::open(*this, file);
+            if (!why.empty()) {
+                if (print_message) out << termcolor::red << "Error:" << termcolor::reset << " could not open " << path << ": " << why << "\n";
+                notify("Could not open " + path + ": " + why, path);
+                return false;
+            }
+            if (print_message) out << termcolor::magenta << "\nBundle      " << termcolor::reset << path << "\n";
+            good = true;
         } else if (Utils::endsWith(Online::typedName(path), ".ini")) {  // Assume session file
             try {
                 openSession(path);

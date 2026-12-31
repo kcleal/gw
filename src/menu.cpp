@@ -65,6 +65,7 @@ static bool closeOnEscape(bool* open = nullptr) {
 #include "menu_components/imgui/imgui_command_dialog.cpp"
 #include "menu_components/imgui/imgui_online_files.cpp"
 #include "menu_components/imgui/imgui_share.cpp"
+#include "menu_components/imgui/imgui_bundle.cpp"
 #include "menu_components/imgui/imgui_notices.cpp"
 #include "menu_components/imgui/imgui_top_menu.cpp"
 #include "menu_components/imgui/imgui_open_dialog.cpp"

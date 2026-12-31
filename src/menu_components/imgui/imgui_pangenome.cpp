@@ -3741,7 +3741,7 @@ void drawImGuiPangenome(Manager::GwPlot* plot, bool& redraw) {
                                             ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoMove);
         if (open) {
             const bool rows = rowsShown(plot), graph = graphShown(plot);
-            const ImVec2 p0 = ImGui::GetCursorScreenPos(), room = ImGui::GetContentRegionAvail();
+            const ImVec2 room = ImGui::GetContentRegionAvail();
             const float rowsH = rowsHeight(plot);
             const float at = !graph ? room.y : room.y - rowsH - viewGap >= 110.0f ? rowsH : (room.y - viewGap) * 0.5f;
             if (rows) {
