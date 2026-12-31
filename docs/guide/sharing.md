@@ -30,13 +30,84 @@ An [AI agent]({{ site.baseurl }}/guide/agents.html) with a web browser can use t
 
 | You want to | Use |
 | --- | --- |
+| See data on a server or cluster in your own browser | [One SSH command](#for-yourself-one-ssh-command) |
+| Show other people data on a server | [`--serve-network`](#to-show-other-people-too) on the server |
 | Show someone on the same network or VPN | [The Share window](#from-the-gw-window), with **Main menu → Share** |
-| See data on a server or cluster in your own browser | [`--serve-network`](#data-on-a-server-or-cluster) on the server |
 | Send a view to someone anywhere, or keep a copy | [A bundle](#send-a-view-as-a-file), with **Main menu → Export bundle** |
 | Link to files that are already on the web | [`web-link`](#a-link-to-data-on-the-web) |
 
 A Share link works only while GW is running, and only for people whose computers can
 [reach yours](#who-can-reach-the-link). A bundle has neither limit, but holds only the places you choose.
+
+## Data on a server or cluster
+
+If you reach the data by SSH, you can see it in the browser on your own computer. GW runs on the server without
+a window, so you need no X11, and nothing is installed on your computer.
+
+### For yourself: one SSH command
+
+Run this on your own computer, and open the `http://localhost:8090` link it prints:
+
+```shell
+ssh -t -L 8090:localhost:8090 username@server 'gw hg38 -b /path/to/your.bam --serve-local --port 8090'
+```
+
+This is the simplest way when you have an account on the server. SSH encrypts everything, there is no
+[browser warning](#the-browser-warning), and it works through a firewall that lets you use SSH. Nobody else on the
+network can connect. Press Ctrl+C to stop.
+
+- The part in quotes runs on the server, so its files are the ones there. Give their full paths.
+- GW also prints an `ssh` command of its own. You do not need it here.
+- If it says "Address already in use" (your computer) or "port 8090 is in use or not allowed" (the server), stop it,
+  choose another number, and change it in all three places.
+- If it says "command not found", give the full path of `gw`. Run `which gw` on the server to see it.
+
+Already signed in to the server? Start GW there with `--serve-local`, and run the `ssh` command it prints on your
+own computer.
+
+On a compute node of a cluster, go through the login node, if you are allowed to use SSH to reach the node:
+
+```shell
+ssh -t -J username@login-node -L 8090:localhost:8090 username@compute-node 'gw hg38 -b /path/to/your.bam --serve-local --port 8090'
+```
+
+{: .warning }
+Other people who are signed in to the same server could open the link too, if they had it. Keep it private.
+
+### To show other people too
+
+On the server, start GW with `--serve-network`, and send the link it prints:
+
+```shell
+gw hg38 -b your.bam --serve-network
+```
+
+They need no account on the server, but their computers must be able to [reach it](#who-can-reach-the-link), and their
+browsers show [a warning](#the-browser-warning) the first time. The link has the address you used to reach the server.
+
+If it does not open, a firewall probably allows only SSH. GW also prints a command for that case, to run on
+your own computer, and the link to open once it is running:
+
+```shell
+ssh -N -L 8080:localhost:8080 username@server
+```
+
+On a compute node it goes through the login node, and needs no SSH access to the node itself:
+
+```shell
+ssh -N -L 8080:compute-node:8080 username@login-node
+```
+
+### Before you rely on it
+
+- **Keep GW running.** It stops when your SSH session ends or drops. Start it in `tmux` or `screen` to keep it going.
+- **Links do not last.** Each time GW starts, the link is different, and old ones stop working.
+- **On a cluster, run it in a job**, not on the login node. The link ends with the job.
+- **Copy the whole link.** The long part after `/s/` is what lets you in.
+- **Choose the files at the start.** To add one, stop GW and start it again with the new file.
+- **Labels are not saved on the server.** They stay in the browser of the person who made them.
+- **Check the rules.** Some institutions do not allow programs on their servers to accept connections, or limit
+  who may see the data. With `--serve-local`, nothing is opened to the network.
 
 ## From the GW window
 
@@ -105,7 +176,7 @@ GW_NO_ENCRYPTION=1 gw hg38 -b your.bam --serve-network
 
 Others on the network could then read the data. GW is also many times slower in Safari through such a link, as
 Safari turns off fast code on pages that are not encrypted. An SSH tunnel with
-[`--serve-local`](#for-yourself-only) has neither problem, and no warning.
+[`--serve-local`](#for-yourself-one-ssh-command) has neither problem, and no warning.
 
 ## Send a view as a file
 
@@ -191,61 +262,6 @@ No `-n` is needed, though adding it does no harm. On its own, `-n` saves an imag
 | `--serve-local` | Only the computer running GW, or yours through an [SSH tunnel](#data-on-a-server-or-cluster) |
 | `--port 8090` | Used with either, to choose the port. Otherwise it is the first free one from 8080 |
 
-## Data on a server or cluster
-
-If you reach the data by SSH, you can view it in the browser on your own computer. Nothing is drawn on the
-server, so it needs no screen, and you need no X11.
-
-On the server, start GW with `--serve-network` and open the link it prints:
-
-```shell
-gw hg38 -b your.bam --serve-network
-```
-
-The link has the address you used to reach the server. If it does not open, a firewall probably allows only
-SSH. GW also prints a command for that case, to run on your own computer, and the link to open once it is
-running. They look like this:
-
-```shell
-ssh -N -L 8080:localhost:8080 username@server
-```
-
-On a compute node of a cluster, the command goes through the login node instead:
-
-```shell
-ssh -N -L 8080:compute-node:8080 username@login-node
-```
-
-### Before you rely on it
-
-- **Keep GW running.** It stops when your SSH session ends or drops. Start it in `tmux` or `screen` to keep it going.
-- **Links do not last.** Each time GW starts, the link is different, and old ones stop working.
-- **On a cluster, run it in a job**, not on the login node. The link ends with the job.
-- **Copy the whole link.** The long part after `/s/` is what lets you in.
-- **Choose the files at the start.** To add one, stop GW and start it again with the new file.
-- **Labels are not saved on the server.** They stay in the browser of the person who made them.
-- **Check the rules.** Some institutions do not allow programs on their servers to accept connections, or limit
-  who may see the data. With `--serve-local`, nothing is opened to the network.
-
-### For yourself only
-
-With `--serve-local` nobody else on the network can connect, and there is no
-[browser warning](#the-browser-warning), as SSH does the encryption. You always need the `ssh` command GW prints:
-
-```shell
-gw hg38 -b your.bam --serve-local
-```
-
-On a compute node this needs SSH access to the node, as `ssh -N -L 8080:localhost:8080 -J username@login-node
-username@compute-node`. Where that is not allowed, use `--serve-network`.
-
-{: .warning }
-Other people who are signed in to the same server could open the link too, if they had it. Keep it private.
-
-{: .note }
-If port 8080 is already used on your own computer, change the first number, for example
-`-L 9000:localhost:8080`, and use 9000 in the link.
-
 ## From a Docker container
 
 The repository has a [Dockerfile](https://github.com/kcleal/gw/blob/master/deps/Dockerfile) for an image
@@ -315,7 +331,7 @@ computer does the drawing.
 | It still does not open for others | A firewall may be blocking GW. Allow it when your computer asks, use an SSH tunnel, or send [a bundle](#send-a-view-as-a-file) |
 | It stopped opening, and used to work | Check that GW is still running, and that the computer opening the link is still on the VPN. A restarted GW has a new link |
 | The tunnel is running, but the link does not open | Use the link that starts with `localhost`, with the same port as the first number in the `ssh` command |
-| The `ssh` command says "Address already in use" | Another program on your computer has that port: change the first number in the command, and the one in the link |
+| The `ssh` command GW printed says "Address already in use" | Another program on your computer has that port: change the first number in the command, and the one in the link |
 | The browser says the connection is not private | This is expected the first time: see [the browser warning](#the-browser-warning) |
 | GW is slow in Safari | The link starts with `http://` and an address. Share again with **Encrypt the link** ticked |
 | "port 8080 is in use or not allowed" | Leave out `--port`, or choose another number above 1024 |

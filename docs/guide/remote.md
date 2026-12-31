@@ -91,14 +91,14 @@ For data behind SSH authentication:
 
 ### In your own browser
 
-Usually the simplest: GW runs on the server without a window, and prints a link to open on your own computer.
-There is nothing to install there and no X11, and your computer does the drawing.
+Usually the simplest: GW runs on the server without a window, and your own computer does the drawing in its
+browser. There is nothing to install on your computer, and no X11. Run this there, and open the link it prints:
 
 ```shell
-gw ref.fa -b your.bam --serve-network    # on the server
+ssh -t -L 8090:localhost:8090 username@server 'gw /path/to/ref.fa -b /path/to/your.bam --serve-local --port 8090'
 ```
 
-If a firewall blocks the link, GW also prints an `ssh` command to get round it. See
+To show other people too, start GW on the server with `--serve-network` instead. See
 [Data on a server or cluster]({{ site.baseurl }}/guide/sharing.html#data-on-a-server-or-cluster) for how it works
 and what to watch out for.
 
