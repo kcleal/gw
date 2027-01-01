@@ -1173,13 +1173,13 @@ namespace Bundle {
                 std::string as = src.as;
                 fs::create_directories((folder / fs::u8path(as)).parent_path());
                 std::string to = (folder / fs::u8path(as)).string();
-                const bool small = !Utils::isRemote(src.path) && (long long)fs::file_size(src.path, ec) <= MAX_WHOLE_FILE && !ec;
+                const bool whole = !Utils::isRemote(src.path) && (long long)fs::file_size(src.path, ec) <= MAX_WHOLE_FILE && !ec;
                 switch (src.kind) {
                     case Source::Bam: result.reads += cutBam(src, to, job, extra, result.notes, tick); break;
                     case Source::Bcf: cutBcf(src, to, job, tick); break;
                     case Source::BigWig: cutBigWig(src, to, job, tick); break;
                     case Source::BigBed:
-                        if (small) { fs::copy_file(src.path, to, fs::copy_options::overwrite_existing); break; }
+                        if (whole) { fs::copy_file(src.path, to, fs::copy_options::overwrite_existing); break; }
                         as += ".bed";
                         to += ".bed";
                         session["data"][src.key] = as;
@@ -1187,14 +1187,14 @@ namespace Bundle {
                         ++bigBeds;
                         break;
                     case Source::Whole:
-                        if (small) { fs::copy_file(src.path, to, fs::copy_options::overwrite_existing); break; }
+                        if (whole) { fs::copy_file(src.path, to, fs::copy_options::overwrite_existing); break; }
                         result.notes.push_back(fileNameOf(src.path) + " was left out, as this type can not be cut and it is over " + sizeText(MAX_WHOLE_FILE));
                         session["data"].erase(src.key);
                         ++done;
                         continue;
                     default: cutText(src, to, job, tick);
                 }
-                const bool packed = src.kind == Source::Bam || src.kind == Source::Bcf || src.kind == Source::BigWig || (src.kind == Source::BigBed && small) || isCompressed(as);
+                const bool packed = src.kind == Source::Bam || src.kind == Source::Bcf || src.kind == Source::BigWig || (src.kind == Source::BigBed && whole) || isCompressed(as);
                 files.emplace_back(as, !packed);
                 for (const char* e : {".bai", ".csi", ".tbi"}) if (fs::exists(to + e, ec)) files.emplace_back(as + e, false);
                 auto& show = session["show"];
