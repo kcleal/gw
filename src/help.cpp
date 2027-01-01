@@ -662,13 +662,14 @@ With a VCF or BCF open and one variant in view, fields in curly brackets are fil
 > snapshot {format[samp1].SU}.png
 CTRL + R repeats the last command, to save typing it for each variant.
 )"},
-    {"share", "", "network/local/stop? no-encryption?", "Let people open your files in their web browser, with a link", C::Files, RunsNow, R"(
+    {"share", "", "network/local/follow/stop? no-encryption/off?", "Let people open your files in their web browser, with a link", C::Files, RunsNow, R"(
 On its own it opens the Share window, also in the main menu, where you choose the files and who can connect. Viewers need only a browser: each gets a GW of their own that reads the parts of the files it needs from yours, and starts at the view you have open. The files are read only.
 + network | Share every open file with other computers on your network
 + network no-encryption | The same with a plain http link: no warning in the browser, but others on the network could read the data, and GW is slow in Safari
 + local | Share only with this computer
++ follow | While sharing: people with the link see this window, and what you do in it, until 'share follow off'. Menus, pop-ups and your mouse pointer are shown too. Each can look around on their own at any time and come back
 + stop | Stop sharing. The link no longer works
-A link for the network is encrypted. The first time, each browser warns that it can not check who runs the link, as no authority can vouch for a computer on a private network. Choose Advanced or Show Details, then continue.
+A link for the network is encrypted. The first time, each browser warns that it can not check who runs the link, as no authority can vouch for a computer on a private network. In the browser, choose Advanced or Show Details, then continue. 'Local' in the Share window, or 'share local', gives a link for this computer with no warning. The Advanced tab of the Share window lets you choose a certificate from a recognised authority, which avoids the warning for everyone.
 
 Anyone with the link can see and copy the data. On a server, share without a window:
 - gw hg38 -b your.bam --serve-network | Print a link for other computers on your network, and wait. Over SSH, it also prints what to do if a firewall is in the way

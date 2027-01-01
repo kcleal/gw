@@ -28,7 +28,7 @@ EM_SHARED_FLAGS := -fexceptions --use-port=contrib.glfw3 \
 CPPFLAGS += $(EM_SHARED_FLAGS) -I$(WASM_HTS_PATH)
 
 # Match the sk_sp ABI used by the CanvasKit-built libskia.a (is_trivial_abi=true).
-CXXFLAGS += -D__STDC_FORMAT_MACROS -O2 "-DSK_TRIVIAL_ABI=[[clang::trivial_abi]]"
+CXXFLAGS += -D__STDC_FORMAT_MACROS -O2 "-DSK_TRIVIAL_ABI=[[clang::trivial_abi]]" -include src/web_index.h
 
 # The shared native flags carry -g, which adds tens of MB of DWARF debug
 # sections to gw.wasm. Strip debug info by default; build with WASM_DEBUG=1

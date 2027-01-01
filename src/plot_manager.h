@@ -568,6 +568,7 @@ namespace Manager {
         int selectedFeatureTrack{-1};
         // Identity of a clicked reference base (persists across redraws). 0-based position, -1 = none.
         std::string selectedBaseChrom;
+        uint64_t sharedPicture{0};  // stands for what people who follow were last sent, see sharePicture()
         int selectedBasePos{-1};
 
         struct ReadPopup {
@@ -814,6 +815,7 @@ namespace Manager {
 
         // Draw functions
         void drawBackground();
+        void sharePicture(bool changed);  // when people follow this window, after each frame of it
         void drawScreen(bool force_buffered_reads=false);
         void drawScreenNoBuffer();
         // With opts.sync_regions, a pan or zoom of one region is applied to every other region

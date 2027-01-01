@@ -565,7 +565,7 @@ int main(int argc, char *argv[]) try {
         }
 
 #ifndef __EMSCRIPTEN__
-        Share::stop();
+        Share::stop(true);
 #endif
         Menu::clearThemePreview();
         Menu::clearGenomeLogo();

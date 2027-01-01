@@ -15,7 +15,8 @@ browser. There is nothing to install and no files to download first.
 ![Two people viewing the same shared files, each in their own web browser]({{ site.baseurl }}/assets/images/v2/share_viewers.png)
 
 Everyone gets a GW of their own. They start at the view you have open, then move around, sort, filter
-and change the theme without affecting you or each other.
+and change the theme without affecting you or each other. You can also let them
+[follow your view](#let-people-follow-your-view), to show them something yourself.
 
 An [AI agent]({{ site.baseurl }}/guide/agents.html) with a web browser can use the same link.
 
@@ -33,6 +34,7 @@ An [AI agent]({{ site.baseurl }}/guide/agents.html) with a web browser can use t
 | See data on a server or cluster in your own browser | [One SSH command](#for-yourself-one-ssh-command) |
 | Show other people data on a server | [`--serve-network`](#to-show-other-people-too) on the server |
 | Show someone on the same network or VPN | [The Share window](#from-the-gw-window), with **Main menu → Share** |
+| Show people something while you talk | [Let them follow your view](#let-people-follow-your-view), in the Share window |
 | Send a view to someone anywhere, or keep a copy | [A bundle](#send-a-view-as-a-file), with **Main menu → Export bundle** |
 | Link to files that are already on the web | [`web-link`](#a-link-to-data-on-the-web) |
 
@@ -113,7 +115,7 @@ ssh -N -L 8080:compute-node:8080 username@login-node
 
 1. Open your files as usual, and go to the place people should start at.
 2. Choose **Main menu → Share**.
-3. Untick any files you do not want to share, and choose who can connect.
+3. Untick any files you do not want to share. Tick **Local** if only a browser on this computer should open the link.
 4. Press **Start sharing**, then **Copy**, and send the link.
 
 ![The Share window while sharing]({{ site.baseurl }}/assets/images/v2/share_window.png){: width="456" }
@@ -122,7 +124,8 @@ The first time someone opens a link for the network, [their browser shows a warn
 Tell them to expect it.
 
 While you are sharing, an icon in the top bar opens this window again, to see how many people are viewing,
-tick or untick files, or stop. Closing GW stops sharing too.
+tick or untick files, or stop. Closing GW stops sharing too. Ticking or unticking **Local** while you share changes the
+first part of the link, and who can connect. The rest of the link stays the same.
 
 The same from the command bar:
 
@@ -131,8 +134,31 @@ share            # open the Share window
 share network    # share every open file with computers on your network
 share network no-encryption    # the same, with a plain http link
 share local      # share only with this computer
+share follow     # let people follow your view
+share follow off
 share stop
 ```
+
+## Let people follow your view
+
+Tick **Let people follow my view** in the Share window to show people what you are doing, in a meeting or a
+lesson. You can turn it on and off at any time while you share. The link stays the same.
+
+People who open the link then see your window as you use it. While you move, they get small, quick pictures, and a
+sharp one when you stop. **Look around** opens a GW of their own at the same place, and **Follow again** brings
+them back to you. Anyone who had the link open already gets a button to follow you.
+
+- The icon in the top bar is filled in while people can follow you.
+- They see everything GW draws in its window: the plot, menus, pop-ups, read information, settings and help. That
+  includes file names and folders while you have them on show.
+- They see your mouse pointer while it is in the window, as an arrow in the theme's accent colour.
+- They do not see what is outside the GW window, such as your computer's own window for choosing a file.
+- When you turn it off, they keep the last picture, and can still look around.
+- It needs the GW window: it does not work with `--serve-network` or `--serve-local`.
+
+Following takes little from the network, as GW makes each picture once for everyone, sends only what changed when
+you open a menu or a window, and nobody downloads the data or GW itself until they choose **Look around**. Your computer still sends the picture to each person. For
+a large audience, sharing your screen in a video call is a better choice.
 
 ## Who can reach the link
 
@@ -164,10 +190,15 @@ the link:
 | Chrome, Edge | **Advanced**, then **Proceed** or **Continue** |
 | Firefox | **Advanced**, then **Accept the Risk and Continue** |
 
+To open GW in a browser on the same computer, tick **Local** in the Share window, or use `share local`. That link
+starts with `http://localhost`, and there is no warning, as nothing leaves the computer. To avoid the warning for
+everyone, [use your own certificate](#use-your-own-certificate).
+
 Browsers usually remember the answer for that address and port. GW keeps its certificate for about a year,
 in `.gw_share.pem` beside your settings file. Delete it and GW makes a new one.
 
-If a browser managed by your workplace does not let people continue, untick **Encrypt the link**, or set
+If a browser managed by your workplace does not let people continue, untick **Encrypt links for the network** in the **Advanced** tab of the
+Share window, or set
 `GW_NO_ENCRYPTION=1` in the environment before starting GW:
 
 ```shell
@@ -177,6 +208,31 @@ GW_NO_ENCRYPTION=1 gw hg38 -b your.bam --serve-network
 Others on the network could then read the data. GW is also many times slower in Safari through such a link, as
 Safari turns off fast code on pages that are not encrypted. An SSH tunnel with
 [`--serve-local`](#for-yourself-one-ssh-command) has neither problem, and no warning.
+
+### Use your own certificate
+
+With a certificate from an authority that browsers recognise, nobody sees the warning. This suits a server that
+people use often. You need:
+
+- **A name for the computer**, such as `server.example.ac.uk`, that leads to it on your network. Certificates like
+  this are not given for private addresses such as `192.168.0.10`.
+- **A certificate for that name, and its private key**, as PEM files. At a university or company, ask the IT team.
+  Ask for the full chain, which has the authority's own certificates in the same file. The key must not have a
+  password.
+
+Choose both in **Share → Advanced**. If the key is in the same file as the certificate, choose only that. GW
+shows the name and the last day of the certificate, or why it cannot use it. Links then start with that name.
+
+On a server without a window, put them in `.gw.ini`, and `--serve-network` uses them:
+
+```ini
+[sharing]
+certificate = /path/to/fullchain.pem
+certificate_key = /path/to/privkey.pem
+```
+
+GW reads the files each time sharing starts, so a renewed certificate in the same place is picked up then. Keep the
+key readable only by you. If you take out `certificate`, GW goes back to making its own.
 
 ## Send a view as a file
 
@@ -308,7 +364,8 @@ docker run --rm -v /path/to/data:/data:ro gw ref.fa -b your.bam -r chr1:1-20000 
 A file that cannot be shared is greyed out in the Share window with the reason, or listed as a warning
 without a window. Files you opened from a web address are read from there by each viewer.
 
-Only the parts of a file that are being looked at are sent, so large files are fine. Each viewer's own
+Only the parts of a file that are being looked at are sent, so large files are fine. That goes for the index of
+a BAM too, one chromosome at a time. Each viewer's own
 computer does the drawing.
 
 ## Privacy
@@ -332,8 +389,10 @@ computer does the drawing.
 | It stopped opening, and used to work | Check that GW is still running, and that the computer opening the link is still on the VPN. A restarted GW has a new link |
 | The tunnel is running, but the link does not open | Use the link that starts with `localhost`, with the same port as the first number in the `ssh` command |
 | The `ssh` command GW printed says "Address already in use" | Another program on your computer has that port: change the first number in the command, and the one in the link |
-| The browser says the connection is not private | This is expected the first time: see [the browser warning](#the-browser-warning) |
-| GW is slow in Safari | The link starts with `http://` and an address. Share again with **Encrypt the link** ticked |
+| The browser says the connection is not private | This is expected the first time: see [the browser warning](#the-browser-warning). On the computer running GW, tick **Local** instead |
+| GW is slow in Safari | The link starts with `http://` and an address. Tick **Encrypt links for the network** in the **Advanced** tab |
+| "The certificate does not have a name or address of this computer" | The certificate must list this computer's name as a DNS name. See [use your own certificate](#use-your-own-certificate) |
 | "port 8080 is in use or not allowed" | Leave out `--port`, or choose another number above 1024 |
+| "The presenter has paused" | The person sharing turned following off. It carries on by itself if they turn it on again |
 | "Sharing has stopped" | GW was closed or stopped sharing. Ask for a new link |
 | "built without the web version" | When building GW yourself, run `make prep` (or `make viewer`) and then `make` |

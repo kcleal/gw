@@ -89,6 +89,9 @@ gw ref.fa -b your.bam -r chr1:19000-23000 --serve-local
 use `--serve-network`. GW keeps running until it is stopped, so an agent should start it in the background. See
 [Sharing]({{ site.baseurl }}/guide/sharing.html).
 
+If someone lets people follow their view, a Share link opens on pictures of it. Add `gw.html` to the end of the
+link to open GW itself.
+
 **Files on the web.** Put their addresses in a link to the online app. Use your own file addresses here:
 
 ```

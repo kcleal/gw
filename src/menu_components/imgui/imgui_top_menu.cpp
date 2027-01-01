@@ -325,8 +325,9 @@ void drawImGuiTopMenu(Manager::GwPlot* plot, float gap, float overlayHeight, boo
         ImGui::SameLine(0, gap * 0.25f);
         const ImVec2 at = ImGui::GetCursorScreenPos();
         if (ImGui::Button("##sharebtn", btnSize)) plot->shareDialogOpen = !plot->shareDialogOpen;
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("Sharing. %s", peopleViewing().c_str());
-        drawShareIcon(ImGui::GetWindowDrawList(), at, ImVec2(at.x + btnSide, at.y + btnSide), Themes::UI::u32(Themes::UI::palette().accent), iconStroke);
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("%s. %s", Share::following() ? "People can see this window" : "Sharing", peopleViewing().c_str());
+        if (Share::following()) drawFollowedIcon(ImGui::GetWindowDrawList(), at, ImVec2(at.x + btnSide, at.y + btnSide), iconStroke);
+        else drawShareIcon(ImGui::GetWindowDrawList(), at, ImVec2(at.x + btnSide, at.y + btnSide), Themes::UI::u32(Themes::UI::palette().accent), iconStroke);
     }
 #else
     const bool sharing = false;

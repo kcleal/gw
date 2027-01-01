@@ -10,6 +10,7 @@
 #include <thread>
 #include <fstream>
 #include <filesystem>
+#include <functional>
 #include <chrono>
 #include <iostream>
 #include <sstream>
@@ -2479,6 +2480,71 @@ static void testLabelFilesAndQuit() {
 }
 
 // The Share window: tick files, start, stop, and the mark in the top bar
+// Sharing with a certificate of the user's own, in Share > Advanced
+static void testShareCertificate(Manager::GwPlot& plot, const std::function<void(const char*)>& press, const std::string& link) {
+    if (!Share::canEncrypt() || std::system("openssl version > /dev/null 2>&1") != 0 || std::system("curl --version > /dev/null 2>&1") != 0) return;
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / ("gw_cert_" + std::to_string((long)getpid()));
+    fs::create_directories(dir);
+    const std::string make = "cd '" + dir.string() + R"(' && {
+        new() { openssl req -newkey rsa:2048 -nodes -keyout $1.key -out $1.csr -subj "/CN=$1"; }
+        sign() { printf "$3" > $1.ext; openssl x509 -req -in $1.csr -CA $2.pem -CAkey $2.key -CAcreateserial -days $4 -extfile $1.ext -out $1.pem; }
+        openssl req -x509 -newkey rsa:2048 -nodes -keyout root.key -out root.pem -subj /CN=root -days 9
+        new middle && sign middle root 'basicConstraints=critical,CA:TRUE' 9
+        new host && sign host middle 'subjectAltName=DNS:localhost,DNS:gw.example.org' 9
+        cat host.pem middle.pem > full.pem; cat full.pem host.key > all.pem
+        openssl rsa -in host.key -aes128 -passout pass:abcd -out locked.key
+        new nameless && sign nameless middle 'basicConstraints=CA:FALSE' 9
+    } > log 2>&1)";
+    assert(std::system(make.c_str()) == 0);
+    auto at = [&](const char* name) { return (dir / name).string(); };
+    auto with = [&](const std::string& file, const std::string& key) {
+        Share::setCertificate(plot, file, key);
+        return Share::certificate(plot);
+    };
+    auto problem = [&](const std::string& file, const std::string& key, const char* text) {
+        const auto c = with(file, key);
+        if (c.problem.find(text) == std::string::npos) std::cerr << "certificate: '" << c.problem << "', expected " << text << std::endl;
+        assert(c.problem.find(text) != std::string::npos);
+    };
+    problem(at("none.pem"), "", "could not read the certificate");
+    problem("test/test.fa", "", "there is no certificate in");
+    problem(at("full.pem"), "", "not in the same file");
+    problem(at("full.pem"), at("middle.key"), "not the one for this certificate");
+    problem(at("full.pem"), at("locked.key"), "has a password");
+    problem(at("nameless.pem"), at("nameless.key"), "does not have a name");
+    // One that can not be used changes nothing
+    std::string error;
+    assert(!Share::change(plot, true, true, error) && !error.empty() && Share::link() == link && Share::browsersWarn());
+
+    auto c = with(at("host.pem"), at("host.key"));
+    assert(c.problem.empty() && c.name == "gw.example.org" && c.vouched && !c.chain && c.until.size() == 10);
+    assert(!with(at("root.pem"), at("root.key")).vouched);
+    c = with(at("all.pem"), "");  // the key is in it too
+    assert(c.problem.empty() && c.chain);
+    assert(with(at("full.pem"), at("host.key")).problem.empty());
+    error.clear();
+    assert(Share::change(plot, true, true, error) && !Share::browsersWarn() && Share::encrypted());
+    assert(Share::link().find("https://gw.example.org:") == 0 && Share::link().substr(Share::link().find("/s/")) == link.substr(link.find("/s/")));
+    // Someone who knows only the root can check it, so the one in the middle was sent as well
+    const std::string curl = "curl -s -f -m 5 -o /dev/null --noproxy '*' --cacert '" + at("root.pem") + "' --resolve gw.example.org:"
+                             + std::to_string(Share::port()) + ":127.0.0.1 '" + Share::link() + "view'";
+    assert(std::system(curl.c_str()) == 0);
+
+    const float step = ImGui::GetIO().DeltaTime;
+    ImGui::GetIO().DeltaTime = 2;  // the window looks at the files once a second
+    press("Advanced");
+    ImGui::GetIO().DeltaTime = step;
+    press("Use GW's own");
+    assert(Share::certificate(plot).file.empty() && Share::link() == link && Share::browsersWarn());
+    press("Encrypt links for the network");
+    assert(Share::onNetwork() && !Share::encrypted() && Share::link().find("http://") == 0);
+    press("Encrypt links for the network");
+    press("Share");
+    assert(Share::link() == link);
+    fs::remove_all(dir);
+}
+
 static void testShareWindow() {
     if (!Share::available()) {
         std::cout << "Share window: skipped, this build has no web version\n";
@@ -2515,7 +2581,7 @@ static void testShareWindow() {
     auto press = [&](const char* button) {
         auto* window = ImGui::FindWindowByName("Share");
         assert(window && window->Active);
-        frame(window->GetID(button)); frame(); frame();
+        frame(ImHashStr(button, 0, window->GetID("##share_tabs"))); frame(); frame();
     };
     plot.shareDialogOpen = true;
     frame(); frame();
@@ -2524,10 +2590,28 @@ static void testShareWindow() {
     assert(Share::running() && Share::onNetwork() && Share::viewers() == 0);
     assert(Share::encrypted() == Share::canEncrypt() && Share::link().find(Share::encrypted() ? "https://" : "http://") == 0);
     assert(Share::isShared("test/test.fa") && Share::isShared("test/test.bam"));
+    assert(Share::browsersWarn() == Share::encrypted());
     Share::setShared("test/test.bam", false);
     frame();
     assert(!Share::isShared("test/test.bam") && Share::isShared("test/test.fa"));
     const std::string link = Share::link();
+    // 'Local' changes the address and who can connect, and nothing else
+    Share::setFollowing(true);
+    press("Local (this computer only)");
+    assert(Share::running() && !Share::onNetwork() && !Share::encrypted() && !Share::browsersWarn());
+    assert(Share::link().find("http://localhost:") == 0 && Share::link().substr(Share::link().find("/s/")) == link.substr(link.find("/s/")));
+    assert(Share::following() && !Share::isShared("test/test.bam") && Share::isShared("test/test.fa"));
+    // Nothing waits for someone whose connection hangs
+    FILE* hanging = popen(("nc 127.0.0.1 " + std::to_string(Share::port()) + " > /dev/null 2>&1").c_str(), "w");
+    std::fputs("GET /", hanging); std::fflush(hanging);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    const auto switching = std::chrono::steady_clock::now();
+    press("Local (this computer only)");
+    assert(std::chrono::steady_clock::now() - switching < std::chrono::seconds(1));
+    pclose(hanging);
+    assert(Share::link() == link && Share::following() && !Share::isShared("test/test.bam"));
+    Share::setFollowing(false);
+    testShareCertificate(plot, press, link);
     // The top bar's mark opens the window again
     plot.shareDialogOpen = false; frame();
     frame(ImHashStr("##sharebtn", 0, ImGui::FindWindowByName("##TopMenu")->ID)); frame(); frame();
@@ -2537,6 +2621,73 @@ static void testShareWindow() {
     std::string error;
     assert(Share::start(plot, false, true, 0, error) && Share::link() != link);  // a new link each time
     assert(!Share::encrypted() && Share::link().find("http://localhost") == 0);
+    // Following: rough pictures while the view moves and a sharp one after it, none when nobody is looking
+    auto get = [&](const std::string& what) {
+        std::string reply;
+        FILE* curl = popen(("curl -s -m 5 -D - -o /dev/null '" + Share::link() + what + "'").c_str(), "r");
+        char buffer[512];
+        while (curl && fgets(buffer, sizeof(buffer), curl)) reply += buffer;
+        if (curl) pclose(curl);
+        return reply;
+    };
+    auto has = [](const std::string& reply, const char* text) { return reply.find(text) != std::string::npos; };
+    double wake = 0;
+    const double t = ImGui::GetTime() - 100;
+    assert(!Share::following() && Share::pictureDue(true, t + 0, wake) == Share::Picture::None && wake == 0);
+    if (std::system("curl --version > /dev/null 2>&1") == 0) {
+        assert(has(get("picture?id=a&after=0"), "X-GW-Follow: off"));
+        plot.shareDialogOpen = true;
+        frame(); frame();
+        press("Let people follow my view");
+        assert(Share::following() && Share::followers() == 0);
+        assert(Share::pictureDue(true, t + 1, wake) == Share::Picture::None);
+        assert(has(get("picture?id=a&after=0"), " 204 ") && has(get("here?id=a"), " 200 "));
+        assert(Share::followers() == 1);
+        assert(Share::pictureDue(true, t + 10, wake) == Share::Picture::Changing && wake > t + 10.2 && wake < t + 10.3);
+        assert(Share::pictureDue(true, t + 10.1, wake) == Share::Picture::None);   // too soon for another
+        assert(Share::pictureDue(false, t + 10.2, wake) == Share::Picture::None);  // it may still be moving
+        assert(Share::pictureDue(false, t + 10.4, wake) == Share::Picture::Final);
+        assert(Share::pictureDue(false, t + 20, wake) == Share::Picture::None && wake == 0);  // nothing new
+        // A sharp picture of the window, then only what changes on it, and rough ones while most of it does
+        plot.mode = Manager::Show::SINGLE;
+        const int w = 320, h = 160;
+        std::vector<uint32_t> pixels(w * h);
+        auto fill = [&](int y0, int y1, uint32_t seed) {
+            for (int i = y0 * w; i < y1 * w; ++i) pixels[i] = (seed = seed * 1664525u + 1013904223u) | 0xff000000u;
+        };
+        int full = 0, after = 0;
+        auto next = [&](Share::Picture kind) {  // sends the pixels, and gives what a follower gets for them
+            Share::sendPicture(pixels, w, h, kind, plot);
+            std::string reply;
+            for (int i = 0; i < 60; ++i) {
+                reply = get("picture?id=a&full=" + std::to_string(full) + "&after=" + std::to_string(after));
+                if (has(reply, " 200 ")) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            }
+            assert(has(reply, " 200 "));
+            after = std::atoi(reply.c_str() + reply.find("X-GW-Picture: ") + 14);
+            if (!has(reply, "X-GW-Over")) full = after;
+            return reply;
+        };
+        fill(0, h, 1);
+        std::string reply = next(Share::Picture::Final);
+        assert(has(reply, "Content-Type: image/png") && !has(reply, "X-GW-Over") && has(reply, "X-GW-Place: chr1:19000-21000"));
+        fill(0, 16, 2);  // a menu opens
+        reply = next(Share::Picture::Changing);
+        assert(has(reply, "Content-Type: image/png") && has(reply, "X-GW-Over: 1"));
+        assert(has(get("picture?id=b&full=0&after=0"), "X-GW-Picture: 1"));  // someone new gets the whole one first
+        assert(has(get("picture?id=a&full=1&after=2"), " 204 "));
+        Share::sendPointer(0.5f, 0.25f);
+        assert(has(get("picture?id=a&full=1&after=2"), "X-GW-Pointer: 5000 2500"));  // also when there is no new picture
+        Share::sendPointer(-1, -1);
+        assert(!has(get("picture?id=a&full=1&after=2"), "X-GW-Pointer"));
+        fill(0, h, 3);   // the view moves
+        assert(has(next(Share::Picture::Changing), "Content-Type: image/jpeg"));
+        reply = next(Share::Picture::Final);
+        assert(has(reply, "Content-Type: image/png") && !has(reply, "X-GW-Over"));
+        press("Let people follow my view");
+        assert(!Share::following() && has(get("picture?id=a&after=0"), "X-GW-Follow: off"));
+    }
     Share::stop();
     ImGui::DestroyContext();
     std::cout << "Share window: ok\n";

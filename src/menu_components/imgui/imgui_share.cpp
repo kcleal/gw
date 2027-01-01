@@ -19,33 +19,43 @@ static void drawShareIcon(ImDrawList* dl, ImVec2 min, ImVec2 max, ImU32 col, flo
     }
 }
 
-static std::string peopleViewing() {
-    const int n = Share::viewers();
-    return n == 0 ? "Nobody is viewing yet" : n == 1 ? "1 person viewing" : std::to_string(n) + " people viewing";
+// The same on a disc of the accent colour while people can follow this window
+static void drawFollowedIcon(ImDrawList* dl, ImVec2 min, ImVec2 max, float thickness) {
+    const auto& p = Themes::UI::palette();
+    dl->AddCircleFilled(ImVec2((min.x + max.x) * 0.5f, (min.y + max.y) * 0.5f), std::min(max.x - min.x, max.y - min.y) * 0.47f, Themes::UI::u32(p.accentFill));
+    drawShareIcon(dl, min, max, Themes::UI::u32(p.accentFillInk), thickness);
 }
 
-void drawImGuiShareDialog(Manager::GwPlot* plot, bool* p_open) {
-    if (!p_open || !*p_open) return;
-    static bool network = true, encrypt = Share::encryptByDefault();
-    static std::string error, copied;
+static std::string peopleViewing() {
+    const int n = Share::viewers();
+    const int following = Share::followers();
+    return (n == 0 ? "Nobody is viewing yet" : n == 1 ? "1 person viewing" : std::to_string(n) + " people viewing")
+           + (following ? ", " + std::to_string(following) + " following you" : "");
+}
+
+// What the two tabs of the window share
+struct ShareChoices {
+    bool network{true}, encrypt{Share::encryptByDefault()}, follow{false};
+    std::string error;
+    std::vector<Share::File> files;
+    Share::Certificate certificate;
+    double readAt{-10};
+    // While sharing, a choice takes effect at once
+    void apply(Manager::GwPlot* plot) {
+        error.clear();
+        readAt = -10;
+        if (Share::running() && !Share::change(*plot, network, encrypt && Share::canEncrypt(), error)) error = "Nothing was changed: " + error;
+    }
+};
+
+static const char* NOT_ENCRYPTED_NOTE = "Not encrypted: others on the network could read the data, so use one you trust. GW is slow in Safari this way.";
+
+static void drawShareTab(Manager::GwPlot* plot, ShareChoices& now, float em, const ImVec2& screen) {
+    static std::string copied;
     static double copiedAt = -10;
-    static std::vector<Share::File> files;
-    static double filesAt = -10;
-
-    const float em = ImGui::GetFontSize();
-    const ImVec2 screen = ImGui::GetIO().DisplaySize;
-    const float width = std::min(em * 32.0f, screen.x * 0.92f);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0), ImVec2(width, screen.y * 0.9f));
-    ImGui::SetNextWindowPos(ImVec2(screen.x * 0.5f, screen.y * 0.5f), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    const bool visible = Themes::UI::begin("Share", p_open, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize);
-    closeOnEscape(p_open);
-    if (!visible) { ImGui::End(); return; }
-    if (ImGui::IsWindowAppearing()) { error.clear(); filesAt = -10; }
-    // Looks at the files on disk, so not on every frame
-    if (ImGui::GetTime() - filesAt > 1.0) { files = Share::openFiles(*plot); filesAt = ImGui::GetTime(); }
-
-    ImGui::PushTextWrapPos(0.0f);
     const bool on = Share::running();
+    const auto& files = now.files;
+    bool& follow = now.follow;
     ImGui::TextUnformatted(on ? "Anyone with the link can see and copy the ticked files."
                               : "Let people open these files in their web browser, each with their own view. They need only a link.");
     ImGui::Spacing();
@@ -77,33 +87,19 @@ void drawImGuiShareDialog(Manager::GwPlot* plot, bool* p_open) {
     ImGui::EndChild();
     if (on && ImGui::IsItemVisible()) ImGui::TextDisabled("People already viewing see changes here when they reload the page.");
 
-    if (!on) {
-        Themes::UI::sectionHeading("Who can connect");
-        if (ImGui::RadioButton("Computers on my network", network)) network = true;
-        if (ImGui::RadioButton("This computer only", !network)) network = false;
-        const bool encrypting = network && encrypt && Share::canEncrypt();
-        if (network) {
-            ImGui::Spacing();
-            bool tick = encrypting;
-            ImGui::BeginDisabled(!Share::canEncrypt());
-            if (ImGui::Checkbox("Encrypt the link", &tick)) encrypt = tick;
-            ImGui::EndDisabled();
-            ImGui::TextDisabled("%s", !Share::canEncrypt() ? "This GW was built without encryption. Use the link on a network you trust."
-                                      : tick ? Share::ENCRYPTED_NOTE
-                                      : "Others on the network could read the data, so use one you trust. GW is slow in Safari this way.");
-        }
-        ImGui::Spacing();
-        ImGui::BeginDisabled(ticked == 0);
-        if (Themes::UI::primaryButton("Start sharing")) {
-            error.clear();
-            if (Share::start(*plot, network, encrypting, 0, error)) {
-                for (const auto& path : left) Share::setShared(path, false);
-                Share::update(*plot);
-            }
-        }
-        ImGui::EndDisabled();
-    } else {
-        Themes::UI::sectionHeading("Link");
+    Themes::UI::sectionHeading("Follow");
+    bool followed = on ? Share::following() : follow;
+    if (ImGui::Checkbox("Let people follow my view", &followed)) {
+        if (on) Share::setFollowing(followed);
+        follow = followed;
+        plot->redraw = true;
+    }
+    ImGui::TextDisabled("%s", followed ? "People see everything in this window as you use it, with its menus and your pointer, and can look around on their own when they like."
+                                       : "Each person looks around on their own, starting from your view.");
+
+
+    Themes::UI::sectionHeading("Link");
+    if (on) {
         std::string link = Share::link();
         ImGui::SetNextItemWidth(-ImGui::CalcTextSize("Copied").x - ImGui::GetStyle().FramePadding.x * 2 - ImGui::GetStyle().ItemSpacing.x);
         ImGui::InputText("##sharelink", link.data(), link.size() + 1, ImGuiInputTextFlags_ReadOnly | ImGuiInputTextFlags_AutoSelectAll);
@@ -114,16 +110,151 @@ void drawImGuiShareDialog(Manager::GwPlot* plot, bool* p_open) {
             copied = link;
             copiedAt = ImGui::GetTime();
         }
-        ImGui::TextDisabled("%s", Share::onNetwork() ? "Works for computers on your network while GW is open."
-                                                      : "Works on this computer only, or through an SSH tunnel to it.");
-        if (Share::encrypted()) ImGui::TextDisabled("%s", Share::ENCRYPTED_NOTE);
-        ImGui::Spacing();
+    }
+    bool local = !now.network;
+    if (ImGui::Checkbox("Local (this computer only)", &local)) {
+        now.network = !local;
+        now.apply(plot);
+    }
+    const bool encrypted = on ? Share::encrypted() : now.encrypt && Share::canEncrypt();
+    if (!now.network) ImGui::TextDisabled("For a browser on this computer, which does not warn, or through an SSH tunnel to it.");
+    else {
+        ImGui::TextDisabled("Works for computers on your network while GW is open.");
+        if (!encrypted) ImGui::TextDisabled("%s", NOT_ENCRYPTED_NOTE);
+        else if (on ? Share::browsersWarn() : !now.certificate.vouched) ImGui::TextDisabled("%s", Share::ENCRYPTED_NOTE);
+    }
+    ImGui::Spacing();
+    if (on) {
         ImGui::TextUnformatted(peopleViewing().c_str());
         ImGui::Spacing();
         if (ImGui::Button("Stop sharing")) Share::stop();
         plot->requestUiWake(ImGui::GetTime() + 1.0);  // keeps the count up to date
+    } else {
+        ImGui::BeginDisabled(ticked == 0);
+        if (Themes::UI::primaryButton("Start sharing")) {
+            now.error.clear();
+            if (Share::start(*plot, now.network, encrypted, 0, now.error)) {
+                for (const auto& path : left) Share::setShared(path, false);
+                Share::setFollowing(follow);
+                Share::update(*plot);
+            } else now.error = "Could not start: " + now.error;
+        }
+        ImGui::EndDisabled();
     }
-    if (!error.empty()) { ImGui::Spacing(); ImGui::TextUnformatted(("Could not start: " + error).c_str()); }
+}
+
+static ImGui::FileBrowser& certificateBrowser() {
+    static ImGui::FileBrowser browser(ImGuiFileBrowserFlags_CloseOnEsc | ImGuiFileBrowserFlags_ConfirmOnEnter
+                                      | ImGuiFileBrowserFlags_EditPathString | ImGuiFileBrowserFlags_SkipItemsCausingError);
+    static bool initialised = false;
+    if (!initialised) {
+        browser.AddStandardShortcuts();
+        initialised = true;
+    }
+    return browser;
+}
+
+static void drawShareAdvancedTab(Manager::GwPlot* plot, ShareChoices& now, bool& choosingKey) {
+    const auto& c = now.certificate;
+    Themes::UI::sectionHeading("Encryption");
+    ImGui::BeginDisabled(!Share::canEncrypt());
+    bool encrypt = now.encrypt && Share::canEncrypt();
+    if (ImGui::Checkbox("Encrypt links for the network", &encrypt)) {
+        now.encrypt = encrypt;
+        if (now.network) now.apply(plot);
+    }
+    ImGui::EndDisabled();
+    ImGui::TextDisabled("%s", !Share::canEncrypt() ? "This GW was built without encryption." : encrypt ? "Others on the network can not read what is sent." : NOT_ENCRYPTED_NOTE);
+
+    Themes::UI::sectionHeading("Certificate");
+    ImGui::BeginDisabled(!encrypt);
+    ImGui::TextDisabled("Browsers warn about the certificate GW makes for itself. To avoid that, use one from a recognised authority "
+                        "for this computer's name. Your IT team may be able to give you one.");
+    ImGui::Spacing();
+    auto choose = [&](const char* title, bool key) {
+        choosingKey = key;
+        certificateBrowser().SetTitle(title);
+        certificateBrowser().Open();
+    };
+    auto fileName = [](const std::string& path) { return std::filesystem::path(path).filename().string(); };
+    auto shown = [&](const std::string& path, const char* otherwise) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(path.empty() ? otherwise : fileName(path).c_str());
+        if (!path.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("%s", path.c_str());
+    };
+    shown(c.file, "Made by GW");
+    if (ImGui::Button("Choose certificate...")) choose("Choose a certificate (PEM)", false);
+    if (!c.file.empty()) {
+        ImGui::SameLine();
+        if (ImGui::Button("Use GW's own")) {
+            Share::setCertificate(*plot, "", "");
+            now.certificate = {};
+            if (Share::encrypted()) now.apply(plot);
+        }
+        ImGui::Spacing();
+        shown(c.key, "Private key in the same file");
+        if (ImGui::Button("Choose private key...")) choose("Choose its private key (PEM)", true);
+        ImGui::Spacing();
+        if (!c.problem.empty()) ImGui::TextUnformatted(("Can not be used: " + c.problem).c_str());
+        else {
+            ImGui::TextUnformatted(("For " + c.name + ", until " + c.until).c_str());
+            ImGui::TextDisabled("%s", !c.vouched ? "It is signed by itself, so browsers still warn unless they were told to trust it."
+                                      : c.chain ? "Links start with this name, so it must lead to this computer on your network."
+                                      : "Links start with this name, so it must lead to this computer on your network. If browsers still warn, "
+                                        "choose the file with the full chain.");
+        }
+    }
+    ImGui::EndDisabled();
+}
+
+void drawImGuiShareDialog(Manager::GwPlot* plot, bool* p_open) {
+    if (!p_open || !*p_open) return;
+    static ShareChoices now;
+    static bool choosingKey = false;
+
+    ImGui::FileBrowser& browser = certificateBrowser();
+    browser.Display();
+    if (browser.HasSelected()) {
+        const std::string picked = browser.GetSelected().string();
+        browser.ClearSelected();
+        Share::setCertificate(*plot, choosingKey ? now.certificate.file : picked, choosingKey ? picked : "");
+        now.certificate = Share::certificate(*plot);
+        if (Share::encrypted() && now.certificate.problem.empty()) now.apply(plot);
+    }
+
+    const float em = ImGui::GetFontSize();
+    const ImVec2 screen = ImGui::GetIO().DisplaySize;
+    const float width = std::min(em * 32.0f, screen.x * 0.92f);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0), ImVec2(width, screen.y * 0.9f));
+    ImGui::SetNextWindowPos(ImVec2(screen.x * 0.5f, screen.y * 0.5f), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    const bool visible = Themes::UI::begin("Share", p_open, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize);
+    if (!browser.IsOpened()) closeOnEscape(p_open);
+    if (!visible) { ImGui::End(); return; }
+    if (ImGui::IsWindowAppearing()) { now.error.clear(); now.readAt = -10; }
+    if (Share::running()) {  // which a command may have started
+        now.network = Share::onNetwork();
+        if (now.network) now.encrypt = Share::encrypted();
+    }
+    // Looks at the files on disk, so not on every frame
+    if (ImGui::GetTime() - now.readAt > 1.0) {
+        now.files = Share::openFiles(*plot);
+        now.certificate = Share::certificate(*plot);
+        now.readAt = ImGui::GetTime();
+    }
+
+    ImGui::PushTextWrapPos(0.0f);
+    if (ImGui::BeginTabBar("##share_tabs")) {
+        if (Themes::UI::tabItem("Share", nullptr, ImGuiTabItemFlags_NoPushId)) {
+            drawShareTab(plot, now, em, screen);
+            ImGui::EndTabItem();
+        }
+        if (Themes::UI::tabItem("Advanced", nullptr, ImGuiTabItemFlags_NoPushId)) {
+            drawShareAdvancedTab(plot, now, choosingKey);
+            ImGui::EndTabItem();
+        }
+        ImGui::EndTabBar();
+    }
+    if (!now.error.empty()) { ImGui::Spacing(); ImGui::TextUnformatted(now.error.c_str()); }
     ImGui::PopTextWrapPos();
     ImGui::End();
 }

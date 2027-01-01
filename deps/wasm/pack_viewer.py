@@ -21,6 +21,7 @@ def main():
         sys.exit('gw.html has changed: cannot find where its program is loaded')
     parts = [
         ('gw.html', 'text/html;charset=utf-8', page.replace(b'<script async src=', START)),
+        ('follow.html', 'text/html;charset=utf-8', (HERE / 'follow.html').read_bytes()),
         ('gw.js', 'text/javascript', (built / 'gw.js').read_bytes()),
         ('gw.wasm', 'application/wasm', (built / 'gw.wasm').read_bytes()),
         ('online-files.mjs', 'text/javascript', (HERE / 'online-files.mjs').read_bytes()),

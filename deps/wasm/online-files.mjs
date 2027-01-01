@@ -1,5 +1,5 @@
 import {mountLocalFile} from './local-files.mjs';
-const PAGE=256*1024, PAGES=32;
+const PAGE=256*1024, PAGES=32, SMALL_PAGE=32*1024;
 function httpURL(url){const u=new URL(url);if(!['https:','http:'].includes(u.protocol))throw Error('Use an HTTP(S) URL');return u.href;}
 async function request(url,start,end,signal,knownSize){
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),30000);
@@ -35,16 +35,29 @@ async function request(url,start,end,signal,knownSize){
     }catch(error){if(controller.signal.aborted)throw Error(signal?.aborted?'Cancelled':'HTTP range request timed out');if(error instanceof TypeError)throw Error('Cannot fetch remote file: check its URL and browser CORS permissions');throw error;}
     finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);}
 }
-export async function remoteFile(url,{signal,status=()=>{},pageSize=PAGE,cachePages=PAGES}={}){
-    url=httpURL(url);const initial=await request(url,0,0,signal),cache=new Map();
+// small: read little at first, and more at a time while the reads follow on from each other. For references, where
+// a view needs a few KB
+export async function remoteFile(url,{signal,status=()=>{},pageSize=PAGE,cachePages=PAGES,small=false}={}){
+    if(small){pageSize=SMALL_PAGE;cachePages=PAGES*PAGE/SMALL_PAGE;}
+    url=httpURL(url);const initial=await request(url,0,0,signal),cache=new Map();let expected=-1,run=1;
     const file={name:decodeURIComponent(new URL(url).pathname.split('/').pop()),size:initial.size,
         slice(start,end){return {async arrayBuffer(){
             start=Math.max(0,start);end=Math.min(file.size,end);
             const result=new Uint8Array(Math.max(0,end-start));
             for(let pos=start;pos<end;){
                 const page=Math.floor(pos/pageSize),begin=page*pageSize;let bytes=cache.get(page);
-                if(!bytes){try{const next=await request(url,begin,Math.min(begin+pageSize,file.size)-1,signal,file.size);if(next.size!==file.size || (initial.etag&&next.etag&&initial.etag!==next.etag))throw Error('Remote file changed; close and reopen it');bytes=next.data;cache.set(page,bytes);if(cache.size>cachePages)cache.delete(cache.keys().next().value);}catch(error){status(error.message);throw error;}}
-                else{cache.delete(page);cache.set(page,bytes);}
+                if(!bytes){
+                    run=small&&page===expected?Math.min(run*2,PAGE/SMALL_PAGE):1;
+                    let count=Math.max(run,small?Math.min(Math.ceil((end-begin)/pageSize),PAGE/SMALL_PAGE):1);
+                    for(let n=1;n<count;++n)if(cache.has(page+n)){count=n;break;}
+                    try{
+                        const next=await request(url,begin,Math.min(begin+count*pageSize,file.size)-1,signal,file.size);
+                        if(next.size!==file.size || (initial.etag&&next.etag&&initial.etag!==next.etag))throw Error('Remote file changed; close and reopen it');
+                        for(let n=0;n*pageSize<next.data.length;++n)cache.set(page+n,count===1?next.data:next.data.slice(n*pageSize,(n+1)*pageSize));
+                        bytes=cache.get(page);expected=page+count;
+                        while(cache.size>Math.max(cachePages,count))cache.delete(cache.keys().next().value);
+                    }catch(error){status(error.message);throw error;}
+                }else{cache.delete(page);cache.set(page,bytes);}
                 const n=Math.min(end-pos,bytes.length-(pos-begin));if(n<=0)throw Error('Invalid cached range');result.set(bytes.subarray(pos-begin,pos-begin+n),pos-start);pos+=n;
             }
             return result.buffer;
@@ -84,6 +97,13 @@ async function readPreparedFile(file,options,label){
     }
     await Promise.all(Array.from({length:4},worker));return bytes;
 }
+// GW hands out the index of a BAM it shares one chromosome at a time. Starts with none, see src/web_index.h
+async function partIndex(url,signal){
+    if(!globalThis.GW_SHARED||!url.endsWith('.bai')||!url.startsWith(new URL('./f/',location.href).href))return null;
+    const reply=await fetch(url+'?chrom=none',{signal,cache:'no-store',credentials:'omit'});
+    if(!reply.ok||reply.headers.get('X-GW-Index')!=='part'){await reply.body?.cancel();return null;}
+    return new Uint8Array(await reply.arrayBuffer());
+}
 async function prepareIndex(url,options){
     const controller=new AbortController(),abort=()=>controller.abort();
     options.signal?.addEventListener('abort',abort,{once:true});
@@ -97,12 +117,12 @@ async function prepareIndex(url,options){
 }
 let serial=0;
 export async function prepareOnline(entry,{FS,Module,signal,status=()=>{}}){
-    status('Checking HTTP range access…');const data=await remoteFile(entry.url,{signal,status});
+    status('Checking HTTP range access…');const data=await remoteFile(entry.url,{signal,status,small:entry.category==='reference'});
     const name=data.name.replace(/[^a-zA-Z0-9_.-]/g,'_');if(!name)throw Error('URL needs a filename with a supported extension');
     const directory='/online/'+(++serial),mounted=[];const cleanup=()=>{for(const path of mounted)try{FS.unlink(path);}catch(ignore){}try{FS.rmdir(directory);}catch(ignore){}};
     try{
-        let index,indexURL;const candidates=indexCandidates(entry);
-        if(candidates.length){status('Checking index…');let last;for(const url of candidates){try{index=await prepareIndex(url,{signal,status});indexURL=url;break;}catch(error){if(signal?.aborted)throw error;last=error;}}
+        let index,indexURL,inParts=false;const candidates=indexCandidates(entry);
+        if(candidates.length){status('Checking index…');let last;for(const url of candidates){try{index=await partIndex(url,signal);inParts=!!index;index??=await prepareIndex(url,{signal,status});indexURL=url;break;}catch(error){if(signal?.aborted)throw error;last=error;}}
             if(!index)throw Error('Cannot read required index: '+last.message);
         }
         const textFile=/\.(bed|vcf|gff|gff3|gtf)$/.test(name);
@@ -117,6 +137,7 @@ export async function prepareOnline(entry,{FS,Module,signal,status=()=>{}}){
         if(entry.category==='reference' && /\.(gz|bgz)$/.test(name)){
             const u=new URL(entry.url);u.pathname+='.gzi';const gzi=await prepareIndex(entry.compressedIndexURL||u.href,{signal,status});FS.createDataFile(directory,name+'.gzi',gzi,true,false,false);result.compressedIndexURL=directory+'/'+name+'.gzi';mounted.push(result.compressedIndexURL);
         }
+        if(inParts)(Module.gwIndexParts??={})[result.url]=indexURL;
         (Module.gwOnlineSources??={})[result.url]=entry.url;  // for links to this view, see src/web_link.cpp
         return {entry:result,cleanup};
     }catch(error){cleanup();throw error;}

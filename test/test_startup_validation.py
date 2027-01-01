@@ -342,6 +342,19 @@ class StartupValidation(unittest.TestCase):
             status, part, headers = get(link + 'f/1/my%20%2B1.bam', Range='bytes=10-29')
             self.assertEqual((status, part, headers['Content-Range']), (206, bam[10:30], f'bytes 10-29/{len(bam)}'))
             self.assertEqual(get(link + 'f/1/my%20%2B1.bam.bai')[0], 200)
+            # The index in parts: one chromosome, or none, in a file that is otherwise the same
+            index = (self.root / '1.bam.bai').read_bytes()
+            chromosomes = int.from_bytes(index[4:8], 'little')
+            status, part, headers = get(link + 'f/2/1.bam.bai?chrom=none')
+            self.assertEqual((status, headers['X-GW-Index'], gzip.decompress(part)), (200, 'part', index[:8] + bytes(8 * chromosomes)))
+            part = gzip.decompress(get(link + 'f/2/1.bam.bai?chrom=0')[1])
+            self.assertTrue(len(part) > 8 + 8 * chromosomes and part[:12] == index[:12])
+            for url in (f'f/2/1.bam.bai?chrom={chromosomes}', 'f/2/1.bam?chrom=0'):
+                self.assertEqual(get(link + url)[0], 404)
+            # The page to follow a view is there, though without a window there is none to follow
+            self.assertEqual((get(link + 'follow.html')[0], get(link)[2]['Cache-Control']), (200, 'no-store'))
+            status, _, headers = get(link + 'picture?id=a&after=0')
+            self.assertEqual((status, headers['X-GW-Follow']), (204, 'off'))
             host = link[:link.index('/s/')]
             for url in (host + '/', host + '/s/wrong/view', link + 'f/1/secret.txt', link + 'f/1/..%2Fsecret.txt',
                         link + 'f/1/%2e%2e/secret.txt', link + 'secret.txt', link + 'f/0/1.bam'):

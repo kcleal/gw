@@ -962,6 +962,8 @@ Let people open your files in their web browser, through a link.
     share            # open the Share window
     share network    # share every open file with other computers on your network
     share local      # share only with this computer
+    share follow     # while sharing: let people see this window as you use it
+    share follow off
     share stop
 
 A network link opens only for computers that can reach yours, such as those on the same wifi or VPN.

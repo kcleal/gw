@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GW — following</title>
+<style>
+  :root { --canvas: #15171c; --panel: #20232b; --border: #3a3f4b; --text: #e8eaee; --accent: #2f6fdb; --ink: #fff; }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; }
+  body { height: 100dvh; display: flex; flex-direction: column; background: var(--canvas); color: var(--text); font: 14px system-ui, sans-serif; overflow: hidden; }
+  #bar { display: flex; align-items: center; gap: 10px; padding: 5px 10px; background: var(--panel); border-bottom: 1px solid var(--border); }
+  #dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); }
+  #dot.waiting { background: none; border: 2px solid var(--border); }
+  #status { flex: none; font-weight: 600; }
+  #place { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .75; }
+  button { flex: none; border: 0; border-radius: 6px; min-height: 36px; padding: 0 14px; background: var(--accent); color: var(--ink); font: inherit; font-weight: 600; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  #stage { flex: 1; min-height: 0; position: relative; }
+  #stage > * { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+  #picture { object-fit: contain; object-position: top; }
+  #stage > #pointer { inset: auto; left: 0; top: 0; width: 22px; height: 26px; pointer-events: none; fill: var(--accent); stroke: var(--ink); filter: drop-shadow(0 1px 2px #0008); transition: transform .15s linear; }
+  #stage > .loading { visibility: hidden; }
+</style>
+</head>
+<body>
+<div id="bar"><span id="dot" class="waiting"></span><span id="status" role="status">Connecting…</span><span id="place"></span><button id="switch">Look around</button></div>
+<div id="stage"><canvas id="picture" class="loading" role="img" aria-label="The presenter's view"></canvas>
+<svg id="pointer" class="loading" viewBox="0 0 22 26" aria-hidden="true"><path d="M2 2v18l4.6-4.2 3.2 7.4 3.6-1.6-3.2-7.2H17z" stroke-width="1.8" stroke-linejoin="round"/></svg></div>
+<script>
+// Shows pictures of the GW window someone shares (src/share.cpp makes them): a whole one, then what changed on it
+// laid over that, until the next whole one. "Look around" opens a whole GW in a
+// frame over them, at the same place, and "Follow again" throws it away
+const $ = name => document.getElementById(name);
+const here = new URL('./', location.href).href, me = Math.random().toString(36).slice(2);
+const stage = $('stage'), picture = $('picture'), button = $('switch');
+let number = 0, full = 0, whole = null, explorer = null, failures = 0, changedAt = 0, turn = 0;
+
+function show(status, live) { $('status').textContent = status; $('dot').className = live ? '' : 'waiting'; }
+
+// The two are put together at their own size. Scaled one by one, what is under the edges of the changes shows through
+async function put(blob, headers) {
+  const next = new Image(), url = URL.createObjectURL(blob);
+  next.src = url;
+  try { await next.decode(); } finally { URL.revokeObjectURL(url); }
+  if (!headers.has('X-GW-Over')) {
+    whole = next;
+    if (picture.width !== next.naturalWidth || picture.height !== next.naturalHeight) { picture.width = next.naturalWidth; picture.height = next.naturalHeight; }
+  } else if (!whole) return;
+  const draw = picture.getContext('2d', {alpha: false});
+  draw.drawImage(whole, 0, 0);
+  if (next !== whole) draw.drawImage(next, 0, 0);
+  picture.className = '';
+  $('place').textContent = headers.get('X-GW-Place') || '';
+  const colours = (headers.get('X-GW-Colours') || '').split(' ');
+  ['canvas', 'panel', 'border', 'text', 'accent', 'ink'].forEach((name, i) => {
+    if (/^[0-9a-f]{6}$/.test(colours[i])) document.documentElement.style.setProperty('--' + name, '#' + colours[i]);
+  });
+}
+
+// Theirs, on the picture: that is as large as fits, in the middle and at the top. Glides from place to place
+let pointerAt = '', pointerMoved = 0;
+function point(at) {
+  const pointer = $('pointer'), known = at && whole;
+  if (at !== pointerAt) pointerMoved = Date.now();
+  pointerAt = at;
+  if (known) {
+    const [x, y] = at.split(' ').map(v => v / 10000), scale = Math.min(stage.clientWidth / picture.width, stage.clientHeight / picture.height);
+    const left = (stage.clientWidth - picture.width * scale) / 2;
+    if (pointer.classList.contains('loading')) pointer.style.transition = 'none';  // it has just come in
+    pointer.style.transform = `translate(${left + x * picture.width * scale - 2}px, ${y * picture.height * scale - 2}px)`;
+    pointer.getBoundingClientRect();
+    pointer.style.transition = '';
+  }
+  pointer.classList.toggle('loading', !known);
+}
+addEventListener('resize', () => point(pointerAt));
+
+async function follow() {
+  const mine = ++turn;
+  while (mine === turn) {
+    let wait = 200;
+    try {
+      const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 20000);
+      try {
+        const reply = await fetch(`${here}picture?id=${me}&full=${full}&after=${number}`, {cache: 'no-store', signal: stop.signal});
+        if (!reply.ok) throw Error('gone');
+        if (reply.status === 200) {
+          const blob = await reply.blob();
+          if (mine !== turn) return;
+          await put(blob, reply.headers);
+          number = +reply.headers.get('X-GW-Picture');
+          if (!reply.headers.has('X-GW-Over')) { full = number; wait = 50; }  // something may already be over it
+          changedAt = Date.now();
+        }
+        if (mine !== turn) return;
+        failures = 0;
+        point(reply.headers.get('X-GW-Pointer') || '');
+        if (Date.now() - pointerMoved < 1000) wait = Math.min(wait, 120);
+        if (reply.headers.get('X-GW-Follow') === 'off') { show('The presenter has paused', false); wait = 1500; }
+        else if (!number) show('Waiting for the presenter…', false);
+        else { show('Following', true); if (Date.now() - Math.max(changedAt, pointerMoved) > 30000) wait = 500; }
+      } finally { clearTimeout(timer); }
+    } catch (error) {
+      if (mine !== turn) return;
+      ++failures;
+      point('');
+      if (failures > 1) show(failures > 8 ? 'Sharing has stopped' : 'Reconnecting…', false);
+      wait = failures > 8 ? 4000 : 700;
+    }
+    if (document.hidden) wait = Math.max(wait, 1000);
+    await new Promise(done => setTimeout(done, wait));
+  }
+}
+
+function explore() {
+  ++turn;  // no more pictures
+  show('Opening the data…', false);
+  button.textContent = 'Follow again';
+  explorer = document.createElement('iframe');
+  explorer.className = 'loading';
+  explorer.title = 'GW';
+  explorer.src = `gw.html?id=${me}`;
+  const opened = explorer;
+  opened.onload = async () => {
+    try { await opened.contentWindow.gw.ready; } catch (error) {}
+    if (explorer !== opened) return;
+    opened.className = '';
+    opened.contentWindow.focus();
+    $('place').textContent = '';
+    show('Looking around', false);
+  };
+  stage.appendChild(opened);
+}
+
+button.onclick = () => {
+  if (!explorer) { explore(); return; }
+  explorer.remove();
+  explorer = null;
+  number = full = 0;
+  button.textContent = 'Look around';
+  show('Connecting…', false);
+  follow();
+  setTimeout(() => hello(), 1000);  // after the page in the frame has said goodbye
+};
+
+// Counts people following as well as those looking around, who are counted by the page in the frame
+const hello = (gone = false) => fetch(`${here}here?id=${me}${gone ? '&gone=1' : ''}`, {cache: 'no-store', keepalive: !!gone}).catch(() => {});
+setInterval(() => { if (!explorer) hello(); }, 8000);
+addEventListener('pagehide', () => hello(true));
+hello();
+follow();
+</script>
+</body>
+</html>

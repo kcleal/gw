@@ -54,6 +54,12 @@
       pointer-events: none;
     }
 
+    #gw-follow {
+      position: absolute; bottom: 76px; right: 12px; z-index: 5;  /* above the chromosome bar */
+      border: 0; border-radius: 6px; padding: 9px 14px; min-height: 40px;
+      background: #2f6fdb; color: #fff; font: 600 14px system-ui, sans-serif; cursor: pointer;
+    }
+
     /* Toast notification — bottom left, above the chromosome bar, so it never covers
        the top menu buttons; it is informational only and lets clicks through */
     #gw-toast {
@@ -595,14 +601,14 @@
     // Served by 'gw --serve-network' or the Share window: open the files being shared, at the view the
     // sharer has now. "@/" stands for this page's own address, whatever name or tunnel it came by.
     async function openShared(errors) {
-      var here = new URL('./', location.href).href, id = Math.random().toString(36).slice(2), missed = 0;
+      var here = new URL('./', location.href).href, id = gwParams.get('id') || Math.random().toString(36).slice(2), missed = 0;
       var hello = function(gone) { return fetch(here + 'here?id=' + id + (gone ? '&gone=1' : ''), {cache: 'no-store', keepalive: !!gone}); };
       setInterval(function() {
-        hello().then(function(response) { if (!response.ok) throw 0; missed = 0; })
+        hello().then(function(response) { if (!response.ok) throw 0; missed = 0; return response.json(); }).then(offerFollow)
                .catch(function() { if (++missed === 2) showToast('Sharing has stopped', 15000); });
       }, 8000);
       window.addEventListener('pagehide', function() { hello(true).catch(function() {}); });
-      hello().catch(function() {});
+      hello().then(function(response) { return response.json(); }).then(offerFollow).catch(function() {});
       showToast('Opening the shared files…', 8000);
       var commands = (await (await fetch(here + 'view', {cache: 'no-store'})).json()).commands;
       for (var i = 0; i < commands.length; ++i) {
@@ -610,6 +616,20 @@
         try { await runLocalCommand(command); }
         catch (error) { errors.push(startupError(commands[i], error)); }
       }
+    }
+    // The sharer lets people follow their window. Inside follow.html, that page has its own button
+    function offerFollow(answer) {
+      var button = document.getElementById('gw-follow');
+      if (window.parent !== window) return;
+      if (!answer.following) { if (button) button.remove(); return; }
+      if (button) return;
+      button = document.createElement('button');
+      button.id = 'gw-follow';
+      button.textContent = "Follow the presenter's view";
+      button.onclick = function() { location.href = 'follow.html'; };
+      var colours = (answer.colours || '').split(' ');
+      if (/^[0-9a-f]{6}$/.test(colours[4] || '')) { button.style.background = '#' + colours[4]; button.style.color = '#' + colours[5]; }
+      document.getElementById('gw-canvas-container').appendChild(button);
     }
     function startupError(command, error) {
       var text = command.split(' ').slice(0, 2).join(' ') + ': ' + error.message.trim();

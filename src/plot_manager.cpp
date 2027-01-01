@@ -878,8 +878,15 @@ namespace Manager {
         if (!cached) {
             rgn.packedReference.reset();
             // Fetch a bounded window with room to pan in either direction.
-            int begin = std::max(0, rgn.start - (limit - (end - rgn.start)) / 2);
-            int windowEnd = begin + std::min(limit, referenceLength - begin);
+            int room = limit;
+#ifdef __EMSCRIPTEN__
+            const bool overNetwork = true;
+#else
+            const bool overNetwork = Utils::isRemote(reference);
+#endif
+            if (overNetwork) room = std::min(limit, std::max(20000, (end - rgn.start) * 8));  // half a megabyte otherwise
+            int begin = std::max(0, rgn.start - (room - (end - rgn.start)) / 2);
+            int windowEnd = begin + std::min(room, referenceLength - begin);
             int fetched = 0;
             char* bases = faidx_fetch_seq(fai, refChrom.c_str(), begin, windowEnd - 1, &fetched);
             rgn.refSeqBuffer = std::shared_ptr<char>(bases, [](char* p) { std::free(p); });
@@ -2584,6 +2591,7 @@ namespace Manager {
             sContext->flush();
             useMultisample();
             ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+            sharePicture(sceneRedraw);
             // ImGui changed GL state behind Skia's back (texture bindings, pixel store, ...)
             sContext->resetContext();
             redraw = uiRedraw;
@@ -3085,12 +3093,14 @@ namespace Manager {
 
     void GwPlot::windowSize(int &w, int &h) {
         if (remoteDisplay && winW > 0 && winH > 0) { w = winW; h = winH; return; }
+        if (!window) { w = fb_width; h = fb_height; return; }  // GLFW may stop the program over one that is not there
         glfwGetWindowSize(window, &w, &h);
         winW = w; winH = h;
     }
 
     void GwPlot::cursorPos(double &x, double &y) {
         if (remoteDisplay && cursorKnown) { x = cursorX; y = cursorY; return; }
+        if (!window) { x = y = 0; return; }
         glfwGetCursorPos(window, &x, &y);
     }
 
@@ -4690,6 +4700,53 @@ namespace Manager {
             }
         }
 
+    }
+
+    // For people who follow this window in a browser: everything in it, just before it goes on the screen
+    void GwPlot::sharePicture(bool changed) {
+#ifndef __EMSCRIPTEN__
+        if (!window || resizeTriggered || !Share::followed()) {
+            if (changed && Share::following()) sharedPicture = {};
+            return;
+        }
+        const ImGuiIO& io = ImGui::GetIO();
+        const bool inside = ImGui::IsMousePosValid(&io.MousePos) && io.DisplaySize.x > 0 && io.DisplaySize.y > 0;
+        Share::sendPointer(inside ? io.MousePos.x / io.DisplaySize.x : -1, inside ? io.MousePos.y / io.DisplaySize.y : -1);
+        // Menus and windows are drawn anew for each frame, so what they are made of is compared
+        uint64_t hash = imageCacheQueue.empty() ? 0 : imageCacheQueue.back().second->uniqueID();
+        auto mix = [&](const void* data, size_t size) {
+            hash = (hash ^ ankerl::unordered_dense::detail::wyhash::hash(data, size)) * 0x9E3779B97F4A7C15ull;
+        };
+        if (const ImDrawData* drawn = ImGui::GetDrawData()) {
+            for (const ImDrawList* list : drawn->CmdLists) {
+                mix(list->VtxBuffer.Data, (size_t)list->VtxBuffer.size_in_bytes());
+                mix(list->IdxBuffer.Data, (size_t)list->IdxBuffer.size_in_bytes());
+            }
+        }
+        const bool onSlider = yPos_fb >= sliderTop();
+        const double rest[] = {(double)selectedBasePos, (double)regionSelectionTriggered, onSlider ? (double)xPos_fb : -1.0};
+        mix(rest, sizeof(rest));
+        changed = changed || hash != sharedPicture;
+        sharedPicture = hash;
+        double wake = 0;
+        const Share::Picture kind = Share::pictureDue(changed, ImGui::GetTime(), wake);
+        if (wake > 0) requestUiWake(wake);
+        if (kind == Share::Picture::None || fb_width < 2 || fb_height < 2) return;
+        std::vector<uint32_t> pixels((size_t)fb_width * (size_t)fb_height);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        if (!glIsES) {
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+            glReadBuffer(GL_BACK);
+            glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+            glPixelStorei(GL_PACK_SKIP_ROWS, 0);
+            glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
+        }
+        glPixelStorei(GL_PACK_ALIGNMENT, 4);
+        glReadPixels(0, 0, fb_width, fb_height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+        Share::sendPicture(std::move(pixels), fb_width, fb_height, kind, *this);
+#else
+        (void)changed;
+#endif
     }
 
     void GwPlot::drawOverlay(SkCanvas *canvas) {

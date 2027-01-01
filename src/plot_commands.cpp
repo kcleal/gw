@@ -699,8 +699,17 @@ namespace Commands {
 #else
         const std::string what = parts.size() > 1 ? parts[1] : "";
         const bool plain = parts.size() == 3 && what == "network" && parts[2] == "no-encryption";
+        if (what == "follow") {
+            if (parts.size() > 3 || (parts.size() == 3 && parts[2] != "on" && parts[2] != "off")) return problem(out, "usage 'share follow' or 'share follow off'");
+            const bool on = parts.size() < 3 || parts[2] == "on";
+            if (!Share::running()) return problem(out, "nothing is being shared, use 'share network' first");
+            Share::setFollowing(on);
+            out << (on ? "People with the link now see this window. Stop with 'share follow off'\n" + Share::link() + "\n" : std::string("People no longer see this window\n"));
+            p->redraw = true;
+            return Err::NONE;
+        }
         if ((parts.size() > 2 && !plain) || (!what.empty() && what != "local" && what != "network" && what != "stop")) {
-            return problem(out, "usage 'share', 'share network', 'share network no-encryption', 'share local' or 'share stop'");
+            return problem(out, "usage 'share', 'share network', 'share network no-encryption', 'share local', 'share follow' or 'share stop'");
         }
         if (!p->window) return problem(out, "use 'gw --serve-network' to share without a window");
         if (what.empty()) {
@@ -713,7 +722,7 @@ namespace Commands {
             if (!Share::start(*p, what == "network", !plain && Share::encryptByDefault(), 0, error)) return problem(out, error);
             glfwSetClipboardString(p->window, Share::link().c_str());
             out << "Sharing. The link was copied to the clipboard\n" << Share::link() << "\n";
-            if (Share::encrypted()) out << Share::ENCRYPTED_NOTE << "\n";
+            if (Share::browsersWarn()) out << Share::ENCRYPTED_NOTE << "\n";
         }
         p->redraw = true;
         return Err::NONE;
