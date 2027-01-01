@@ -6,7 +6,7 @@ async function request(url,start,end,signal,knownSize){
     const abort=()=>controller.abort();signal?.addEventListener('abort',abort,{once:true});
     if(signal?.aborted)controller.abort();
     try{
-        const response=await fetch(url,{headers:{Range:`bytes=${start}-${end}`},signal:controller.signal,credentials:'omit'});
+        const response=await fetch(url,{headers:{Range:`bytes=${start}-${end}`},signal:controller.signal,credentials:'same-origin'});
         if(response.status!==206){await response.body?.cancel();throw Error(`HTTP ${response.status}: server must support byte ranges (206); whole-file downloads are disabled`);}
         const range=response.headers.get('Content-Range');
         const match=/^bytes (\d+)-(\d+)\/(\d+)$/.exec(range||'');
@@ -20,7 +20,7 @@ async function request(url,start,end,signal,knownSize){
             // HEAD Content-Length is safelisted; require it and an exact partial length.
             total=knownSize;
             if(total===undefined){
-                const head=await fetch(url,{method:'HEAD',signal:controller.signal,credentials:'omit'});
+                const head=await fetch(url,{method:'HEAD',signal:controller.signal,credentials:'same-origin'});
                 total=head.ok?Number(head.headers.get('Content-Length')):0;
             }
             length=Math.min(end,total-1)-start+1;
@@ -68,7 +68,7 @@ export async function fetchCatalogue(url,{signal}={}){
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),30000);
     const abort=()=>controller.abort();signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)controller.abort();
     try{
-        const response=await fetch(httpURL(url),{signal:controller.signal,credentials:'omit'});if(!response.ok)throw Error(`Catalogue HTTP ${response.status}`);
+        const response=await fetch(httpURL(url),{signal:controller.signal,credentials:'same-origin'});if(!response.ok)throw Error(`Catalogue HTTP ${response.status}`);
         const reader=response.body.getReader(),parts=[];let size=0;
         for(;;){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>2*1024*1024){await reader.cancel();throw Error('Catalogue exceeds 2 MiB');}parts.push(value);}
         return await new Blob(parts).text();
@@ -100,7 +100,7 @@ async function readPreparedFile(file,options,label){
 // GW hands out the index of a BAM it shares one chromosome at a time. Starts with none, see src/web_index.h
 async function partIndex(url,signal){
     if(!globalThis.GW_SHARED||!url.endsWith('.bai')||!url.startsWith(new URL('./f/',location.href).href))return null;
-    const reply=await fetch(url+'?chrom=none',{signal,cache:'no-store',credentials:'omit'});
+    const reply=await fetch(url+'?chrom=none',{signal,cache:'no-store',credentials:'same-origin'});
     if(!reply.ok||reply.headers.get('X-GW-Index')!=='part'){await reply.body?.cancel();return null;}
     return new Uint8Array(await reply.arrayBuffer());
 }
@@ -146,7 +146,7 @@ export async function prepareOnline(entry,{FS,Module,signal,status=()=>{}}){
 export async function fileSize(url){
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),10000);
     try{
-        const response=await fetch(httpURL(url),{method:'HEAD',signal:controller.signal,credentials:'omit'});
+        const response=await fetch(httpURL(url),{method:'HEAD',signal:controller.signal,credentials:'same-origin'});
         const length=response.headers.get('Content-Length');
         const size=length===null?-1:Number(length);
         return response.ok&&Number.isSafeInteger(size)&&size>=0?size:-1;
@@ -170,7 +170,7 @@ export async function downloadOnline(entry,{FS,directory,signal,progress=()=>{},
         try{
             if(signal?.aborted)throw Error('Download cancelled');
             progress(0,0);
-            const response=await fetch(httpURL(source),{signal,credentials:'omit'});
+            const response=await fetch(httpURL(source),{signal,credentials:'same-origin'});
             if(!response.ok)throw Error('Download HTTP '+response.status);
             if(!response.body)throw Error('This browser cannot stream downloads');
             const total=Number(response.headers.get('Content-Length'))||0;
@@ -290,7 +290,7 @@ async function convertTable(url,path,columns,{FS,signal,progress,maxBytes,indexe
     try{
         if(signal?.aborted)throw Error('Download cancelled');
         progress(0,0);
-        const response=await fetch(url,{signal,credentials:'omit'});
+        const response=await fetch(url,{signal,credentials:'same-origin'});
         if(!response.ok)throw Error('Download HTTP '+response.status);
         if(!response.body)throw Error('This browser cannot stream downloads');
         const total=Number(response.headers.get('Content-Length'))||0;let received=0;

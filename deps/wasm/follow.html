@@ -84,6 +84,7 @@ async function follow() {
       const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 20000);
       try {
         const reply = await fetch(`${here}picture?id=${me}&full=${full}&after=${number}`, {cache: 'no-store', signal: stop.signal});
+        if (reply.status === 401) { location.reload(); return; }  // a password was set: GW asks for it
         if (!reply.ok) throw Error('gone');
         if (reply.status === 200) {
           const blob = await reply.blob();

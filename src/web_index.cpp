@@ -23,7 +23,7 @@ EM_ASYNC_JS(int, gw_index_fetch, (const char* path, int tid, const char* target)
     const url = Module.gwIndexParts[UTF8ToString(path)], file = UTF8ToString(target);
     for (let attempt = 0; attempt < 3; ++attempt) {
         try {
-            const reply = await fetch(tid < 0 ? url : url + "?chrom=" + tid, {cache : "no-store", credentials : "omit"});
+            const reply = await fetch(tid < 0 ? url : url + "?chrom=" + tid, {cache : "no-store", credentials : "same-origin"});
             if (!reply.ok) throw Error("HTTP " + reply.status);
             FS.writeFile(file, new Uint8Array(await reply.arrayBuffer()));
             return 1;

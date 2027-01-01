@@ -56,7 +56,7 @@ static void drawShareTab(Manager::GwPlot* plot, ShareChoices& now, float em, con
     const bool on = Share::running();
     const auto& files = now.files;
     bool& follow = now.follow;
-    ImGui::TextUnformatted(on ? "Anyone with the link can see and copy the ticked files."
+    ImGui::TextUnformatted(on ? (Share::password().empty() ? "Anyone with the link can see and copy the ticked files." : "Anyone with the link and the password can see and copy the ticked files.")
                               : "Let people open these files in their web browser, each with their own view. They need only a link.");
     ImGui::Spacing();
 
@@ -111,6 +111,7 @@ static void drawShareTab(Manager::GwPlot* plot, ShareChoices& now, float em, con
             copiedAt = ImGui::GetTime();
         }
     }
+    if (!Share::password().empty()) ImGui::TextDisabled("People also need the password, which is in the Advanced tab.");
     bool local = !now.network;
     if (ImGui::Checkbox("Local (this computer only)", &local)) {
         now.network = !local;
@@ -154,7 +155,41 @@ static ImGui::FileBrowser& certificateBrowser() {
     return browser;
 }
 
+// Typed out of sight, as people who follow see this window
+static void drawSharePassword(const ShareChoices& now) {
+    static char typed[128] = "";
+    static bool visible = false;
+    Themes::UI::sectionHeading("Password");
+    if (!Share::password().empty()) {
+        ImGui::TextUnformatted("People must enter the password before they see anything.");
+        ImGui::TextDisabled("Send it separately from the link. GW forgets it when it closes.");
+        if (now.network && !(now.encrypt && Share::canEncrypt())) ImGui::TextDisabled("Without encryption, others on the network could read it.");
+        ImGui::Spacing();
+        if (ImGui::Button("Copy password")) ImGui::SetClipboardText(Share::password().c_str());
+        ImGui::SameLine();
+        if (ImGui::Button("Remove password")) Share::setPassword("");
+        return;
+    }
+    ImGui::TextDisabled("%s", Share::running() ? "Anyone with the link can see the files. Setting a password asks everyone for it, also those viewing now."
+                                               : "Anyone with the link can see the files. With a password, people must enter that too.");
+    const auto& style = ImGui::GetStyle();
+    ImGui::SetNextItemWidth(-ImGui::CalcTextSize("Set password").x - style.FramePadding.x * 2 - style.ItemSpacing.x);
+    bool set = ImGui::InputTextWithHint("##sharepassword", "New password", typed, sizeof(typed),
+                                        ImGuiInputTextFlags_EnterReturnsTrue | (visible ? 0 : ImGuiInputTextFlags_Password));
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!*typed);
+    set |= ImGui::Button("Set password");
+    ImGui::EndDisabled();
+    ImGui::Checkbox("Show what I type", &visible);
+    if (set && *typed) {
+        Share::setPassword(typed);
+        std::memset(typed, 0, sizeof(typed));
+        visible = false;
+    }
+}
+
 static void drawShareAdvancedTab(Manager::GwPlot* plot, ShareChoices& now, bool& choosingKey) {
+    drawSharePassword(now);
     const auto& c = now.certificate;
     Themes::UI::sectionHeading("Encryption");
     ImGui::BeginDisabled(!Share::canEncrypt());

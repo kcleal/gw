@@ -675,7 +675,7 @@ Anyone with the link can see and copy the data. On a server, share without a win
 - gw hg38 -b your.bam --serve-network | Print a link for other computers on your network, and wait. Over SSH, it also prints what to do if a firewall is in the way
 - gw hg38 -b your.bam --serve-local | Only this computer can connect, or yours through an SSH tunnel
 - --port 8090 | Use this port
-With GW_NO_ENCRYPTION=1 in the environment, network links are plain http.
+With GW_NO_ENCRYPTION=1 in the environment, network links are plain http. With GW_SHARE_PASSWORD set to a password, people must enter it to open the link; in the Share window, set one in the Advanced tab.
 )"},
     {"export-bundle", "", "file? all? pad=N? no-mates?", "Save the view and the data in it as one file, to send to someone", C::Files, BasicMenu, R"(
 On its own it opens the Export bundle window, also in the main menu, where you choose the files. The other person drops the .gw.zip file on GW, or on the web version of GW at kcleal.github.io/gw/app, and sees what you see. In a browser the file stays on their computer.

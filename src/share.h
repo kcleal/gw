@@ -68,6 +68,10 @@ namespace Share {
     int port();
     bool onNetwork();
     bool encrypted();
+    // People must enter this before they can see anything. Empty for none. Kept until GW closes and never saved;
+    // the first is GW_SHARE_PASSWORD in the environment. Changing it while sharing asks everyone again
+    void setPassword(const std::string& password);
+    const std::string& password();
     bool browsersWarn();  // the link is encrypted with a certificate that no authority vouches for
     int viewers();  // browsers with the link open now
 

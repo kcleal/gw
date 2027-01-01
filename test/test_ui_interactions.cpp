@@ -2540,6 +2540,14 @@ static void testShareCertificate(Manager::GwPlot& plot, const std::function<void
     press("Encrypt links for the network");
     assert(Share::onNetwork() && !Share::encrypted() && Share::link().find("http://") == 0);
     press("Encrypt links for the network");
+    // A password, which asks everyone again
+    Share::setPassword("one two");
+    press("Copy password");
+    assert(std::string(ImGui::GetClipboardText()) == "one two");
+    const std::string asks = "curl -s -k -m 5 -o /dev/null -w '%{http_code}' 'https://localhost:" + std::to_string(Share::port()) + link.substr(link.find("/s/")) + "view' | grep -q ";
+    assert(std::system((asks + "401").c_str()) == 0);
+    press("Remove password");
+    assert(Share::password().empty() && std::system((asks + "200").c_str()) == 0);
     press("Share");
     assert(Share::link() == link);
     fs::remove_all(dir);

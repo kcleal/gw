@@ -309,6 +309,43 @@ class StartupValidation(unittest.TestCase):
         piped = subprocess.run([str(GW), str(self.root / '1.fa'), '-r', '1:440-500', '-n'], capture_output=True, timeout=30)
         self.assertEqual(piped.stdout[:4], b'\x89PNG')
 
+    def check_password(self, data):
+        """Nothing is given to someone who has not entered the password"""
+        gw = subprocess.Popen([str(GW), '1.fa', '--serve-local'], cwd=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                              env=dict(os.environ, GW_SHARE_PASSWORD='corr\u00e9ct horse'))
+        try:
+            lines = []
+            link = next(line.strip() for line in gw.stdout if lines.append(line) or line.startswith('http'))
+            self.assertIn('GW_SHARE_PASSWORD', lines[0])
+            self.assertNotIn('horse', ''.join(lines))
+
+            def ask(name, body=None, cookie=''):
+                request = urllib.request.Request(link + name, data=body, headers={'Cookie': cookie, 'Content-Type': 'text/plain'})
+                try:
+                    with urllib.request.urlopen(request, timeout=10) as reply:
+                        return reply.status, reply.read(), reply.headers
+                except urllib.error.HTTPError as error:
+                    return error.code, error.read(), error.headers
+            for name in ('', 'gw.html', 'follow.html', 'gw.js', 'view', 'here?id=a', 'picture?id=a', 'f/0/1.fa', 'f/0/1.fa.fai', 'nothing'):
+                for cookie in ('', 'gw_pass=', 'gw_pass=wrong', 'other=1; gw_pass=' + 'A' * 24):
+                    with self.subTest(name=name, cookie=cookie):
+                        status, body, headers = ask(name, cookie=cookie)
+                        self.assertEqual((status, headers['Cache-Control']), (401, 'no-store'))
+                        self.assertNotIn(b'1.fa', body)
+                        self.assertEqual(b'type="password"' in body, name == '' or name.endswith('.html'))
+            self.assertEqual(ask('password', b'')[0], 403)
+            status, _, headers = ask('password', 'corr\u00e9ct horse'.encode())
+            self.assertEqual(status, 204)
+            self.assertRegex(headers['Set-Cookie'], '^gw_pass=[A-Za-z0-9]{24}; Path=/s/[A-Za-z0-9]{24}; HttpOnly; SameSite=Lax$')
+            cookie = 'first=1; ' + headers['Set-Cookie'].split(';')[0]
+            self.assertEqual((ask('view', cookie=cookie)[0], ask('f/0/1.fa', cookie=cookie)[1]), (200, (data / '1.fa').read_bytes()))
+            self.assertEqual([ask('password', b'correct horse')[0] for _ in range(11)], [403] * 10 + [429])
+            self.assertEqual(ask('password', 'corr\u00e9ct horse'.encode())[0], 429)  # guessing right is no use now
+            self.assertEqual(ask('view', cookie=cookie)[0], 200)  # those who are in stay in
+        finally:
+            gw.send_signal(signal.SIGINT)
+            gw.communicate(timeout=10)
+
     def test_serve(self):
         data = self.root / 'served'
         data.mkdir()
@@ -379,6 +416,7 @@ class StartupValidation(unittest.TestCase):
                     finally:
                         other.send_signal(signal.SIGINT)
                         other.communicate(timeout=10)
+            self.check_password(data)
             get(link + 'here?id=a')
             self.assertEqual(next(line.strip() for line in gw.stdout if 'viewing' in line), '1 person viewing')
         finally:

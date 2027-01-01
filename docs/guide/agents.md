@@ -90,7 +90,8 @@ use `--serve-network`. GW keeps running until it is stopped, so an agent should 
 [Sharing]({{ site.baseurl }}/guide/sharing.html).
 
 If someone lets people follow their view, a Share link opens on pictures of it. Add `gw.html` to the end of the
-link to open GW itself.
+link to open GW itself. If the link asks for a password, enter it in the page yourself, so it stays out of the
+agent's conversation.
 
 **Files on the web.** Put their addresses in a link to the online app. Use your own file addresses here:
 

@@ -358,6 +358,8 @@ namespace Share {
         std::mutex lock;
         std::unordered_map<std::string, std::string> served;       // name in the link -> file on disk
         std::string view;                                          // the commands a new viewer runs, as JSON
+        std::string password, pass;                                // what people type, and what their browser then shows
+        std::unordered_map<std::string, std::pair<int, Clock::time_point>> wrong;  // address -> wrong passwords, and the last
         std::unordered_map<std::string, Clock::time_point> seen;   // viewer -> when it last said it was there
 
         // Only GW's own thread uses these
@@ -575,6 +577,91 @@ namespace Share {
         }
     }
 
+    constexpr int WRONG_PASSWORDS = 10;
+    constexpr std::chrono::minutes WRONG_WAIT{5};
+
+    // Takes as long wherever the first difference is, so that the time says nothing about it
+    static bool same(const std::string& given, const std::string& right) {
+        volatile unsigned char differs = given.size() != right.size();
+        for (size_t i = 0; i < given.size() && !right.empty(); ++i) differs = differs | (unsigned char)(given[i] ^ right[i % right.size()]);
+        return !differs;
+    }
+
+    static bool allowed(Server& s, const httplib::Request& req) {
+        std::lock_guard<std::mutex> guard(s.lock);
+        if (s.password.empty()) return true;
+        std::istringstream cookies(req.get_header_value("Cookie"));
+        for (std::string c; std::getline(cookies >> std::ws, c, ';');) if (Utils::startsWith(c, "gw_pass=") && same(c.substr(8), s.pass)) return true;
+        return false;
+    }
+
+    static void askPassword(Server& s, httplib::Response& res) {
+        std::string page = R"(<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>GW</title>
+<style>
+  :root { --canvas: #15171c; --panel: #20232b; --border: #3a3f4b; --text: #e8eaee; --accent: #2f6fdb; --ink: #fff; }
+  * { box-sizing: border-box; margin: 0; }
+  body { min-height: 100dvh; display: flex; align-items: center; justify-content: center; padding: 16px; background: var(--canvas); color: var(--text); font: 16px system-ui, sans-serif; }
+  form { width: 100%; max-width: 340px; padding: 24px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); }
+  h1 { font-size: 18px; margin-bottom: 14px; }
+  input, button { width: 100%; min-height: 44px; border-radius: 6px; font: inherit; }
+  input { padding: 0 12px; border: 1px solid var(--border); background: var(--canvas); color: var(--text); }
+  button { margin-top: 12px; border: 0; background: var(--accent); color: var(--ink); font-weight: 600; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  p { min-height: 1.4em; margin-top: 12px; line-height: 1.4; }
+</style></head><body>
+<form><h1><label for="password">Enter the password to open GW</label></h1>
+<input id="password" type="password" autocomplete="current-password" autocapitalize="off" autofocus required>
+<button>Open</button><p role="alert"></p></form>
+<script>
+const colours = 'COLOURS'.split(' ');
+['canvas', 'panel', 'border', 'text', 'accent', 'ink'].forEach((name, i) => { if (/^[0-9a-f]{6}$/.test(colours[i])) document.documentElement.style.setProperty('--' + name, '#' + colours[i]); });
+const form = document.querySelector('form'), input = form.querySelector('input'), button = form.querySelector('button'), message = form.querySelector('p');
+form.onsubmit = async event => {
+  event.preventDefault();
+  button.disabled = true;
+  message.textContent = '';
+  try {
+    const reply = await fetch('password', {method: 'POST', headers: {'Content-Type': 'text/plain'}, body: input.value});
+    if (!reply.ok) { message.textContent = reply.status === 404 ? 'Sharing has stopped.' : await reply.text(); input.select(); }
+    else if (!(await fetch('view', {cache: 'no-store'})).ok) message.textContent = 'The password is right, but this browser did not keep it. Allow cookies for this page.';
+    else { location.reload(); return; }
+  } catch (error) { message.textContent = 'GW did not answer. Sharing may have stopped.'; }
+  button.disabled = false;
+};
+</script></body></html>
+)";
+        {
+            std::lock_guard<std::mutex> guard(s.lock);
+            page.replace(page.find("COLOURS"), 7, s.colours);
+        }
+        res.set_content(page, "text/html;charset=utf-8");
+    }
+
+    static void takePassword(Server& s, const httplib::Request& req, httplib::Response& res) {
+        res.set_header("Cache-Control", "no-store");
+        if (req.path != "/s/" + s.token + "/password") { res.status = 404; return; }
+        std::lock_guard<std::mutex> guard(s.lock);
+        const auto now = Clock::now();
+        for (auto it = s.wrong.begin(); it != s.wrong.end();) it = now - it->second.second > WRONG_WAIT ? s.wrong.erase(it) : std::next(it);
+        const auto before = s.wrong.find(req.remote_addr);
+        if ((before != s.wrong.end() && before->second.first >= WRONG_PASSWORDS) || s.wrong.size() > 10000) {
+            res.status = 429;
+            res.set_content("Too many wrong passwords. Try again in 5 minutes.", "text/plain");
+        } else if (!s.password.empty() && !same(req.body, s.password)) {
+            auto& tries = s.wrong[req.remote_addr];
+            ++tries.first;
+            tries.second = now;
+            res.status = 403;
+            res.set_content("That is not the password.", "text/plain");
+        } else {
+            s.wrong.erase(req.remote_addr);
+            // Only for this link, until the browser closes
+            res.set_header("Set-Cookie", "gw_pass=" + s.pass + "; Path=/s/" + s.token + "; HttpOnly; SameSite=Lax" + (s.encrypted ? "; Secure" : ""));
+            res.status = 204;
+        }
+    }
+
     static void handle(Server& s, const httplib::Request& req, httplib::Response& res) {
         res.set_header("Referrer-Policy", "no-referrer");  // the link is the key: other sites must not see it
         res.set_header("X-Content-Type-Options", "nosniff");
@@ -587,6 +674,13 @@ namespace Share {
             return;
         }
         std::string name = req.path.substr(root.size() + 1);
+        if (!allowed(s, req)) {
+            res.status = 401;
+            res.set_header("Cache-Control", "no-store");
+            if (name.empty() || Utils::endsWith(name, ".html")) askPassword(s, res);
+            else res.set_content("This link needs a password. Open it in a browser to enter it\n", "text/plain");
+            return;
+        }
         const bool front = name.empty();  // the page behind it depends on whether there is a view to follow
         if (front) name = s.following && viewerFiles().count("follow.html") ? "follow.html" : "gw.html";
         const auto asset = viewerFiles().find(name);
@@ -696,6 +790,7 @@ namespace Share {
     // Background, panels, lines, text, buttons and their text, for the pages people see
     static std::string themeColours() {
         const auto& p = Themes::UI::palette();
+        if (p.text.x == p.canvas.x && p.text.y == p.canvas.y && p.text.z == p.canvas.z) return "";  // never set, without a window
         auto part = [](float v) { return (int)std::lround(std::min(1.0f, std::max(0.0f, v)) * 255); };
         std::string out;
         for (const auto& c : {p.canvas, p.panel, p.border, p.text, p.accentFill, p.accentFillInk}) {
@@ -962,6 +1057,7 @@ namespace Share {
             ::setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
 #endif
         });
+        http.Post(".*", [&s](const httplib::Request& req, httplib::Response& res) { takePassword(s, req, res); });
         http.Get(".*", [&s](const httplib::Request& req, httplib::Response& res) { handle(s, req, res); });
     }
 
@@ -977,7 +1073,7 @@ namespace Share {
 
     // What stays the same when sharing changes while it is on
     struct Kept {
-        std::string token;
+        std::string token, pass;
         std::set<std::string> shared;
         bool following;
         int port;
@@ -998,6 +1094,8 @@ namespace Share {
         }
         s->network = network;
         s->token = kept ? kept->token : randomToken();
+        s->password = password();
+        s->pass = kept ? kept->pass : randomToken();
         s->address = network ? route().address : "localhost";
         s->encrypted = encrypt && network;  // a link to this computer sends nothing over the network
         if (s->encrypted) {
@@ -1056,7 +1154,7 @@ namespace Share {
 
     bool change(Manager::GwPlot& plot, bool network, bool encrypt, std::string& error) {
         if (!server) return false;
-        Kept kept{server->token, {}, following(), server->port};
+        Kept kept{server->token, server->pass, {}, following(), server->port};
         for (const auto& f : server->files) if (isShared(f.path)) kept.shared.insert(f.path);
         const bool oldNetwork = server->network, oldEncrypted = server->encrypted;
         if (begin(plot, network, encrypt, 0, &kept, error)) return true;
@@ -1092,6 +1190,26 @@ namespace Share {
     int port() { return server ? server->port : 0; }
     bool onNetwork() { return server && server->network; }
     bool encrypted() { return server && server->encrypted; }
+    static std::string& chosenPassword() {
+        static std::string chosen = [] { const char* given = std::getenv("GW_SHARE_PASSWORD"); return std::string(given ? given : ""); }();
+        return chosen;
+    }
+
+    const std::string& password() { return chosenPassword(); }
+
+    void setPassword(const std::string& password) {
+        if (password == chosenPassword()) return;
+        chosenPassword() = password;
+        if (!server) return;
+        std::lock_guard<std::mutex> guard(server->lock);
+        server->password = password;
+        server->pass = randomToken();
+        server->wrong.clear();
+        if (password.empty()) return;
+        server->seen.clear();  // they are counted again once they have entered it
+        server->followers.clear();
+    }
+
     bool browsersWarn() { return server && server->warns; }
 
     std::string link() {
@@ -1195,7 +1313,7 @@ namespace Share {
             std::cerr << "Error: " << error << "\n";
             return EXIT_FAILURE;
         }
-        std::cout << "Sharing, read only. Anyone with this link can see and copy the data:\n";
+        std::cout << "Sharing, read only. Anyone with this link" << (password().empty() ? "" : " and the password in GW_SHARE_PASSWORD") << " can see and copy the data:\n";
         for (const auto& f : server->files) if (isShared(f.path)) std::cout << "  " << f.name << (f.remote ? "  (from the web)" : "") << "\n";
         std::cout << "\n" << link() << "\n\n";
         if (container && network) {
@@ -1207,7 +1325,7 @@ namespace Share {
         else std::cout << "Works on this computer only. For a link that other computers on your network can open, use --serve-network\n\n";
         if (server->warns) std::cout << ENCRYPTED_NOTE << "\n\n";
         else if (server->encrypted) std::cout << "Encrypted with your certificate for " << server->address << "\n\n";
-        else if (network) std::cout << "The link is not encrypted: use it on a network you trust. GW is slow in Safari through it\n\n";
+        else if (network) std::cout << "The link is not encrypted" << (password().empty() ? "" : ", and nor is the password") << ": use it on a network you trust. GW is slow in Safari through it\n\n";
         if (!container && (way.ssh || !way.login.empty())) {
             const char* name = std::getenv("USER");
             const std::string user = name && *name ? std::string(name) + "@" : "", p = std::to_string(server->port);

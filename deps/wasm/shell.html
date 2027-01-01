@@ -604,13 +604,15 @@
       var here = new URL('./', location.href).href, id = gwParams.get('id') || Math.random().toString(36).slice(2), missed = 0;
       var hello = function(gone) { return fetch(here + 'here?id=' + id + (gone ? '&gone=1' : ''), {cache: 'no-store', keepalive: !!gone}); };
       setInterval(function() {
-        hello().then(function(response) { if (!response.ok) throw 0; missed = 0; return response.json(); }).then(offerFollow)
+        hello().then(function(response) { if (response.status === 401) { showToast('A password is needed now. Reload the page to enter it', 15000); missed = 0; return {}; } if (!response.ok) throw 0; missed = 0; return response.json(); }).then(offerFollow)
                .catch(function() { if (++missed === 2) showToast('Sharing has stopped', 15000); });
       }, 8000);
       window.addEventListener('pagehide', function() { hello(true).catch(function() {}); });
-      hello().then(function(response) { return response.json(); }).then(offerFollow).catch(function() {});
+      hello().then(function(response) { return response.ok ? response.json() : {}; }).then(offerFollow).catch(function() {});
       showToast('Opening the shared files…', 8000);
-      var commands = (await (await fetch(here + 'view', {cache: 'no-store'})).json()).commands;
+      var view = await fetch(here + 'view', {cache: 'no-store'});
+      if (view.status === 401) { location.reload(); return; }  // this page came from the browser's cache, and GW asks for a password now
+      var commands = (await view.json()).commands;
       for (var i = 0; i < commands.length; ++i) {
         var command = commands[i].replace(' @/', ' ' + here);
         try { await runLocalCommand(command); }

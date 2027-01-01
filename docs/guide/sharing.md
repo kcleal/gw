@@ -160,6 +160,27 @@ Following takes little from the network, as GW makes each picture once for every
 you open a menu or a window, and nobody downloads the data or GW itself until they choose **Look around**. Your computer still sends the picture to each person. For
 a large audience, sharing your screen in a video call is a better choice.
 
+## Ask for a password
+
+Anyone who gets hold of a link can open it, so for data that matters you can ask for a password as well. Type one in
+**Share → Advanced** and press **Set password**. Send it separately from the link, for example by phone.
+
+- People enter it once in each browser, before they see any of your data, names or pictures. They are asked again after
+  closing the browser.
+- You can set, change or remove it while sharing. The link stays the same. Setting one asks everyone again, also
+  those viewing now.
+- After 10 wrong passwords, GW refuses more from that computer for 5 minutes.
+- GW keeps the password only until it closes, and never saves it. **Copy password** gives it to you again.
+
+Without a window, put it in the environment:
+
+```shell
+read -rs GW_SHARE_PASSWORD && export GW_SHARE_PASSWORD    # type it, then press Enter
+gw hg38 -b your.bam --serve-network
+```
+
+Keep encryption on with a password. Without it, others on the network could read the password too.
+
 ## Who can reach the link
 
 A link for your network leads straight to the computer running GW, and nothing is uploaded to a website. The other
@@ -371,7 +392,8 @@ computer does the drawing.
 ## Privacy
 
 {: .warning }
-**Anyone with the link can see and copy the shared files.** Send it only to people who may have the data.
+**Anyone with the link can see and copy the shared files.** Send it only to people who may have the data, and
+[ask for a password](#ask-for-a-password) if it could reach others.
 
 - Viewers can read only the ticked files and their indexes. They cannot change them, or see your other files.
 - Each link has a long random part that cannot be guessed. It stops working when you stop sharing, and the
@@ -393,6 +415,7 @@ computer does the drawing.
 | GW is slow in Safari | The link starts with `http://` and an address. Tick **Encrypt links for the network** in the **Advanced** tab |
 | "The certificate does not have a name or address of this computer" | The certificate must list this computer's name as a DNS name. See [use your own certificate](#use-your-own-certificate) |
 | "port 8080 is in use or not allowed" | Leave out `--port`, or choose another number above 1024 |
+| "Too many wrong passwords" | Wait 5 minutes, or ask the person sharing to set the password again |
 | "The presenter has paused" | The person sharing turned following off. It carries on by itself if they turn it on again |
 | "Sharing has stopped" | GW was closed or stopped sharing. Ask for a new link |
 | "built without the web version" | When building GW yourself, run `make prep` (or `make viewer`) and then `make` |

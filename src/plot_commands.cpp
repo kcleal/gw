@@ -722,6 +722,7 @@ namespace Commands {
             if (!Share::start(*p, what == "network", !plain && Share::encryptByDefault(), 0, error)) return problem(out, error);
             glfwSetClipboardString(p->window, Share::link().c_str());
             out << "Sharing. The link was copied to the clipboard\n" << Share::link() << "\n";
+            if (!Share::password().empty()) out << "People also need the password, which is in Share > Advanced\n";
             if (Share::browsersWarn()) out << Share::ENCRYPTED_NOTE << "\n";
         }
         p->redraw = true;
