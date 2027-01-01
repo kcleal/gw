@@ -856,7 +856,7 @@ form.onsubmit = async event => {
         std::unique_ptr<X509, void (*)(X509*)> cert(in ? PEM_read_bio_X509(in.get(), nullptr, nullptr, nullptr) : nullptr, X509_free);
         std::unique_ptr<EVP_PKEY, void (*)(EVP_PKEY*)> key(cert ? PEM_read_bio_PrivateKey(in.get(), nullptr, nullptr, nullptr) : nullptr, EVP_PKEY_free);
         time_t soon = time(nullptr) + 7 * 24 * 3600;
-        const bool good = key && X509_check_private_key(cert.get(), key.get()) == 1 && X509_cmp_time(X509_get0_notAfter(cert.get()), &soon) > 0
+        const bool good = key && X509_check_private_key(cert.get(), key.get()) == 1 && ASN1_TIME_cmp_time_t(X509_get0_notAfter(cert.get()), soon) > 0
                           && X509_check_ip_asc(cert.get(), address.c_str(), 0) == 1;
         ERR_clear_error();
         return good;
@@ -877,9 +877,9 @@ form.onsubmit = async event => {
         X509_gmtime_adj(X509_getm_notBefore(cert.get()), -24L * 3600);  // other computers' clocks may be behind
         X509_gmtime_adj(X509_getm_notAfter(cert.get()), 397L * 24 * 3600);  // browsers refuse much longer ones
         X509_set_pubkey(cert.get(), key.get());
-        X509_NAME* name = X509_get_subject_name(cert.get());
-        X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, (const unsigned char*)"GW sharing", -1, -1, 0);
-        X509_set_issuer_name(cert.get(), name);
+        std::unique_ptr<X509_NAME, void (*)(X509_NAME*)> name(X509_NAME_new(), X509_NAME_free);  // OpenSSL 4 does not let the one in it be changed
+        if (!name || X509_NAME_add_entry_by_txt(name.get(), "CN", MBSTRING_ASC, (const unsigned char*)"GW sharing", -1, -1, 0) != 1
+            || X509_set_subject_name(cert.get(), name.get()) != 1 || X509_set_issuer_name(cert.get(), name.get()) != 1) return "";
         const std::string names = "DNS:localhost,IP:127.0.0.1" + (address == "127.0.0.1" ? std::string() : ",IP:" + address);
         for (const auto& e : {std::make_pair(NID_subject_alt_name, names.c_str()), std::make_pair(NID_basic_constraints, "critical,CA:FALSE"),
                               std::make_pair(NID_key_usage, "critical,digitalSignature"), std::make_pair(NID_ext_key_usage, "serverAuth")}) {
@@ -999,8 +999,8 @@ form.onsubmit = async event => {
             c.problem = key.find("ENCRYPTED") != std::string::npos ? "the private key has a password, which GW can not use. Save a copy without one"
                         : c.key.empty() ? "the certificate's private key is not in the same file, so choose that too" : "there is no private key in " + c.key;
         } else if (X509_check_private_key(cert, pem.key.get()) != 1) c.problem = "the private key is not the one for this certificate";
-        else if (X509_cmp_time(X509_get0_notAfter(cert), &now) < 0) c.problem = "the certificate ended on " + c.until;
-        else if (X509_cmp_time(X509_get0_notBefore(cert), &now) > 0) c.problem = "the certificate can not be used yet";
+        else if (ASN1_TIME_cmp_time_t(X509_get0_notAfter(cert), now) < 0) c.problem = "the certificate ended on " + c.until;
+        else if (ASN1_TIME_cmp_time_t(X509_get0_notBefore(cert), now) > 0) c.problem = "the certificate can not be used yet";
         else if (c.name.empty()) c.problem = "the certificate does not have a name or address of this computer";
         ERR_clear_error();
 #else
