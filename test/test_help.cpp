@@ -1,6 +1,8 @@
 // Checks that the help in src/help.cpp keeps up with what GW can do. Run with 'make test-help'
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <set>
 #include <sstream>
 #include <string>
@@ -9,6 +11,8 @@
 #include "plot_commands.h"
 #include "menu.h"
 #include "parser.h"
+
+namespace DefaultIni { std::string defaultIniString(); }  // in themes.cpp
 
 static int failures = 0;
 #define CHECK(ok, ...) do { if (!(ok)) { ++failures; std::printf("FAILED: " __VA_ARGS__); std::printf("\n"); } } while (0)
@@ -75,6 +79,23 @@ int main() {
             CHECK(Help::settingSummary(entry.first), "no help for the setting '%s' in %s", entry.first.c_str(), section);
         }
     }
+
+    // A new user's settings file leaves some settings out. The first start adds them, and the second must come out the same
+    Themes::IniOptions first, second;
+    const std::string newIni = (std::filesystem::temp_directory_path() / "gw-help-test.ini").string();
+    std::ofstream(newIni) << DefaultIni::defaultIniString();
+    CHECK(mINI::INIFile(newIni).read(first.myIni), "could not read the default settings");
+    std::filesystem::remove(newIni);
+    first.getOptionsFromIni();
+    second.myIni = first.myIni;
+    second.getOptionsFromIni();
+#define SAME(option) CHECK(first.option == second.option, "the option " #option " changes after the first start")
+    SAME(data_labels); SAME(dock_windows); SAME(hide_icons); SAME(centre_line); SAME(scale_bar); SAME(expand_tracks); SAME(sv_arcs);
+    SAME(vcf_as_tracks); SAME(bed_as_tracks); SAME(log2_cov); SAME(tlen_yscale); SAME(parse_mods); SAME(mods_qual_threshold);
+    SAME(mods_unmodified); SAME(read_y_gap); SAME(max_coverage); SAME(ylim); SAME(link); SAME(pad); SAME(split_view_size);
+    SAME(font_size); SAME(ui_scale); SAME(theme_str); SAME(translation_code); SAME(indel_length); SAME(tab_track_height);
+#undef SAME
+    CHECK(first.data_labels, "file and track names are shown to start with");
 
     // Every setting in the help can be changed with 'set', and takes the value it has now
     std::vector<std::string> bams, tracks;

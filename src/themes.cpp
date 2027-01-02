@@ -1031,7 +1031,7 @@ namespace Themes {
         if (sub.has("data_labels")) {
             data_labels = sub["data_labels"] == "true";
         } else {
-            sub["data_labels"] = "false";
+            sub["data_labels"] = data_labels ? "true" : "false";
             update_ini = true;
         }
         if (sub.has("dock_windows")) {
