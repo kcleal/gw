@@ -18,57 +18,50 @@ The command bar and the command line are optional shortcuts to the same actions.
 |---|------|--------------|
 | **1** | [Main menu](#main-menu) | Open and close files, the Tracks and Tools panels, Settings and Help |
 | **2** | [Quick display options](#quick-display-options) | Switch plot elements on or off; sort, hide and link reads |
-| **3** | Region box | Shows the locus in view. Click it, type a locus or feature name and press `Enter` to go there. The magnifiers to its right zoom that region out (−) and in (+), and work with a tap on touch screens |
+| **3** | Region box | The place in view. Click it and type another to go there. The magnifiers beside it zoom out and in |
 | **4** | Region buttons | `+` adds a copy of the region as a new column; `x` closes the region |
 | **5** | Scale bar and reference | Drag along the scale bar to zoom to a selection. Bases are drawn when zoomed in |
-| **6** | Coverage | Read depth; the number on the left is the top of the scale. Click it to set the scale for that file, or click the coverage for per-base counts |
+| **6** | Coverage | Read depth. Click it for the count of each base. The number on the left is the top of the scale |
 | **7** | Alignments | One row of reads per level. Click a read for its details |
 | **8** | Scrollbar | Scroll through the read rows when they do not all fit |
 | **9** | Tracks | Annotation tracks. Click a feature for its details; drag the line above to resize |
 | **10** | Ideogram | Position on the chromosome. Click the chromosome name to pick another |
 | **11** | [Command bar](#command-bar) | Shows the position under the pointer; press `/` to type a command |
 
-File-name labels (for example `demo1.bam`) can be clicked to rename them. In the same way, click the number at
-the top of a file's coverage to type the top of its scale (for example `200`) and press `Enter`: deeper coverage
-is drawn at the top, and the scale stays put as you move. It applies to that file in every region. Clear the box
-and press `Enter` to follow the data again.
+Click a file's name to rename it. Click the number on its coverage to fix the top of the scale, and clear the box to
+follow the data again.
+
+Faint arrows, such as the `›` beside a name, mark places where buttons open when you point at them.
 
 ## Moving around
 
-- **Drag** left or right to pan; **scroll** to zoom at the pointer
-- **Drag on the scale bar** (5) to zoom to the selected interval
-- Type a locus (`chr1:1-20000`) or a feature name in the region box (3)
-- **Main menu → Go** goes back and forward through the places visited, steps between the features of
-  a track, and finds a sequence in the reference
-- Arrow keys pan and zoom — see [Hotkeys]({{ site.baseurl }}/guide/hotkeys.html)
+| To | Do this |
+|----|---------|
+| Move | Drag the plot, or use `LEFT` / `RIGHT` |
+| Zoom | Scroll, use `UP` / `DOWN`, or click the magnifiers (3) |
+| Zoom to an interval | Drag along the scale bar (5) |
+| Go to a place or gene | Type it in the region box (3), e.g. `chr1:1-20000` or `TP53` |
+| Go back, or to the next feature | **Main menu → Go** |
+| Find a sequence | **Main menu → Go**, or `motif GAATTC` |
+| See several places at once | `+` (4) adds a region beside this one |
 
-Add regions with the `+` button (4) to view several loci side-by-side. Several alignment files
-stack vertically.
-
-Each alignment file keeps a pane at least 160 pixels tall (scaled with the display). When the
-files need more height than the window has, the part of the view between the reference and the
-ideogram scrolls; the menu, scale bar, reference and ideogram stay in place, and a scrollbar
-appears at the right edge of the plot. Drag it or click above or below its thumb, use the mouse
-wheel over it, or hold `SHIFT` and use the wheel or `PAGE_DOWN` / `PAGE_UP` anywhere. An image
-saved from the window shows the page as it is scrolled; headless output never scrolls. A small
-downward arrow sits in the middle of the foot of the lowest track (or alignment pane, with no tracks)
-when that is in view. It becomes a tab when the pointer is near the foot: drag it down to make that track taller and run the page on below
-the window, or up to make it shorter again.
-
-Drag the line between two regions to make one column wider. Drag the line between two alignment
-files, or between the lowest alignment file and the first track, to make one taller and the other
-shorter. The data keeps its scale: a wider column shows more bases around the
-same centre, and a taller pane shows more rows of reads at the same height. Double-click a line
-to make the sizes equal again. The [`region-width`]({{ site.baseurl }}/guide/commands.html#region-width)
-and [`bam-height`]({{ site.baseurl }}/guide/commands.html#bam-height) commands set them exactly.
+Gene names work for hg38, hg19 and T2T-CHM13 without opening a track. All the keys are in
+[Hotkeys]({{ site.baseurl }}/guide/hotkeys.html).
 
 ![Two regions side by side]({{ site.baseurl }}/assets/images/v2/regions.png)
+
+### Resizing regions and files
+
+- **Drag the line between two regions, or between two files,** to make one larger and the other smaller. Double-click it to
+  make them equal. The data keeps its scale: a wider region shows more bases, and a taller file shows more reads.
+- **With many files open,** the page scrolls. Use the scroll bar at the right, or hold `SHIFT` and scroll.
+- **To make the lowest track taller,** point at the foot of it and drag the tab that appears.
 
 ## Main menu
 
 The button at the top-left (1).
 
-![The main menu]({{ site.baseurl }}/assets/images/v2/top_menu.png){: width="288" }
+![The main menu]({{ site.baseurl }}/assets/images/v2/top_menu.png){: width="380" }
 
 | Item | Purpose |
 |------|---------|
@@ -82,9 +75,10 @@ The button at the top-left (1).
 | **Tools** | The [Tools panel](#tools-panel): count, filter, find, markers, save and sort |
 | **Command bar** | Show or hide the command bar |
 | **Output** | Text output from tools and commands |
-| **Share** | Let people open your files in their web browser, [through a link]({{ site.baseurl }}/guide/sharing.html) |
+| **Share** | Show your data to other people in their web browser, [with a link]({{ site.baseurl }}/guide/sharing.html) |
+| **Export bundle** | Save the view and its data [as one file]({{ site.baseurl }}/guide/sharing.html#export-a-bundle) to send to someone |
 | **Settings** | The [settings dialog]({{ site.baseurl }}/guide/settings.html) |
-| **Help** | What every colour and symbol means, all the commands with examples, hot keys, settings, and a search over them all |
+| **Help** | The [Help window](#help): every colour and symbol, command, hot key and setting, with a search |
 
 Files can also be dropped onto the window.
 
@@ -110,16 +104,17 @@ that type for the rest of the session.
 
 The second button (2) holds switches for what is drawn.
 
-![The display options menu]({{ site.baseurl }}/assets/images/v2/view_menu.png){: width="289" }
+![The display options menu]({{ site.baseurl }}/assets/images/v2/view_menu.png){: width="320" }
 
 - **Tick boxes** — alignments, coverage, indels, mismatches, edges, soft-clips, base
-  modifications, the cursor line, template-length y-axis, expanded tracks, log2 coverage and
-  amino-acid translation
+  modifications, a line at the cursor or the centre, template-length y-axis, expanded tracks, log2 coverage,
+  amino-acid translation, and the [Pangenome window]({{ site.baseurl }}/guide/pangenome.html)
 - **Sort** — group reads by strand, haplotype, pair orientation, first-in-pair strand, read order,
   the supplementary, duplicate or split-read status, or the read group (`RG`) and other tags of the reads
 - **Hide** — duplicates, secondary or supplementary reads, MAPQ 0 reads; **Clear filters** removes
   them. Alignment files and tracks are listed below: ticked ones are hidden
 - **Link** — draw lines between reads of a structural variant, or all read pairs
+- **Introns** — draw splice junctions
 - **Refresh** — reset the view, including filters
 
 ## Tools panel
@@ -127,7 +122,7 @@ The second button (2) holds switches for what is drawn.
 **Main menu → Tools**. Each section opens to a small form. The `D` button docks the panel to the
 right of the window, where it shares the dock with the popups and the Variants table.
 
-![The Tools panel]({{ site.baseurl }}/assets/images/v2/tools.png){: width="272" }
+![The Tools panel]({{ site.baseurl }}/assets/images/v2/tools.png){: width="265" }
 
 | Section | Purpose |
 |---------|---------|
@@ -161,29 +156,18 @@ alignments, or copy the record as SAM. Popups stay open while you browse.
 
 Click the coverage for per-base counts, or a track feature for its fields.
 
-The coverage popup counts the reads in the coverage plot, so those hidden by a filter are left out. The depth is the
-reads with a base there, and each base is a percentage of it. Reads with a deletion there are not part of the
-depth: deletions, and insertions just before the base, are percentages of the depth and deletions together. In a
-view too large to load reads only the depth is shown, estimated from the index beyond `max-view`.
+It counts reads by base, strand and haplotype (`HP` tag). Click a row to sort the reads by that base. Reads hidden by a filter
+are not counted, and deletions are not part of the depth.
 
-![Coverage popup]({{ site.baseurl }}/assets/images/v2/coverage_popup.png){: width="489" }
+![Coverage popup]({{ site.baseurl }}/assets/images/v2/coverage_popup.png){: width="550" }
 
 ### Docked popups
 
-Popups open as floating windows by default. Docked, they sit on the right, one window for each
-kind: **Read info**, **Coverage**,
-**Track info**, **Sequence** and **Amino acids**. The windows stack under the Tools panel, and
-the plot narrows to make room. Each window shows one popup at a time. A new popup is shown as it
-opens, and the drop-down at the top switches back to earlier ones (`2/3` is the second of three
-opened). **Close all** closes every popup of that kind, and the close button closes the one
-shown. Drag the dock's left edge to make it wider, and click the arrow in a title to collapse its window.
+Popups float over the plot. Press `D` in the title bar to dock that kind on the right instead, and `D` again to float it. Docked,
+each kind has one window: the list at the top goes back to earlier popups, and **Close all** closes them.
 
-Press `D` in a floating popup's title bar to dock that kind, and `D` in a docked window's title
-bar to undock it again: each popup becomes a window of its own that you can move. Set
-`dock_windows` in **Settings → General** (or the `[general]` section of `.gw.ini`) to `true` to
-start with Tools, the Variants table, the Circos plot and every popup docked, or `false` (the
-default) to start with them all floating. When GW starts with a variant file (`-v`), the Variants
-table and Circos plot are docked either way: press `D` in the title bar, or use `dock off`, to float them.
+To dock everything from the start, tick **Dock side panels** in **Settings → General**. With a variant file (`-v`), the Variants
+table and Circos plot start docked either way.
 
 ## Command bar
 
@@ -193,10 +177,17 @@ For a command that sets something, the bar also says what it is now, e.g. `mods`
 `set ylim` *saved as 50*. Hide the bar from
 **Main menu → Command bar**; output appears in **Main menu → Output**.
 
-![The command bar with its command list]({{ site.baseurl }}/assets/images/v2/command_bar.png){: width="560" }
+![The command bar with its command list]({{ site.baseurl }}/assets/images/v2/command_bar.png){: width="600" }
 
 `↑` / `↓` step through command history. See
 [Commands]({{ site.baseurl }}/guide/commands.html) for the full list.
+
+## Help
+
+**Main menu → Help** explains every colour and symbol, in the theme you are using, and lists all the commands, hot keys and
+settings. Type in the box at the top to search them. Click a command or setting to put it in the command bar.
+
+![The Help window]({{ site.baseurl }}/assets/images/v2/help.png){: width="520" }
 
 ## Messages
 
@@ -216,7 +207,7 @@ previous session for next time. A session restores the view you left: the tiled 
 variant open in the alignment view, the selected variant file, hidden files and tracks, and track
 heights you set by dragging or with `track-height`.
 
-![The reference genome chooser]({{ site.baseurl }}/assets/images/v2/genome_chooser.png){: width="540" }
+![The reference genome chooser]({{ site.baseurl }}/assets/images/v2/genome_chooser.png){: width="445" }
 
 Starting with `gw --wait` opens an empty window with no chooser, for when GW is driven by another
 program.

@@ -26,10 +26,28 @@ brew install kcleal/homebrew-gw/gw
 ```
 
 Other platforms can [build from source](#build), or run GW in a
-[Docker container]({{ site.baseurl }}/guide/sharing.html#from-a-docker-container) and view it in a web browser.
+[Docker container]({{ site.baseurl }}/guide/sharing-servers.html#docker) and view it in a web browser.
 
 To try GW without installing anything, use the [web version](https://kcleal.github.io/gw/app/), or
 the same [with a demo BAM file loaded](https://kcleal.github.io/gw/app/demo.html).
+
+## Opening the macOS app
+
+If you have the `gw.app` desktop app (from a `.dmg`), drag it into Applications. GW is not notarized by Apple, so the
+first time you open it macOS says *"Apple could not verify “gw.app” is free of malware"* and refuses to open it.
+Allow it once, in either of these ways:
+
+- **System Settings:** double-click GW and dismiss the warning (click Done, not Move to Bin). Open
+  **System Settings → Privacy & Security**, scroll down to **Security**, and click **Open Anyway** next to the message
+  about gw.app. Confirm with **Open Anyway** again (and your password or Touch ID). On macOS 15 (Sequoia) and later,
+  Control-click → Open no longer skips this step.
+- **Terminal:** remove the quarantine flag that macOS adds to downloads, then open GW normally:
+
+```shell
+xattr -dr com.apple.quarantine /Applications/gw.app
+```
+
+A `gw` binary you build yourself is not quarantined, so this only applies to the downloaded app.
 
 ## Installing on Windows
 
@@ -97,9 +115,8 @@ In the MSYS2 UCRT64 window, type
 gw
 ```
 
-GW asks which genome to open: pick one with the arrow keys and Enter, or type `gw hg38` to go
-straight to the hg38 human genome (it is read over the internet, so nothing large is downloaded).
-GW's window then opens. To look at your own data, use **Open** in the menu at the top left, or drag
+GW's window opens and asks which genome to use. Pick one from the list, or type `gw hg38` instead to go
+straight to the hg38 human genome (it is read over the internet, so nothing large is downloaded). To look at your own data, use **Open** in the menu at the top left, or drag
 BAM, CRAM, VCF or BED files from File Explorer onto GW's window.
 
 You can also name files when starting GW. In the MSYS2 window, a Windows path such as
@@ -135,22 +152,26 @@ If you already use the Windows Subsystem for Linux (WSL) with Ubuntu, you can in
 Linux `.deb` package inside it (`sudo apt install ./gw_amd64.deb`). Windows 11 shows GW's window
 directly; Windows 10 needs an X server.
 
-## Requirements
+## Building from source
+
+You need:
 
 - C++17 compiler (clang or gcc)
 - [htslib](https://github.com/samtools/htslib) and [GLFW3](http://www.glfw.org)
-- `ncurses` (`ncursesw` on Windows/MSYS2), for the startup genome picker
+- `ncurses` (`ncursesw` on Windows/MSYS2)
+- OpenSSL 3 or later, to encrypt [shared links]({{ site.baseurl }}/guide/sharing.html). GW builds without it, and then shares without encryption
 - `pkg-config`
 - ~4 GB disk for the Skia dependency (downloaded by `make prep`)
 
 Easiest route — conda:
 
 ```shell
-conda create -y -n gw_env -c conda-forge glfw htslib ncurses
+conda create -y -n gw_env -c conda-forge glfw htslib ncurses openssl
 conda activate gw_env
 ```
 
-## Build
+### Get the code and build
+{: #build }
 
 ```shell
 git clone https://github.com/kcleal/gw.git
@@ -161,12 +182,12 @@ CONDA_PREFIX=$(conda info --base) LDLIBS+="-lcrypto -lssl" make -j4
 
 Produces a single `gw` binary.
 
-### macOS
+### On macOS
 
-Or with Homebrew:
+With Homebrew:
 
 ```shell
-brew install glfw htslib ncurses pkg-config
+brew install glfw htslib ncurses openssl@3 pkg-config
 make prep && make -j4
 ```
 
@@ -176,32 +197,14 @@ On Apple Silicon you may need:
 make -j4 LDFLAGS="-L/opt/homebrew/lib" CPPFLAGS="-I/opt/homebrew/include"
 ```
 
-#### Opening the macOS app
-
-If you have the `gw.app` desktop app (from a `.dmg`), drag it into Applications. GW is not notarized by Apple, so the
-first time you open it macOS says *"Apple could not verify “gw.app” is free of malware"* and refuses to open it.
-Allow it once, in either of these ways:
-
-- **System Settings:** double-click GW and dismiss the warning (click Done, not Move to Bin). Open
-  **System Settings → Privacy & Security**, scroll down to **Security**, and click **Open Anyway** next to the message
-  about gw.app. Confirm with **Open Anyway** again (and your password or Touch ID). On macOS 15 (Sequoia) and later,
-  Control-click → Open no longer skips this step.
-- **Terminal:** remove the quarantine flag that macOS adds to downloads, then open GW normally:
+### On Linux
 
 ```shell
-xattr -dr com.apple.quarantine /Applications/gw.app
-```
-
-A `gw` binary you build yourself is not quarantined, so this only applies to the downloaded app.
-
-### Linux
-
-```shell
-sudo apt-get install libglfw3-dev libhts-dev libncurses-dev pkg-config
+sudo apt-get install libglfw3-dev libhts-dev libncurses-dev libssl-dev pkg-config
 make prep && make -j4
 ```
 
-### Windows
+### On Windows
 
 Build in the **MSYS2 UCRT64** window (see [Installing on Windows](#installing-on-windows) for setting
 up MSYS2). On Windows, GW uses MSYS2's own Skia, so `make prep` is not needed. `make viewer-prep` downloads
@@ -217,7 +220,7 @@ make -j4
 
 This makes `gw.exe` in the `gw` folder; run it from the same window with `./gw.exe`.
 
-## Make targets
+### Make targets
 
 | Target | Purpose |
 | ------ | ------- |
@@ -238,6 +241,6 @@ gw hg38         # launch with the hg38 online genome
 
 GW v2 reads the same `.gw.ini` config, sessions and file formats as v1. Note:
 
-- The overlay UI has moved to ImGui — see [The interface]({{ site.baseurl }}/guide/interface.html)
+- GW now has menus and panels for everything — see [The interface]({{ site.baseurl }}/guide/interface.html)
 - New commands are available — see [Commands]({{ site.baseurl }}/guide/commands.html)
 - The v1 command-line options remain supported

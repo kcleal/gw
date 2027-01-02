@@ -2,16 +2,21 @@
 title: Remote access
 layout: default
 parent: User guide
-nav_order: 8
-description: Remote data access, online genomes and embedding GW
+nav_order: 9
+description: Online genomes, tracks and files, and data on a server
 ---
 
 # Remote access and online data
 {: .no_toc }
 
-To let other people view your data, see [Sharing]({{ site.baseurl }}/guide/sharing.html). To see data on a server
-in the browser on your own computer, without X11, see
-[Data on a server or cluster]({{ site.baseurl }}/guide/sharing.html#data-on-a-server-or-cluster).
+This page is about opening data that is somewhere else. To show your data to other people, see
+[Sharing]({{ site.baseurl }}/guide/sharing.html).
+
+| Your data is | Go to |
+| --- | --- |
+| A public genome, or tracks such as genes and ClinVar | [Online genomes](#online-genomes-and-files), [Browsing tracks](#browsing-tracks) |
+| At a web address, or in S3 or Google Cloud | [Direct remote data access](#direct-remote-data-access) |
+| On a server you reach by SSH | [Data on a server](#data-on-a-server) |
 
 ## Online genomes and files
 
@@ -51,9 +56,6 @@ tracks** at the top narrows every group at once.
 *methylation*); results are ticked the same way. Container tracks and table schemas that cannot be
 drawn report why when ticked.
 
-The track lists are built by `include/resources/online/ucsc_tracks.py`, which checks every file
-with UCSC before it is listed.
-
 ## UCSC tables
 
 UCSC database tables, ticked in the Tracks window or opened from a search, are fetched from UCSC's
@@ -85,22 +87,26 @@ Nothing secret is stored there:
 Environment variables already set in your shell (`GW_SSH_KEY`, `AWS_PROFILE`, `GCS_OAUTH_TOKEN`
 ...) take precedence when GW starts. Public buckets need no settings.
 
-## Secure access
+## Data on a server
 
-For data behind SSH authentication:
+| Way | Speed | Setup | Best for |
+|--------|-------------|-------|----------|
+| [In your browser](#in-your-browser) | Good | Low | Most people |
+| [SSHFS](#sshfs-mount) | Good | Low | Using GW on your own computer |
+| [X11](#x11-forwarding) | Fair | Low | Linux to Linux, on a fast network |
+| [Xpra](#xpra) | Excellent | Medium | Regular use |
+| [VNC](#vnc) | Good | High | A full remote desktop |
 
-### In your own browser
+### In your browser
 
-Usually the simplest: GW runs on the server without a window, and your own computer does the drawing in its
-browser. There is nothing to install on your computer, and no X11. Run this there, and open the link it prints:
+GW runs on the server without a window, and the browser on your own computer does the drawing. Run this on your computer, and
+open the link it prints:
 
 ```shell
 ssh -t -L 8090:localhost:8090 username@server 'gw /path/to/ref.fa -b /path/to/your.bam --serve-local --port 8090'
 ```
 
-To show other people too, start GW on the server with `--serve-network` instead. See
-[Data on a server or cluster]({{ site.baseurl }}/guide/sharing.html#data-on-a-server-or-cluster) for how it works
-and what to watch out for.
+See [Sharing from a server]({{ site.baseurl }}/guide/sharing-servers.html) for clusters, and for showing the data to other people.
 
 ### SSHFS mount
 
@@ -147,16 +153,6 @@ Custom SSH: `xpra attach ssh:username@remote-server:100 --ssh "ssh -o Identities
 ### VNC
 
 Full remote desktop (e.g. TigerVNC). Requires administrator setup on the server.
-
-## Comparison
-
-| Method | Performance | Setup | Best for |
-|--------|-------------|-------|----------|
-| Browser link | Good | Low | Looking at data on a server or cluster, and showing it to others |
-| SSHFS | Good | Low | Direct file access |
-| X11 | Fair | Low | Quick access, Linux-to-Linux |
-| Xpra | Excellent | Medium | Regular remote usage |
-| VNC | Good | High | Full desktop |
 
 ## Embedding GW in web apps (v2)
 

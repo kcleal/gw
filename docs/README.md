@@ -15,7 +15,8 @@ published to GitHub Pages.
 The `app/` directory (in-browser WASM demo) is not committed — the pages
 workflow builds it and adds it to the site on each deploy.
 
-Screenshots live under `assets/images/v2/`.
+Screenshots live under `assets/images/v2/`. They show the demo data in `test/` at 1280x760 on a 2x display, in the `dark` theme,
+so they can be taken again when the interface changes. `pangenome.png` is HG002 from Genome in a Bottle.
 
 ## Building locally
 
@@ -29,4 +30,4 @@ The built site goes to `_site/`.
 
 ## Publishing
 
-Built and deployed by `.github/workflows/pages.yml` on pushes to `main`.
+Built and deployed by `.github/workflows/pages.yml` on pushes to `master`.

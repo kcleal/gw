@@ -2,7 +2,7 @@
 title: AI agents
 layout: default
 parent: User guide
-nav_order: 11
+nav_order: 13
 description: Let an AI agent look at sequencing data with GW, as images or in its web browser
 ---
 

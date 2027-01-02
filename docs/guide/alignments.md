@@ -2,7 +2,7 @@
 title: Alignments
 layout: default
 parent: User guide
-nav_order: 3
+nav_order: 2
 description: Viewing alignment and variant data in GW
 ---
 
@@ -21,10 +21,8 @@ GW needs a reference genome first — choose one at startup or under **Settings 
 FASTA is much faster than an online genome. If a configured genome matches the BAM header, a BAM
 can be opened on its own and GW picks the reference.
 
-A BAM or CRAM needs an index beside it. If there is none, GW offers to build one, and opens the file
-when it is ready; you can carry on, or cancel, meanwhile. The file must be sorted by position, and in
-a folder you can write to. GW never replaces an index, but says if one is older than its file. This also
-works for BCF, and VCF, GFF and GTF files compressed with bgzip.
+A BAM or CRAM needs an index beside it. If there is none, GW offers to build one. The file must be sorted by position, in
+a folder you can write to. GW can also index BCF files, and VCF, GFF and GTF files compressed with bgzip.
 
 ## Working with reads
 
@@ -35,14 +33,21 @@ works for BCF, and VCF, GFF and GTF files compressed with bgzip.
 - **Scroll** through deep pileups with the scrollbar at the right of the panel. It opens from the
   small `‹` at the top right of the reads, with a box to set the most rows drawn
 
+## Insertions
+
+Click an insertion in the CIGAR or sequence of a read's popup to open it in the view: the reads part, and every inserted base is
+drawn in place. Click the marker above the gap to close it. The command is `expand-ins`.
+
+![An 8-base insertion opened in the view, carried by about half the reads]({{ site.baseurl }}/assets/images/v2/insertion.png)
+
 ## Changing what is drawn
 
 The display options button (second from the top-left) switches plot elements on and off:
 indels, mismatches, edges, soft-clips, coverage, log2 coverage and more. From the same menu:
 
 - **Sort** — group reads by strand, haplotype, pair orientation, first-in-pair strand, read
-  order, the supplementary, duplicate or split-read status, or a tag such as the read group. To sort by the base at a position, use **Tools → Sort**, or
-  press `S` with the pointer over the position
+  order, supplementary, duplicate or split-read status, or any tag, such as the read group. To sort by the base at a
+  position, point at it and press `S`, or use **Tools → Sort**
 - **Hide** — duplicates, secondary, supplementary or MAPQ 0 reads, or whole files and tracks
 - **Link** — join the reads of a structural variant, or all pairs
 

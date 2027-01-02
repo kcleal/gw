@@ -2,7 +2,7 @@
 title: Commands
 layout: default
 parent: User guide
-nav_order: 2
+nav_order: 11
 description: GW version 2 command reference
 ---
 
@@ -150,7 +150,7 @@ centre-line off
 
 - ## circos
 
-Open or close the [Circos plot]({{ site.baseurl }}/guide/labelling.html#the-whole-file-at-once-the-circos-plot)
+Open or close the [Circos plot]({{ site.baseurl }}/guide/circos.html)
 of the current variant file, and set its options. Opening it also opens the Variants panel,
 which it docks below. Each option opens the plot too.
 
@@ -474,7 +474,7 @@ Here are some example filtering commands:
 
 Save the view and the data in it as one `.gw.zip` file, for someone to open in GW or in a web browser. On its
 own it opens the Export bundle window. See
-[Send a view as a file]({{ site.baseurl }}/guide/sharing.html#send-a-view-as-a-file).
+[Export a bundle]({{ site.baseurl }}/guide/sharing.html#export-a-bundle).
 
 - all: the places of every variant in the open variant files, rather than the view
 - pad=N: also this many bases on each side (1000 unless given)
@@ -804,6 +804,24 @@ databases include:
 If you would like to see more databases added, please get in touch.
 <br>
 
+- ## pangenome
+
+Open the [Pangenome window]({{ site.baseurl }}/guide/pangenome.html), which compares your haplotypes with the human
+pangenome, and set its options.
+
+```shell
+pangenome                    # open or close
+pangenome graph.vcf.gz       # use this file or web address
+pangenome default            # back to the HPRC pangenome
+pangenome hap HG00438#1      # compare with this assembly; 'none' stops
+pangenome next               # the next variant; or 'prev'
+pangenome graph on           # draw the graph under the haplotypes
+pangenome support on         # count your reads on its paths
+```
+
+`help pangenome` lists them all.
+<br>
+
 - ## quit, q
 
 Simply quits GW
@@ -1125,9 +1143,13 @@ While it is on, `ylim` sets the largest template length shown:
 
 - ## track-height
 
-Set the track pane height in pixels.
+Set the height of one track, or of the alignments, as a share of the drawing area. Without a value, the heights are
+listed. You can also drag the line above a track.
 
-    track-height 120
+    track-height                   # list the heights
+    track-height 0 0.2             # the first track takes 20%
+    track-height genes 0.15        # a track by name
+    track-height alignments 0.5
 
 <br>
 

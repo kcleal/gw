@@ -23,7 +23,7 @@ A **Reference genome** chooser opens in the window. Pick a genome from the list,
 open a local FASTA. Local FASTA files are much faster than online genomes; add your own under
 **Settings → Genomes**.
 
-![The reference genome chooser]({{ site.baseurl }}/assets/images/v2/genome_chooser.png){: width="540" }
+![The reference genome chooser]({{ site.baseurl }}/assets/images/v2/genome_chooser.png){: width="445" }
 
 ## 3. Open data
 
@@ -49,8 +49,9 @@ Alignment files stack vertically; tracks appear below them.
   soft-clips and more, and sorts, hides or links reads
 - **Compare loci** — the `+` button (4) adds another region alongside
 - **Tools** — **Main menu → Tools** counts and filters reads, adds markers, and saves images
-- **Share** — **Main menu → Share** gives a link that opens your files in other people's web browsers
+- **Share** — **Main menu → Share** gives a link that opens your data in other people's web browsers
   ([Sharing]({{ site.baseurl }}/guide/sharing.html))
+- **Help** — **Main menu → Help** explains the colours and symbols, and lists every command
 - **Settings** — **Main menu → Settings** for themes, genomes, thresholds and key bindings
 
 The numbers are explained in [The interface]({{ site.baseurl }}/guide/interface.html).

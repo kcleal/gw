@@ -2,7 +2,7 @@
 title: Labelling
 layout: default
 parent: User guide
-nav_order: 6
+nav_order: 5
 description: Labelling variants and images in GW
 ---
 
@@ -34,8 +34,8 @@ gw hg38 -b your.bam -v variants.vcf --in-labels labels.tsv --out-labels labels.t
 
 ## Reviewing variants
 
-Variants can be reviewed one at a time in the live alignment view, or many at a time as static
-image tiles. Both views share the Variants panel, and labels set in one show in the other.
+Review variants one at a time in the live alignment view, or many at a time as image tiles. Both share the Variants panel,
+and labels set in one show in the other.
 
 ### One at a time: the alignment view
 
@@ -113,83 +113,8 @@ Folders of pre-made images (`-i`) are always shown as tiles.
 
 ### The whole file at once: the Circos plot
 
-![The Circos plot of a structural variant file]({{ site.baseurl }}/assets/images/v2/circos.png){: width="520" }
-
-The ring icon at the right of the **Variant List** header opens a Circos plot of the variant file:
-the whole genome as a circle, with every variant in its place. It opens docked below the
-Variants panel; press `D` in its title bar to float it as a window of its own, which you can move
-and make as large as you like.
-
-Chromosomes go round the circle in the order of the first alignment file's header, then any
-others in the reference; without an alignment file, in the reference's order.
-
-From the outside in, the plot shows:
-
-- **Chromosome names and ticks.** Tick labels appear once the plot is large or zoomed in
-- **The ideogram.** Cytobands are drawn when an ideogram is loaded (see
-  [Ideograms]({{ site.baseurl }}/guide/tracks.html#ideograms)), otherwise a plain segment per
-  chromosome
-- **Coverage** (off by default). Tick **Coverage** to sample read depth from the open alignment
-  files. GW reads a short window at the middle of each of about 720 bins through the index, so it
-  is quick even for whole genomes, and fills in the ring while you carry on. Zoom in and the
-  profile sharpens, down to 16 bp bins: once the view settles, GW reads finer bins for what is on
-  screen in the background and swaps them in when they are all read, so zooming stays smooth
-- **Variant rings.** One ring each for insertions (with any other structural variants that are
-  not arcs), small indels and SNVs. Each variant is a short block at its position
-- **Arcs.** A structural variant with two breakpoints is an arc joining them, at every zoom:
-  deletions, duplications and inversions join their start and `END`, and translocations and
-  breakends (`BND`, or an SV whose `CHR2` names another chromosome) often join two chromosomes.
-  Longer arcs reach further in, so variants that overlap or sit inside each other can all be seen,
-  and one too small for a curve is a short tick in the same place
-
-Colours follow the theme's colours for read pairs: deletions, duplications, inversions and
-insertions as in the alignment view. Translocations and breakends are dark grey on light themes and
-gold on dark ones, so they stand out against the plot's background, with small indels and SNVs in two quieter
-colours. A legend in the corner gives the number of each kind.
-
-| To... | Do this |
-|-------|---------|
-| See a variant's ID, type, position and length | Hover over its block or arc |
-| Visit a variant | Click its block or arc. GW opens it in the alignment view, whatever the tile grid, and selects its row |
-| Zoom | Click the magnifiers in the toolbar (hold one to keep going), or scroll the mouse wheel over the plot, which zooms about the pointer |
-| Zoom to where you are | Click the target button beside the magnifiers. The plot zooms in on the region the alignment view shows (the active one, when there are several). It is greyed out when that region is not drawn in the plot |
-| Pan | Drag the plot |
-| Return to the whole circle | **Reset view** |
-| Choose the chromosomes drawn | **Chromosomes**: tick them one by one, or pick **All**, **Main** (1-22, X and Y), **Autosomes**, **With variants** or **None** |
-| Draw only the regions with variants | Tick **Clusters**, and type the cluster size in kb in the box beside it |
-| Do any of these from the command bar | The [`circos` command]({{ site.baseurl }}/guide/commands.html#circos), e.g. `circos chroms chr1`, `circos clusters 500kb` |
-
-The variant shown in the alignment view, or selected in the Variant list, is highlighted with a
-small dot (a block) or circles at both ends (an arc).
-
-The plot follows the Variants panel's filters: with a **Filter** or **Expr** filter applied, only
-the variants that pass it are drawn, and the count at the top right reads, for example,
-"1,204 of 5,000 variants, filtered". A filter covers the whole file, so GW reads the rest of it a
-slice at a time, and the plot fills in as matches are found. Clusters are formed from the
-variants that pass.
-
-The plot reads the variant file again by itself, a slice at a time, so GW stays responsive while
-a large file is drawn; the count at the top right shows progress. Before drawing more than 100,000
-variants GW asks whether to go on: **Draw all**, **First 100,000** or **Cancel**. Use
-`--vcf-filter` to draw a subset.
-
-#### Clusters: hotspots only
-
-![Chromosomes 1 and 2 cut down to their clusters of variants]({{ site.baseurl }}/assets/images/v2/circos_clusters.png){: width="420" }
-
-Tick **Clusters** to draw only the parts of chromosomes that have variants. Variants on a
-chromosome less than the cluster size apart (1000 kb by default) are grouped into a cluster. Each
-cluster is drawn with a little padding (a quarter of the cluster size each side), and the rest of
-the chromosome is left out, so hotspots fill the ring. A chromosome with no variants is left out
-too.
-
-Where a chromosome has been cut, a broken-axis mark `//` sits in the gap, with a dashed line when
-you zoom in far enough for there to be room. Gaps between chromosomes are wider and have no mark.
-Tick labels still give real positions on the chromosome, and each cluster is labelled with where
-it starts once there is room for the label. Arcs join their two breakpoints even when they are
-in different clusters. Hover, click, zoom, coverage and the chromosome choice work as before, and
-coverage is sampled only inside the clusters. A smaller cluster size cuts the chromosomes into
-more, tighter clusters.
+The ring icon in the **Variant List** header draws every variant of the file around a circle of the genome. Click one to open
+it. See [Circos plot]({{ site.baseurl }}/guide/circos.html).
 
 ### Choosing which variants to review
 

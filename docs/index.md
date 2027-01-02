@@ -15,20 +15,28 @@ A fast browser for genomic sequencing data
 [GW demo]({{ site.baseurl }}/app/demo.html){: .btn .fs-5 .mb-4 .mb-md-0 .mr-2 }
 [Install local GW]({{ site.baseurl }}/install.html){: .btn .fs-5 .mb-4 .mb-md-0 }
 
-![GW main window with the Variants panel]({{ site.baseurl }}/assets/images/v2/main_window.png)
+![GW showing a deletion, with the variant list and a Circos plot on the right]({{ site.baseurl }}/assets/images/v2/main_window.png)
 
+**Open GW** starts GW in this browser with nothing loaded, and **GW demo** starts it with example data. Your files are read on your
+own computer and are not uploaded. For large files, [install GW]({{ site.baseurl }}/install.html).
 
-GW v2 can run within the browser (your data stays in the browser) ☝️
-**Open GW** button starts an empty browser; **GW demo** loads a small bundled example BAM. Open your own
-data from the main menu or by drag-and-drop — remote references stream over HTTP range reads.
+New to GW? Start with the [Quickstart]({{ site.baseurl }}/quickstart.html).
 
+## What you can do
 
-For large files, [install GW locally]({{ site.baseurl }}/install.html). New to GW? Start with the
-[Quickstart]({{ site.baseurl }}/quickstart.html).
+- **Look at alignments** quickly, from single bases to whole chromosomes, [with the reads sorted, filtered and linked]({{ site.baseurl }}/guide/alignments.html)
+- **Review variants** one at a time or as image tiles, and [save your labels]({{ site.baseurl }}/guide/labelling.html)
+- **See a whole variant file at once** in a [Circos plot]({{ site.baseurl }}/guide/circos.html)
+- **Compare a sample with the human pangenome**, [haplotype by haplotype]({{ site.baseurl }}/guide/pangenome.html)
+- **Share your data with a link** that [opens in a web browser]({{ site.baseurl }}/guide/sharing.html)
+- **Add public tracks** such as genes, ClinVar and repeats [from UCSC]({{ site.baseurl }}/guide/remote.html#browsing-tracks)
+- **Make images** [from the command line]({{ site.baseurl }}/guide/images.html#from-the-command-line), without a window
 
+## Install
 
-{: .note }
-**GW v2 is released.** Download it for macOS (Apple silicon), Linux (.deb) or Windows from the
-[Releases page](https://github.com/kcleal/gw/releases/latest), install it with conda
-(`conda install -c bioconda -c conda-forge gw`) or Homebrew (`brew install kcleal/homebrew-gw/gw`),
-or [build it from source]({{ site.baseurl }}/install.html).
+```shell
+conda install -c bioconda -c conda-forge gw     # conda
+brew install kcleal/homebrew-gw/gw              # Homebrew
+```
+
+Or download GW for macOS, Linux or Windows: see [Install]({{ site.baseurl }}/install.html).

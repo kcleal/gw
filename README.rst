@@ -17,7 +17,7 @@ GW
 
 .. image:: docs/assets/images/v2/main_window.png
     :align: center
-    :alt: GW showing reads at a structural variant, with the Variants panel on the right
+    :alt: GW showing a deletion, with the variant list and a Circos plot on the right
 
 GW is a fast genome browser for sequencing data. It opens BAM/CRAM alignments, VCF/BCF variants
 and annotation tracks (BED, GFF3/GTF, bigWig/bigBed, bedGraph and more), and lets you review and
@@ -29,18 +29,24 @@ Windows, and in the web browser.
 
 ▶️ Same, with a demo BAM preloaded: `<https://kcleal.github.io/gw/app/demo.html>`_
 
-📖 Documentation: `<https://kcleal.github.io/gw/>`_ (v2 docs — v1 docs are archived `here <https://kcleal.github.io/gw/v1/>`_)
+📖 Documentation: `<https://kcleal.github.io/gw/>`_ (v1 docs are `here <https://kcleal.github.io/gw/v1/>`_)
 
 🐍 Python interface: `<https://github.com/kcleal/gwplot>`_
 
 📄 Paper: `<https://www.nature.com/articles/s41592-025-02749-5>`_
 
-.. note::
-   **GW v2 is here.** New in v2: a point-and-click interface, GW in the web browser, undo/redo,
-   resizable regions and panes, online genomes and track browsing, an expanded command set, and a
-   stable API with a remote viewer protocol. See the `release notes
-   <https://github.com/kcleal/gw/releases>`_.
+What you can do
+---------------
 
+- Look at reads quickly, from single bases to whole chromosomes
+- Review and label variants, one at a time or as image tiles
+- See a whole variant file at once in a Circos plot
+- Compare a sample's haplotypes with the human pangenome
+- Share your data with a link that opens in a web browser
+- Browse public genomes and UCSC tracks
+- Make images from the command line, without a window
+
+See the `release notes <https://github.com/kcleal/gw/releases>`_ for what is new.
 
 
 ⚙️ Install
@@ -68,7 +74,7 @@ To build from source:
 
 .. code-block:: shell
 
-    conda create -y -n gw_env -c conda-forge glfw htslib ncurses
+    conda create -y -n gw_env -c conda-forge glfw htslib ncurses openssl
     conda activate gw_env
     git clone https://github.com/kcleal/gw.git
     cd gw && make prep
@@ -130,9 +136,6 @@ Command line::
 
 All options: ``gw --help``.
 
-People you share a link with need only a web browser: each gets a GW of their own, reading your files
-over your network. See `Sharing <https://kcleal.github.io/gw/guide/sharing.html>`_.
-
 AI agents can use GW too, from the command line or in a web browser. See
 `AI agents <https://kcleal.github.io/gw/guide/agents.html>`_.
 
@@ -179,7 +182,7 @@ online tracks for your genome from **Main menu → Tracks**::
 
 .. image:: docs/assets/images/v2/tracks.png
     :align: center
-    :alt: Reads above a repeat annotation track
+    :alt: Reads above gene and repeat tracks
 
 
 Variant data
@@ -192,6 +195,21 @@ The Variants panel lists every record, and the tile view shows many variants at 
 .. image:: docs/assets/images/v2/tiles.png
     :align: center
     :alt: Six variants shown as tiles, with the Variants panel on the right
+
+
+Sharing
+-------
+**Main menu → Share** gives a link that opens your data in other people's web browsers. Each person gets a GW of their own,
+and nothing is uploaded. On a server, use ``--serve-network``::
+
+    gw hg38 -b your.bam --serve-network
+
+To send a view as one file, use **Main menu → Export bundle**.
+See `Sharing <https://kcleal.github.io/gw/guide/sharing.html>`_.
+
+.. image:: docs/assets/images/v2/share_viewers.png
+    :align: center
+    :alt: Two people viewing the same shared files, each in their own web browser
 
 
 Benchmark

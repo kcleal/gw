@@ -12,6 +12,14 @@ url: "https://kcleal.github.io"
 aux_links: # remove if you don't want this link to appear on your pages
   GitHub Repository: "https://github.com/kcleal/gw"
 
+callouts: # {: .note } and {: .warning } before a paragraph
+  note:
+    title: Note
+    color: blue
+  warning:
+    title: Take care
+    color: yellow
+
 nav_external_links:
   - title: Version 1 documentation
     url: /gw/v1/
