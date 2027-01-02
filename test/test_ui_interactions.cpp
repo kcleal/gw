@@ -4588,6 +4588,9 @@ int main() {
         io.AddMouseButtonEvent(0, true); frame();
         io.AddMouseButtonEvent(0, false); frame();
     };
+    // Side panels float unless 'dock_windows' is set; main() docks the table itself when given -v
+    assert(!plot.opts.dock_windows && !plot.labelTableDocked);
+    plot.labelTableDocked = true;
     frame(); frame();
     auto* variantWindow = ImGui::FindWindowByName("Variants");
     assert(variantWindow->Pos.y == 0 && variantWindow->Size.y == io.DisplaySize.y);
@@ -4681,6 +4684,7 @@ int main() {
     auto& cl = plot.collections.back();
     cl.region = &plot.regions[0]; cl.regionIdx = 0;
     cl.xOffset = 10; cl.regionPixels = 700; cl.yOffset = 100;
+    cl.readH = 300; // The bar spans this pane's own read area, which setScaling() would fill in.
     cl.covArr.assign(100, 0);
     cl.covArr.front() = 100; cl.covArr.back() = -100; cl.maxCoverage = 100;
     plot.samMaxY = 10; plot.opts.ylim = 10; plot.opts.alignments = true;
@@ -4702,13 +4706,21 @@ int main() {
         io.AddMousePosEvent(702, 200); frame(); frame();
         auto* sliderWindow = ImGui::FindWindowByName("##alignment_scroll_0");
         assert(sliderWindow);
-        ImU32 blueBackground = ImGui::GetColorU32(ImVec4(0.26f, 0.59f, 0.98f, 0.40f));
-        bool foundBlue = false;
-        for (const auto& vertex : sliderWindow->DrawList->VtxBuffer)
-            foundBlue |= vertex.col == blueBackground;
-        assert(foundBlue);
+        // The bar sits over busy data: a trough in the window colour, and a thumb in the text
+        // colour (at full strength here, under the pointer) that stands out from it.
+        ImVec4 trough = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg), thumb = ImGui::GetStyleColorVec4(ImGuiCol_Text);
+        trough.w = 0.85f;
+        const ImU32 troughColour = ImGui::GetColorU32(trough), thumbColour = ImGui::GetColorU32(thumb);
+        bool foundTrough = false, foundThumb = false;
+        for (const auto& vertex : sliderWindow->DrawList->VtxBuffer) {
+            foundTrough |= vertex.col == troughColour;
+            foundThumb |= vertex.col == thumbColour;
+        }
+        assert(foundTrough && foundThumb);
+        auto luma = [](const ImVec4& c) { return 0.299f * c.x + 0.587f * c.y + 0.114f * c.z; };
+        assert(std::abs(luma(trough) - luma(thumb)) > 0.3f);
     }
-    // Feature data starts closed, fits one line when open and grows downward.
+    // Feature data starts closed, fits its column names and one row when open, and grows downward.
     scrollbars = false;
     Manager::GwPlot::TrackPopup popup;
     popup.uid = 12345;
@@ -4728,7 +4740,12 @@ int main() {
     assert(popupWindow->Pos.y == popupTop);
     frame(); frame();
     assert(popupWindow->Size.y > collapsedHeight);
-    assert(popupWindow->Size.y - collapsedHeight < 60);
+    {
+        const auto& style = ImGui::GetStyle();
+        const float rowH = ImGui::GetTextLineHeight() + (style.FramePadding.y + style.CellPadding.y) * 2;
+        const float dataH = rowH * 2 + style.WindowPadding.y * 2 + style.ScrollbarSize + style.ItemSpacing.y;
+        assert(std::abs(popupWindow->Size.y - collapsedHeight - dataH) <= 1);
+    }
     click(featureHeaderX, featureHeaderY);
     assert(!plot.trackPopups.back().detailsOpen);
     frame(); frame();
@@ -4751,7 +4768,12 @@ int main() {
     auto boxes = plot.tileBoundingBoxes();
     assert(boxes.size() == 6);
     assert(std::abs(boxes.back().xEnd - (plot.drawingWidth() - 6 * plot.monitorScale)) < 0.01f);
-    assert(std::abs(boxes.back().yEnd - (plot.fb_height - 6 * plot.monitorScale)) < 0.01f);
+    // The docked command bar keeps its strip along the bottom; without it the grid reaches the edge.
+    assert(plot.commandBarVisible && plot.commandBarSpace > 0);
+    assert(std::abs(boxes.back().yEnd - (plot.fb_height - plot.commandBarSpace - 6 * plot.monitorScale)) < 0.01f);
+    plot.commandBarVisible = false; plot.setScaling();
+    assert(std::abs(plot.tileBoundingBoxes().back().yEnd - (plot.fb_height - 6 * plot.monitorScale)) < 0.01f);
+    plot.commandBarVisible = true; plot.setScaling();
     for (const auto& box : boxes) {
         assert(std::abs(box.width - (box.xEnd - box.xStart)) < 0.01f);
         assert(std::abs(box.height - (box.yEnd - box.yStart)) < 0.01f);
@@ -5342,7 +5364,10 @@ int main() {
             if (std::strcmp(ImGui::TabBarGetTabName(bar, &tab), "General") == 0) generalTab = tab.ID;
         bar->NextSelectedTabId = generalTab; settingsFrame(); settingsFrame();
         const bool coverage = plot.opts.max_coverage > 0;
-        settingsFrame(ImHashStr("coverage", 0, ImHashStr("coverage", 0, generalTab))); settingsFrame();
+        // Each General setting is a table row: its name, then a field with the id "##value"
+        const ImGuiID generalTable = ImHashStr("##general", 0, generalTab);
+        auto generalField = [&](const char* key) { return ImHashStr("##value", 0, ImHashStr(key, 0, generalTable)); };
+        settingsFrame(generalField("coverage")); settingsFrame();
         assert((plot.opts.max_coverage > 0) != coverage);
         mINI::INIStructure saved;
         assert(mINI::INIFile(plot.opts.ini_path).read(saved));
@@ -5360,7 +5385,7 @@ int main() {
         assert(plot.opts.createCustomTheme("Shared", true) && plot.opts.saveSettings());
         // Saved profiles are selectable from the General theme dropdown too.
         bar->NextSelectedTabId = generalTab; settingsFrame(); settingsFrame();
-        const auto themeCombo = ImHashStr("theme", 0, ImHashStr("theme", 0, generalTab));
+        const auto themeCombo = generalField("theme");
         settingsFrame(themeCombo); settingsFrame();
         auto& popups = ImGui::GetCurrentContext()->OpenPopupStack;
         assert(!popups.empty() && popups.back().Window);
@@ -5479,7 +5504,9 @@ int main() {
         }
         assert(rows);
         const float h=ImGui::GetTextLineHeight();
-        const ImVec2 play(rows->Columns[1].WorkMinX+h*0.5f, rows->RowPosY1+h*0.5f);
+        // The button leads the Position column, the first one in a file without genotypes
+        assert(std::string(ImGui::TableGetColumnName(rows, 0))=="Position");
+        const ImVec2 play(rows->Columns[0].WorkMinX+h*0.5f, rows->RowPosY1+h*0.5f);
         click(play.x,play.y); frame();
         assert(plot.mode==Manager::Show::SINGLE);
         assert(plot.regions[0].chrom==vt.multiRegions[0][0].chrom && plot.regions[0].start==vt.multiRegions[0][0].start);
@@ -5539,7 +5566,7 @@ int main() {
         plot.remoteCommand=[&](const std::string& c){ sent.push_back(c); };
         auto click=[&](float x,float y){ io.AddMousePosEvent(x,y); frame();
             io.AddMouseButtonEvent(0,true); frame(); io.AddMouseButtonEvent(0,false); frame(); };
-        const float nameX=plot.gap+10, nameY=(plot.fb_height-plot.gap*2);
+        const float nameX=plot.gap+10, nameY=plot.sliderTop()+plot.gap*2;  // over the command bar
         auto& stack=ImGui::GetCurrentContext()->OpenPopupStack;
         click(nameX,nameY); frame();
         assert(stack.Size==1);
